@@ -191,6 +191,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires explicit desktop capture permission and a local interactive session"]
     fn a_report_says_what_works() {
         let text = report(&Config::default(), |_| {});
         println!("{text}");

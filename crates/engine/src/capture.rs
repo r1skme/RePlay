@@ -61,6 +61,21 @@ impl Timer {
         }
     }
 
+    /// A high-resolution deadline can be interrupted by either shutdown or a
+    /// freshly captured texture. Does not change system timer resolution.
+    fn until_arrival(&self, time: i64, stop: &Signal, arrived: &Signal) -> bool {
+        let left = time - now();
+        if left <= 0 { return true; }
+        unsafe {
+            if SetWaitableTimer(self.0, &-left, 0, None, None, false).is_ok() {
+                WaitForMultipleObjects(&[stop.0, arrived.0, self.0], false, 2000) != WAIT_OBJECT_0
+            } else {
+                let ms = ((left + 9999) / 10000).clamp(1, 1000) as u32;
+                WaitForMultipleObjects(&[stop.0, arrived.0], false, ms) != WAIT_OBJECT_0
+            }
+        }
+    }
+
     /// False when `stop` came first.
     pub fn until(&self, time: i64, stop: &Signal) -> bool {
         let left = time - now();
@@ -248,6 +263,7 @@ pub struct Graphics {
     size: SizeInt32,
     format: DirectXPixelFormat,
     arrived: std::sync::Arc<Signal>,
+    timer: Timer,
     frame: Option<Direct3D11CaptureFrame>,
     texture: Option<ID3D11Texture2D>,
     look: Look,
@@ -258,6 +274,15 @@ pub struct Graphics {
 }
 
 unsafe impl Send for Graphics {}
+
+// The compositor presents on whole refresh boundaries. Leave one refresh
+// of headroom, otherwise a 7 ms request on a 320 Hz panel can turn into
+// three refreshes (9.375 ms), causing regular duplicates at 120 FPS.
+fn capture_interval(fps: f64, hz: u32) -> i64 {
+    let period = SECOND as f64 / fps.max(1.);
+    let refresh = SECOND as f64 / hz.max(1) as f64;
+    (period - refresh - 2500.).min(period * 0.85).max(0.) as i64
+}
 
 impl Graphics {
     fn open(gpu: &Gpu, wanted: Wanted, options: &Options) -> Result<Self> {
@@ -287,7 +312,8 @@ impl Graphics {
                 _ => None,
             };
             // Windows 11 24H2 can leave out pictures that nobody wants, before they cost the graphics card anything.
-            let _ = session.SetMinUpdateInterval(TimeSpan { Duration: (SECOND as f64 / options.fps * 0.85) as i64 });
+            let hz = gpu::info(wanted.monitor()).map_or(0, |(_, name, _)| gpu::refresh_of(&name));
+            let _ = session.SetMinUpdateInterval(TimeSpan { Duration: capture_interval(options.fps,hz) });
             let arrived = std::sync::Arc::new(Signal::new(false)?);
             let signal = arrived.clone();
             pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
@@ -298,7 +324,7 @@ impl Graphics {
             let whole = (size.Width.max(2) as u32, size.Height.max(2) as u32);
             let look = Look { whole, part: (0, 0, whole.0, whole.1), turn: 0, linear: hdr, white, peak };
             let window = if let Wanted::Window(w) = wanted { Some(w) } else { None };
-            let mut g = Graphics { pool, session, device, size, format, arrived, frame: None, texture: None, look, window, checked: 0, border, overlay };
+            let mut g = Graphics { pool, session, device, size, format, arrived, timer: Timer::new()?, frame: None, texture: None, look, window, checked: 0, border, overlay };
             g.crop();
             Ok(g)
         }
@@ -325,9 +351,12 @@ impl Graphics {
 
     fn wait(&mut self, until: i64, stop: &Signal) -> Result<Got> {
         loop {
-            // Only the newest counts.
+            if stop.is_set() { return Ok(Got::Nothing); }
+            // Only the newest counts. Bound draining by the pool size so
+            // a producer at high refresh cannot starve the encoder or stop.
             let mut newest = None;
-            while let Ok(f) = self.pool.TryGetNextFrame() {
+            for _ in 0..3 {
+                let Ok(f) = self.pool.TryGetNextFrame() else { break };
                 newest = Some(f);
             }
             if let Some(f) = newest {
@@ -379,8 +408,7 @@ impl Graphics {
             if t >= until {
                 return Ok(Got::Nothing);
             }
-            let wait = ((wake - t + 9_999) / 10_000).clamp(1, 1000) as u32;
-            if unsafe { WaitForMultipleObjects(&[stop.0, self.arrived.0], false, wait) } == WAIT_OBJECT_0 {
+            if !self.timer.until_arrival(wake, stop, &self.arrived) {
                 return Ok(Got::Nothing);
             }
         }
@@ -406,6 +434,7 @@ pub struct Duplicate {
     holding: bool,
     look: Look,
     timer: Timer,
+    poll: i64,
     with_pointer: bool,
     pointer: Option<Pointer>,
     pointer_visible: bool,
@@ -428,6 +457,7 @@ impl Duplicate {
             holding: false,
             look: Look { whole: (2, 2), part: (0, 0, 2, 2), turn: 0, linear: false, white: 1.0, peak: 1.0 },
             timer: Timer::new()?,
+            poll: (SECOND as f64 / options.fps / 3.).clamp(8_000., 60_000.) as i64,
             with_pointer: options.cursor,
             pointer: None,
             pointer_visible: false,
@@ -500,13 +530,14 @@ impl Duplicate {
             if t >= until || stop.is_set() {
                 return Ok(Got::Nothing);
             }
-            // AcquireNextFrame may hold the D3D multithread lock needed by the encoder.
-            // Wait off-device for most of the interval, particularly on a static desktop.
-            let wait = ((until - t) / 10_000 + 1).clamp(1, 3) as u32;
+            // A timed AcquireNextFrame holds the shared D3D multithread
+            // lock on some drivers. Even a 1–3 ms timeout may last a whole
+            // scheduler tick and starve NVENC. Poll once, then sleep
+            // *outside* DXGI using the per-session high-resolution timer.
             let mut about = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource = None;
             let source = self.source.clone().unwrap();
-            match unsafe { source.AcquireNextFrame(wait, &mut about, &mut resource) } {
+            match unsafe { source.AcquireNextFrame(0, &mut about, &mut resource) } {
                 Ok(()) => {
                     self.holding = true;
                     let moved = about.LastMouseUpdateTime != 0;
@@ -525,7 +556,7 @@ impl Duplicate {
                     return Ok(Got::New(gpu::from_counter(time)));
                 }
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    if !self.timer.until(until.min(now() + 10_000), stop) { return Ok(Got::Nothing); }
+                    if !self.timer.until(until.min(now() + self.poll), stop) { return Ok(Got::Nothing); }
                 }
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
                     // Another resolution, another full screen game, or the lock screen.
@@ -603,6 +634,20 @@ mod tests {
     use crate::gpu::main_monitor;
 
     #[test]
+    fn capture_clock_accounts_for_refresh_quantization() {
+        for rate in [30,60,120,144,240,360,500] {
+            for hz in [0,60,75,120,144,165,240,320,360,500] {
+                let t=capture_interval(rate as f64,hz);
+                if hz<=rate {assert_eq!(t,0);}
+                else {
+                    let actual=(t * hz as i64 + SECOND-1)/SECOND;
+                    assert!(actual<= (hz/rate) as i64,"{rate} FPS at {hz} Hz");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pointers_of_every_kind() {
         let about = |kind: i32, w, h, pitch| DXGI_OUTDUPL_POINTER_SHAPE_INFO { Type: kind as u32, Width: w, Height: h, Pitch: pitch, HotSpot: POINT::default() };
         // Black, white, nothing, negative.
@@ -617,6 +662,7 @@ mod tests {
 
     /// Both ways on the screen of this session. Prints what works, because servers and locked PCs refuse some.
     #[test]
+    #[ignore = "requires explicit desktop capture permission and a local interactive session"]
     fn screens_give_pictures() {
         let gpu = Gpu::open(main_monitor()).unwrap();
         let stop = Signal::new(true).unwrap();
@@ -640,6 +686,7 @@ mod tests {
 
     /// A screenshot must not disturb a running recording.
     #[test]
+    #[ignore = "requires explicit desktop capture permission and a local interactive session"]
     fn two_at_once() {
         let gpu = Gpu::open(main_monitor()).unwrap();
         let stop = Signal::new(true).unwrap();

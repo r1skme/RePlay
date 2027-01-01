@@ -140,6 +140,7 @@ mod tests {
     use crate::gpu::main_monitor;
 
     #[test]
+    #[ignore = "requires explicit desktop capture permission and a local interactive session"]
     fn both_ways_see_the_same_screen() {
         let _coordinates = crate::gpu::physical_pixels();
         let begin = std::time::Instant::now();

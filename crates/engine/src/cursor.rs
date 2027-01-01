@@ -97,7 +97,7 @@ impl Overlay {
         if now < self.due {
             return false;
         }
-        self.due = now + self.period;
+        self.due = next_sample(self.due, now, self.period);
         let previous = (self.at, self.icon.as_ref().map(|s| s.0));
         self.at = self.position(look);
         previous != (self.at, self.icon.as_ref().map(|s| s.0))
@@ -114,6 +114,12 @@ impl Overlay {
         let (_, shape, hot) = self.icon.as_ref()?;
         visible((pos.x - origin.x - hot.x, pos.y - origin.y - hot.y), shape.size, look.part)
     }
+}
+
+// Retain the original sample grid. Scheduling from 'now' on every frame
+// accumulates wake-up latency and regularly misses every other refresh.
+fn next_sample(due: i64, now: i64, period: i64) -> i64 {
+    if due == 0 { now + period } else { now + period - (now - due).rem_euclid(period) }
 }
 
 fn visible((x, y): (i32, i32), (w, h): (u32, u32), (l, t, width, height): (i32, i32, u32, u32)) -> Option<(i32, i32)> {
@@ -205,6 +211,20 @@ fn layers(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sample_clock_does_not_drift_or_spin_after_sleep() {
+        let frame = SECOND / 60;
+        let mut due = next_sample(0, 100, frame);
+        for i in 1..=60_000 {
+            assert_eq!(due, 100 + i * frame);
+            due = next_sample(due, due + 7_500, frame);
+        }
+        let later = due + 20 * SECOND;
+        let wake = next_sample(due, later, frame);
+        assert!(wake > later && wake <= later + frame);
+        assert_eq!((wake - 100) % frame, 0);
+    }
+
     #[test]
     fn transparent_opaque_translucent_and_xor() {
         let (colours, flip) =

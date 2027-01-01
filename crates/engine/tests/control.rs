@@ -38,6 +38,7 @@ fn clips(folder: &PathBuf) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "requires explicit desktop capture permission and a local interactive session"]
 fn a_whole_evening() {
     let home = std::env::temp_dir().join(format!("replay-control-{}", std::process::id()));
     // Before any other thread exists.

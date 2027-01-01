@@ -59,11 +59,13 @@ fn even(list: &[f64], fps: f64) {
 }
 
 #[test]
+#[ignore = "requires explicit desktop capture permission and a local interactive session"]
 fn replay_and_recording() {
     both(Method::Wgc, false);
 }
 
 #[test]
+#[ignore = "requires explicit desktop capture permission and a local interactive session"]
 fn replay_and_recording_by_duplication() {
     both(Method::Duplication, false);
 }
@@ -128,6 +130,7 @@ fn both(method: Method, guide: bool) {
 }
 
 #[test]
+#[ignore = "requires explicit desktop capture permission and a local interactive session"]
 fn a_crash_leaves_the_replay_on_the_drive() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let home = home("crash");

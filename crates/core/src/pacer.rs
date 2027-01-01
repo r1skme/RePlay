@@ -49,6 +49,11 @@ impl Pacer {
         (t - self.start) as f64 * self.num as f64 / (self.den as f64 * SECOND as f64)
     }
 
+    /// Detect sleep/resume even when the source is still and only timeouts arrive.
+    pub fn gap(&self, t: i64) -> bool {
+        t - self.time_of(self.next) > LONGEST
+    }
+
     pub fn offer(&mut self, t: i64) -> Take {
         if let Some(last) = self.last {
             let step = self.place(t) - self.place(last);
@@ -57,7 +62,7 @@ impl Pacer {
             }
         }
         self.last = Some(t);
-        if t - self.time_of(self.next) > LONGEST {
+        if self.gap(t) {
             return Take::Gap;
         }
         let ahead = self.place(t) - self.next as f64;
@@ -161,6 +166,8 @@ mod tests {
         assert_eq!(p.fill(SECOND / 10, patience), 1..4);
         // A new picture goes on without a hole.
         assert_eq!(p.offer(SECOND / 10), Take::Slot { slot: 6, missing: 2 });
+        assert!(!p.gap(SECOND));
+        assert!(p.gap(20 * SECOND));
         assert_eq!(p.offer(20 * SECOND), Take::Gap);
     }
 

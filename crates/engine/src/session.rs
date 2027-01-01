@@ -67,8 +67,13 @@ pub struct Session {
     end: Arc<Mutex<Option<End>>>,
 }
 
-/// A still screen is filled up this late, several pictures at once.
-const PATIENCE: i64 = SECOND / 20;
+/// Allow a late texture to arrive, while limiting the burst of duplicates
+/// required when motion resumes. Tutorial mouse samples use a tighter clock.
+fn patience(constant: bool, guide: bool, fps: f64) -> i64 {
+    if !constant { return SECOND; }
+    let maximum = if guide { SECOND / 300 } else { SECOND / 50 };
+    ((SECOND as f64 * 2.0 / fps.max(1.)) as i64).min(maximum)
+}
 
 /// The size of the video for a source.
 pub fn video_size(source: (u32, u32), wish: Size) -> (u32, u32) {
@@ -261,7 +266,7 @@ struct Film {
 impl Film {
     fn run(mut self, stop: &Signal) -> Option<End> {
         // A tutorial needs samples even while the desktop is still.
-        let patience = if self.guide.is_some() { SECOND / 200 } else if self.constant { PATIENCE } else { SECOND };
+        let patience = patience(self.constant,self.guide.is_some(),self.options.fps);
         let (mut second, mut fresh, mut bytes) = (now() + SECOND, 0u64, 0u64);
         let (mut window, mut lost, mut total) = (now() + 5 * SECOND, 0u64, 0u64);
         loop {
@@ -286,7 +291,9 @@ impl Film {
                     Take::Gap => return Some(End::Changed),
                 },
                 Ok(Got::Nothing) => {
-                    let mut slots = self.pacer.fill(now(), patience);
+                    let t = now();
+                    if self.pacer.gap(t) { return Some(End::Changed); }
+                    let mut slots = self.pacer.fill(t, patience);
                     if !self.constant && !slots.is_empty() {
                         slots = slots.end - 1..slots.end;
                     }
