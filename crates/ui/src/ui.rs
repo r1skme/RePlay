@@ -788,6 +788,11 @@ impl<'a> Ui<'a> {
         self.s.again = true;
     }
 
+    pub(crate) fn leave_text(&mut self,id:Id){
+        if self.s.edit.id==id{self.s.edit=Edit::default();}
+        if self.s.focus==id{self.s.focus=0;}
+    }
+
     pub fn is_editing(&self) -> bool {
         self.s.edit.id != 0
     }

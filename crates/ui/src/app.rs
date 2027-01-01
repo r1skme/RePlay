@@ -6,6 +6,7 @@ use crate::editor::Editor;
 use crate::home;
 use crate::library::{Clip, Library, Thumbs};
 mod activity;
+pub(crate) mod find;
 mod source;
 use crate::link::{Jobs, Link};
 use crate::settings::{self, Settings};
@@ -50,6 +51,7 @@ pub enum Dialog {
     Relink(Box<crate::editor::Relink>),
     Loading(Box<crate::editor::Loading>),
     Images(Box<crate::images::Pictures>),
+    Find(Box<find::Find>),
     Source{next:config::Target, saving:Option<i64>, error:Option<String>},
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
@@ -325,6 +327,7 @@ impl Main {
         }
         ui.c.hair(0.0, BAR, ui.c.area().w, 0.0, t.line);
 
+        let x=find::launcher(ui,self,x);
         activity::bar(ui, &mut self.s, x);
         // How the recorder is doing, on every page but the first, which says it larger.
         if self.page == Page::Home {
@@ -405,6 +408,7 @@ impl Main {
             Dialog::Notes{..}=>(540.,310.),
             Dialog::Welcome => (540.0, 372.0),
             Dialog::Loading(_)=>(454.,164.),
+            Dialog::Find(_)=>(650.,(area.h-92.).clamp(350.,484.)),
             Dialog::Images(_)=>((area.w-56.).clamp(780.,1040.),(area.h-64.).clamp(520.,656.)),
             Dialog::Relink(_)=>(558.,252.),
             Dialog::CloseJobs => (584., 201.),
@@ -420,6 +424,7 @@ impl Main {
         let mut keep = !(ui.i.key(VK_ESCAPE) && free);
         let line = rect(inner.x, r.bottom() - 58.0, inner.w, 34.0);
         match &mut d {
+            Dialog::Find(find)=>keep=find.panel(ui,self,r,inner),
             Dialog::Images(panel)=>keep=keep&&panel.panel(ui,&mut self.s,inner,line),
             Dialog::Loading(task)=>keep=task.panel(ui,&mut self.s,&mut self.editor,inner,line),
             Dialog::Relink(relink)=>keep=relink.panel(ui,&mut self.s,&mut self.editor,inner,line),

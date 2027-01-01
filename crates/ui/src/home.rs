@@ -194,7 +194,7 @@ impl Home {
         ui.end_scroll();
     }
 
-    fn capture(&self, s: &mut Shared, mode: ShotMode) {
+    pub(crate) fn capture(&self, s: &mut Shared, mode: ShotMode) {
         if s.status.is_none() {
             s.complain(tr("Запустите рекордер", "Start the recorder"));
             return;
@@ -276,6 +276,7 @@ impl Home {
                 tr("Палитра с экрана","Screen colour picker"),
                 "-",
                 tr("Открыть изображение…", "Open image…"),
+                tr("Коллаж, сравнение и размер…","Combine, compare, resize…"),
                 tr("Создать QR-код", "Create QR code"),
                 tr("Настройки снимков", "Screenshot settings"),
             ];
@@ -283,19 +284,10 @@ impl Home {
         }
         match ui.chosen(menu) {
             Some(n @ 0..=5) => self.capture(s, [ShotMode::Again, ShotMode::All, ShotMode::Pin, ShotMode::Scroll,ShotMode::Ruler,ShotMode::Colour][n]),
-            Some(7) => {
-                let (waker, path) = (s.waker, s.c.output.folder.clone());
-                s.aside(
-                    move || settings::pick_path(waker.handle(), &path, false, &[(tr("Изображения", "Images"), "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp")]),
-                    |_, choice| {
-                        if let Some(path) = choice {
-                            crate::annotate::launch(&path);
-                        }
-                    },
-                );
-            }
-            Some(8) => (s.launch)(&["--qr".into()]),
-            Some(9) => s.go = Some(Go::Settings(Section::Shots)),
+            Some(7) => open_image(s),
+            Some(8) => crate::app::find::choose_files(s,true),
+            Some(9) => (s.launch)(&["--qr".into()]),
+            Some(10) => s.go = Some(Go::Settings(Section::Shots)),
             _ => {}
         }
     }
@@ -554,4 +546,16 @@ fn metrics(ui: &mut Ui, s: &Status, r: Rect) {
         ui.text(b.take_top(20.), title, Style::Small, ui.t.muted);
         ui.text(b, n, Style::Strong, if k == 3 && s.lost > 0 { ui.t.accent_text } else { ui.t.text });
     }
+}
+
+pub(crate) fn open_image(s:&Shared){
+    let (waker, path) = (s.waker, s.c.output.folder.clone());
+    s.aside(
+        move || settings::pick_path(waker.handle(), &path, false, &[(tr("Изображения", "Images"), "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp")]),
+        |_, choice| {
+            if let Some(path) = choice {
+                crate::annotate::launch(&path);
+            }
+        },
+    );
 }

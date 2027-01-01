@@ -1,7 +1,7 @@
 //! Every setting, with what it means in gigabytes and megabits right next to it.
 
 mod audio;
-mod navigation;
+pub(crate) mod navigation;
 mod profiles;
 
 use crate::app::{Dialog, Go, Shared};
@@ -757,13 +757,21 @@ pub fn choose(owner: crate::window::Waker, now: &std::path::Path) -> Option<Path
 }
 
 pub fn pick_path(owner: windows::Win32::Foundation::HWND, now: &std::path::Path, folder: bool, kinds: &[(&str, &str)]) -> Option<PathBuf> {
+    pick(owner,now,folder,false,kinds)?.into_iter().next()
+}
+
+pub(crate) fn pick_many(owner:windows::Win32::Foundation::HWND,now:&std::path::Path,kinds:&[(&str,&str)])->Option<Vec<PathBuf>>{
+    pick(owner,now,false,true,kinds)
+}
+
+fn pick(owner:windows::Win32::Foundation::HWND,now:&std::path::Path,folder:bool,many:bool,kinds:&[(&str,&str)])->Option<Vec<PathBuf>>{
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::*;
     use windows::core::{HSTRING, PCWSTR};
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let extra = if folder { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
+        let extra = if folder { FOS_PICKFOLDERS } else if many {FOS_FILEMUSTEXIST|FOS_ALLOWMULTISELECT} else { FOS_FILEMUSTEXIST };
         d.SetOptions(d.GetOptions().ok()? | extra | FOS_FORCEFILESYSTEM).ok()?;
         let names: Vec<(HSTRING, HSTRING)> = kinds.iter().map(|k| (k.0.into(), k.1.into())).collect();
         let filters: Vec<COMDLG_FILTERSPEC> =
@@ -775,10 +783,15 @@ pub fn pick_path(owner: windows::Win32::Foundation::HWND, now: &std::path::Path,
             let _ = d.SetFolder(&i);
         }
         d.Show(Some(owner)).ok()?;
-        let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-        let path = name.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(name.0 as _));
-        path
+        let read=|item:IShellItem|{
+            let name=item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path=name.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(name.0 as _));
+            path
+        };
+        if !many{return Some(vec![read(d.GetResult().ok()?)?]);}
+        let results=d.GetResults().ok()?;
+        (0..results.GetCount().ok()?).map(|i|read(results.GetItemAt(i).ok()?)).collect()
     }
 }
 

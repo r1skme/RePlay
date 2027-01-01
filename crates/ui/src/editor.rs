@@ -1012,7 +1012,7 @@ impl Editor {
         self.pause_at(target);
     }
 
-    fn snapshot_frame(&mut self, s: &mut Shared, time: f64) {
+    pub(crate) fn snapshot_frame(&mut self, s: &mut Shared, time: f64) {
         self.pause();
         self.rebuild_layers();
         if self.effects.layers.len() != self.graphics.len() {
@@ -1072,7 +1072,7 @@ impl Editor {
             return;
         }
         let i = ui.i;
-        if i.key(VK_SPACE) && !ui.has_key_focus() || i.keys.iter().any(|k| k.0 == b'K' as u16) {
+        if i.key(VK_SPACE) && !ui.has_key_focus() || i.keys.iter().any(|k| k.0 == b'K' as u16 && !k.2) {
             self.player.tell(Cmd::Play(!playing));
         }
         for (code, shift, ctrl) in i.keys.clone() {

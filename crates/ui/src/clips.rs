@@ -415,7 +415,7 @@ fn rename_dialog(s: &mut Shared, c: &Clip) {
     s.dialog = Some(Dialog::Rename { clip: Box::new(c.clone()), name });
 }
 
-fn open(s: &mut Shared, c: &Clip) {
+pub(crate) fn open(s: &mut Shared, c: &Clip) {
     match c.kind {
         File::Video => s.go = Some(Go::Edit(vec![c.path.clone()])),
         File::Picture => crate::annotate::launch(&c.path),

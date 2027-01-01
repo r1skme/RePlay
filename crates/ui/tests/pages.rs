@@ -884,3 +884,49 @@ fn images_join_compare_and_resize_local_originals(){
     assert_eq!(std::fs::read_dir(p.folder.join("Screenshots")).unwrap().count(),4);
     for (f,before) in files[1..].iter().zip(original){assert_eq!(std::fs::read(f).unwrap(),before);}
 }
+
+#[test]
+fn command_search_finds_advanced_settings_and_opens_a_named_clip(){
+    let p=clips("find-everywhere");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let find=|stage:&mut Stage,m:&mut Main,what:&str|{
+        stage.key(m,VK_K,true);
+        assert!(matches!(m.s.dialog,Some(Dialog::Find(_))));
+        stage.input.text=what.into();
+        stage.frame(m);
+        settle(stage,m);
+    };
+    let before=m.s.c.clone();
+    find(&mut stage,&mut m,"");
+    keep(&stage,"find");
+    stage.key(&mut m,VK_ESCAPE,false);
+    assert!(m.s.dialog.is_none());
+    stage.key(&mut m,VK_2,true);
+    assert_eq!(m.page,Page::Clips);
+    find(&mut stage,&mut m,"гайды");
+    stage.key(&mut m,VK_RETURN,false);
+    assert_eq!(m.page,Page::Settings);
+    assert_eq!(m.settings.section,Section::Video);
+    find(&mut stage,&mut m,"mic noise");
+    stage.key(&mut m,VK_RETURN,false);
+    assert_eq!(m.settings.section,Section::Sound);
+    find(&mut stage,&mut m,"nvenc");
+    stage.key(&mut m,VK_RETURN,false);
+    assert_eq!(m.settings.section,Section::Video);
+    assert_eq!(before,m.s.c);
+    find(&mut stage,&mut m,"counter-strike");
+    keep(&stage,"find-clip");
+    stage.key(&mut m,VK_DOWN,false);
+    stage.key(&mut m,VK_RETURN,false);
+    assert_eq!(m.page,Page::Editor);
+    ready(&mut stage,&mut m);
+    assert_eq!(m.editor.parts().len(),1);
+    assert!(m.editor.parts()[0].path.to_string_lossy().contains("4 kills"));
+    find(&mut stage,&mut m,"zzzz invalid query");
+    stage.key(&mut m,VK_RETURN,false);
+    assert!(matches!(m.s.dialog,Some(Dialog::Find(_))));
+    stage.key(&mut m,VK_ESCAPE,false);
+    stage.key(&mut m,VK_1,true);
+    assert_eq!(m.page,Page::Home);
+    assert_eq!(m.editor.parts().len(),1);
+}

@@ -823,7 +823,7 @@ impl Editor {
         );
     }
 
-    pub(super) fn export(&mut self, s: &mut Shared) {
+    pub(crate) fn export(&mut self, s: &mut Shared) {
         self.pause();
         if self.parts.is_empty() {
             return;

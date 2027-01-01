@@ -272,7 +272,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn pick_project(&self, s: &mut Shared) {
+    pub(crate) fn pick_project(&self, s: &mut Shared) {
         let owner = s.waker;
         let folder = s.c.output.folder.clone();
         let pick = OPEN.clone();

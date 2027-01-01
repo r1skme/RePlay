@@ -2,7 +2,7 @@
 //! abbreviations, even when the relevant section is collapsed.
 use super::*;
 
-pub(super) fn sections() -> [(Section, char, &'static str); 9] {
+pub(crate) fn sections() -> [(Section, char, &'static str); 9] {
     [
         (Section::Video, '\u{e714}', tr("Видео", "Video")),
         (Section::Replay, '\u{e777}', tr("Повторы", "Replay")),
@@ -17,14 +17,14 @@ pub(super) fn sections() -> [(Section, char, &'static str); 9] {
 }
 
 #[derive(Clone, Copy)]
-struct Hit {
-    section: Section,
-    label: &'static str,
+pub(crate) struct Hit {
+    pub section: Section,
+    pub label: &'static str,
     target: Id,
     advanced: bool,
 }
 
-fn matches(query: &str) -> Vec<Hit> {
+pub(crate) fn matches(query: &str) -> Vec<Hit> {
     use Section::*;
     let filter = query.trim().to_lowercase().replace('ё', "е");
     let mut results = Vec::new();
@@ -107,6 +107,11 @@ fn matches(query: &str) -> Vec<Hit> {
 }
 
 impl Settings {
+    pub(crate) fn reveal(&mut self,hit:Hit){
+        self.select(hit.section);
+        if hit.advanced{self.details[hit.section as usize]=true;}
+        self.seek=Some(hit.target);
+    }
     pub(crate) fn select(&mut self, section: Section) {
         self.section = section;
         self.query.clear();
@@ -183,18 +188,14 @@ impl Settings {
         for (n, hit) in found.into_iter().enumerate() {
             let r = rect(x, y + 52. + n as f32 * 58., w, 54.);
             let t = ui.control(id("settings hit", n), r);
-            let (k, &(_, icon, name)) = sections().iter().enumerate().find(|(_, s)| s.0 == hit.section).unwrap();
+            let (_,icon,name)=sections()[hit.section as usize];
             ui.c.fill(r, 7., if t.hot || t.focused { ui.t.raised } else { ui.t.panel });
             ui.c.icon(rect(x + 12., r.y, 24., r.h), icon, Style::Icon, ui.t.accent_text);
             ui.text(rect(x + 52., r.y, w - 271., r.h), hit.label, Style::Strong, ui.t.text);
             ui.c.text(rect(r.right() - 196., r.y, 154., r.h), name, Style::Body, ui.t.muted, Align::Right);
             ui.c.icon(rect(r.right() - 32., r.y, 18., r.h), '\u{e76c}', Style::IconSmall, ui.t.muted);
             if t.clicked || (n == 0 && ui.enabled && ui.i.key(VK_RETURN) && !ui.has_key_focus()) {
-                self.select(hit.section);
-                if hit.advanced {
-                    self.details[k] = true;
-                }
-                self.seek = Some(hit.target);
+                self.reveal(hit);
                 ui.s.again = true;
                 break;
             }
