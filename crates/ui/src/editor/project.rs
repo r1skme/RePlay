@@ -23,6 +23,17 @@ pub(super) struct Graphic {
     pub to: f64,
 }
 
+impl Graphic{
+    pub fn label(&self)->&str{
+        match self.kind {
+            GraphicKind::Title=>&self.text,
+            GraphicKind::Mask=>tr("Скрыто","Cover"),
+            GraphicKind::Box=>tr("Рамка","Outline"),
+            GraphicKind::Arrow=>tr("Стрелка","Arrow"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Snapshot {
     parts: Vec<Part>,
@@ -145,6 +156,9 @@ impl Editor {
     }
 
     fn restore(&mut self, state: Snapshot, t: f64) {
+        self.lane_drag=None;
+        self.drag=None;
+        self.frozen=None;
         self.parts = state.parts;
         self.chosen = state.chosen.min(self.parts.len().saturating_sub(1));
         self.volumes = state.volumes;

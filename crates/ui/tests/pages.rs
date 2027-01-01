@@ -196,6 +196,20 @@ fn tutorial_editor_can_reopen_and_export_the_same_decisions() {
     stage.click(&mut m, 832., 192.);
     settle(&mut stage, &mut m);
     keep(&stage, "editor-title");
+    // Moving and resizing via the lanes creates one history entry per drag.
+    stage.press(&mut m, 174., 668.);
+    stage.point(&mut m, 204., 668.);
+    stage.point(&mut m, 234., 668.);
+    stage.release(&mut m);
+    until(&mut stage,&mut m,"moved title",|m| (m.editor.time()-4.).abs()<0.1);
+    stage.key(&mut m,VK_Z,true);
+    stage.press(&mut m, 264., 650.);
+    stage.point(&mut m, 234., 650.);
+    stage.release(&mut m);
+    until(&mut stage,&mut m,"resized camera",|m| (m.editor.time()-2.4).abs()<0.1);
+    stage.key(&mut m,VK_Z,true);
+    stage.click(&mut m, 164., 668.);
+    until(&mut stage,&mut m,"original title",|m| (m.editor.time()-3.).abs()<0.1);
     stage.click(&mut m, 987., 192.);
     settle(&mut stage, &mut m);
     keep(&stage, "editor-mask");
@@ -219,6 +233,9 @@ fn tutorial_editor_can_reopen_and_export_the_same_decisions() {
     let state = &doc["montage"];
     assert_eq!(state["graphics"].as_array().unwrap().len(), 1);
     assert_eq!(state["graphics"][0]["kind"], "Title");
+    assert!((state["graphics"][0]["from"].as_f64().unwrap()-1.5).abs()<0.06);
+    let camera=&state["styles"].as_object().unwrap().values().next().unwrap()["zooms"][0];
+    assert!((camera["to"].as_f64().unwrap()-4.217).abs()<0.03);
     assert_eq!(state["styles"].as_object().unwrap().values().next().unwrap()["zooms"].as_array().unwrap().len(), 3);
     assert!(!String::from_utf8_lossy(&bytes).contains(&p.root.to_string_lossy().to_string()));
     stage.key(&mut m, VK_D, true);

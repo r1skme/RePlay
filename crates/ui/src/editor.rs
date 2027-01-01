@@ -6,6 +6,7 @@ use crate::clips::{rate, vendor};
 use crate::link::Outcome;
 use crate::player::{Cmd, Mix, Player, length, locate};
 mod inspector;
+mod lanes;
 mod preview;
 mod project;
 mod recovery;
@@ -97,6 +98,7 @@ pub struct Editor {
     quality: Quality,
     limit: u32,
     drag: Option<Drag>,
+    lane_drag:Option<lanes::Motion>,
     scrubbing: bool,
     /// Pixels per second, and how far the timeline is moved.
     zoom: f32,
@@ -150,6 +152,7 @@ impl Editor {
             quality: Quality::High,
             limit: 10,
             drag: None,
+            lane_drag:None,
             scrubbing: false,
             zoom: 1.0,
             left: 0.0,
@@ -220,6 +223,9 @@ impl Editor {
         self.frame = Frame::Same;
         self.panel = Panel::Clip;
         self.gesture = None;
+        self.lane_drag=None;
+        self.drag=None;
+        self.frozen=None;
         self.fade = 0.;
         self.effects = Effects::default();
         self.graphics.clear();
@@ -606,8 +612,8 @@ impl Editor {
         self.peaks.begin();
         // Parts
         let has_zoom = self.effects.guides.values().any(|g| !g.style.zooms.is_empty());
-        let has_layers = !self.graphics.is_empty();
-        let lanes = u8::from(has_zoom) + u8::from(has_layers);
+        let rows=lanes::Rows::for_graphics(&self.graphics);
+        let lanes=usize::from(has_zoom)+rows.count;
         let strip = rect(view.x, ruler.bottom() + 4.0, view.w, 112.0 - lanes as f32 * 17.0);
         let mut begin = 0.0;
         let parts = self.parts.clone();
@@ -734,65 +740,7 @@ impl Editor {
             ui.s.again = true;
         }
 
-        // Additional lanes are editable, but never cover the source waveform.
-        let mut lane_y = strip.bottom() + 5.;
-        let paint = |ui: &mut Ui, box_: Rect, name: &str, ink: Colour, key: Id| {
-            let b = box_.common(view);
-            if b.w < 1. {
-                return false;
-            }
-            let hit = ui.touch(key, b);
-            ui.c.fill(b, 3., ink.fade(if hit.hot { 0.38 } else { 0.18 }));
-            if b.w > 42. {
-                ui.c.text(b.pad(4., 0.), name, Style::SmallStrong, ink, Align::Centre);
-            }
-            if b.w < 80. {
-                ui.tip(key, hit, b, name);
-            }
-            hit.clicked
-        };
-        if has_zoom {
-            let mut start = 0.;
-            for (n, p) in parts.iter().enumerate() {
-                if let Some(g) = self.effects.guides.get(&p.path) {
-                    let first = g.style.zooms.partition_point(|z| z.to <= p.from);
-                    for (i, z) in g.style.zooms[first..].iter().take_while(|z| z.from < p.to).enumerate() {
-                        let from = start + (z.from.max(p.from) - p.from) / p.speed;
-                        let to = start + (z.to.min(p.to) - p.from) / p.speed;
-                        let x = x_of(from);
-                        let b = rect(x, lane_y, (x_of(to) - x - 2.).max(2.), 16.);
-                        let key = id("camera bar", n * 8192 + i);
-                        let ink = if t.dark { hex(0x78C6F5) } else { hex(0x156D9E) };
-                        if b.right() >= view.x && b.x <= view.right() && paint(ui, b, &format!("{:.1}×", z.power), ink, key) {
-                            self.pause_at((from + to) / 2.);
-                            self.panel = Panel::Zoom;
-                            self.chosen = n;
-                        }
-                    }
-                }
-                start += p.seconds();
-            }
-            lane_y += 18.;
-        }
-        if has_layers {
-            for (i, g) in self.graphics.iter().enumerate().rev() {
-                let x = x_of(g.from);
-                let b = rect(x, lane_y, (x_of(g.to.min(total)) - x - 2.).max(2.), 16.);
-                let ink = if t.dark { hex(0xC1A3F5) } else { hex(0x7541BC) };
-                let name = match g.kind {
-                    GraphicKind::Title => g.text.as_str(),
-                    GraphicKind::Mask => tr("Скрыто", "Cover"),
-                    GraphicKind::Box => tr("Рамка", "Outline"),
-                    GraphicKind::Arrow => tr("Стрелка", "Arrow"),
-                };
-                if paint(ui, b, name, ink, id("graphic bar", i)) {
-                    self.pause_at((g.from + g.to).min(2. * total) / 2.);
-                    self.panel = Panel::Layers;
-                    self.selected_layer = i;
-                }
-            }
-            lane_y += 18.;
-        }
+        let lane_y=self.lanes(ui,lanes::Viewport{view,y:strip.bottom()+5.,scale,left,total,time},&rows,has_zoom);
         let mut footer = rect(view.x, r.bottom() - 36., view.w, 28.);
         let zoom_in = ui.icon_button(id("timeline plus", 0), footer.take_right(29.), '\u{E710}', tr("Приблизить шкалу", "Zoom in"));
         let mut z = self.zoom.log2();
@@ -934,7 +882,7 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ui: &mut Ui, time: f64, playing: bool) {
-        if !ui.enabled || ui.is_editing() {
+        if !ui.enabled || ui.is_editing() || self.lane_drag.is_some() || self.drag.is_some(){
             return;
         }
         let i = ui.i;
