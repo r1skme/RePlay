@@ -24,6 +24,7 @@ pub enum Act {
     Ask(Command, Sender<Answer>),
     Key(Action),
     Store(Event),
+    Recoverable(PathBuf,f64),
     Moment(Moment),
     /// Another window came to the front.
     Front,
@@ -132,10 +133,13 @@ impl Control {
         let replay = c.replay.run != Run::Manual;
         let live = Arc::new(Live::default());
         let buffer = buffer_folder(&c);
-        let recoverable = replay_core::ring::leftovers_seconds(&buffer);
-        if recoverable > 0.0 {
-            log!("{recoverable:.0} seconds of a replay were left behind by a crash.");
-        }
+        // Legacy chunks can be very large. Recovery must not block startup,
+        // the first hotkey, or capture of the next game.
+        let recovery=handle.clone();
+        let _=std::thread::Builder::new().name("recovery scan".into()).spawn(move||{
+            let seconds=replay_core::ring::leftovers_seconds(&buffer);
+            if seconds>0. {recovery.tell(Act::Recoverable(buffer,seconds));}
+        });
         Control {
             c,
             outside,
@@ -163,7 +167,7 @@ impl Control {
             busy_keys: Vec::new(),
             integrations: Vec::new(),
             clips: 0,
-            recoverable,
+            recoverable:0.,
             alert_until: 0,
             usage: (0, 0, 0.0),
             reactions: 0,
@@ -261,6 +265,9 @@ impl Control {
                 }
             }
             Act::Store(e) => self.event(e),
+            Act::Recoverable(folder,seconds)=>{
+                if folder==buffer_folder(&self.c){self.recoverable=seconds;}
+            }
             Act::Moment(m) => self.moment(m),
             Act::Front => {
                 // A game often shows a small window first and covers the screen later.
@@ -700,6 +707,7 @@ impl Control {
 
     fn event(&mut self, e: Event) {
         match e {
+            Event::Recoverable(seconds)=>self.recoverable+=seconds,
             Event::Saved { path, seconds, bytes } => {
                 self.clips += 1;
                 log!("Saved {} ({seconds:.1} s, {bytes} bytes)", path.display());

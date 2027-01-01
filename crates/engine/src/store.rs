@@ -66,6 +66,7 @@ pub struct Record {
 /// What the rest of the program hears from here.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    Recoverable(f64),
     Saved { path: PathBuf, seconds: f64, bytes: u64 },
     Recorded { path: PathBuf, seconds: f64, bytes: u64 },
     Shot { path: Option<PathBuf>, copied: bool },
@@ -215,17 +216,25 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
                 self.count();
             }
             Msg::Ring(Some(s)) => {
-                self.place = s.place.clone();
-                self.stats.on_disk.store(s.place != Place::Memory, Ordering::Relaxed);
-                match Ring::new(s) {
-                    Ok(mut r) => {
-                        if let Some(f) = &self.format {
-                            let _ = r.set_format(f.clone());
-                        }
-                        self.ring = Some(r);
+                let place=s.place.clone();
+                if let Some(r)=&mut self.ring {
+                    if let Err(e)=r.reconfigure(s){
+                        // Keep the intact buffer and report the failed move.
+                        log!("Buffer settings could not be applied: {e}");
+                        (self.events)(Event::Failed{what:tr("Сохранены предыдущие параметры буфера","Kept previous buffer settings"),why:e.to_string()});
+                        return;
                     }
-                    Err(e) => self.disk_failed(e),
+                }else{
+                    match Ring::new(s) {
+                        Ok(mut r) => {
+                            if let Some(f)=&self.format{let _=r.set_format(f.clone());}
+                            self.ring=Some(r);
+                        }
+                        Err(e)=>{self.disk_failed(e);return;},
+                    }
                 }
+                self.stats.on_disk.store(place!=Place::Memory,Ordering::Relaxed);
+                self.place=place;
                 self.count();
             }
             Msg::Save(s) => self.waiting.push(s),
@@ -379,9 +388,13 @@ fn folder_of(output: &Output, title: &str) -> PathBuf {
 fn save_job<E: Fn(Event)>(job: Job, events: &E) {
     for s in &job.snapshots {
         match write_snapshot(s, &job) {
-            Ok((path, seconds, bytes)) => events(Event::Saved { path, seconds, bytes }),
+            Ok((path, seconds, bytes)) => {
+                s.remove_after_use();
+                events(Event::Saved { path, seconds, bytes });
+            }
             Err(e) => {
                 log!("Saving failed: {e}");
+                if s.is_recovery(){events(Event::Recoverable(s.seconds()));}
                 events(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"), why: e.to_string() });
             }
         }
@@ -656,4 +669,49 @@ pub fn plan(c: &Config, bits_per_second: i64) -> Settings {
     let place = if disk { Place::Disk(c.replay.folder.clone().unwrap_or_else(replay_core::paths::buffer)) } else { Place::Memory };
     let limit = if disk { c.replay.limit_gb as u64 * (1 << 30) } else { memory / 2 };
     Settings { keep_secs: seconds, place, max_bytes: limit }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn a_failed_recovery_export_can_be_retried(){
+        use replay_core::ring::{Stream,leftovers,leftovers_seconds};
+        let root=std::env::temp_dir().join(format!("replay-recovery-attempt-{}-{}",std::process::id(),files::unix_ms()));
+        let active=root.join("active");
+        let recovered=root.join("recovered");
+        std::fs::create_dir_all(&recovered).unwrap();
+        let mut ring=Ring::new(Settings{place:Place::Disk(active.clone()),keep_secs:60,max_bytes:0}).unwrap();
+        ring.set_format(Format{
+            streams:vec![Stream{tick:(1,1),fps:(1,1),width:320,height:200,..Default::default()}],
+            ..Default::default()
+        }).unwrap();
+        for t in 0..15{
+            ring.push(&Packet{stream:0,pts:t,dts:t,key:true,pointer:None,data:b"sample"}).unwrap();
+        }
+        let _=ring.snapshot(None).unwrap();
+        for entry in std::fs::read_dir(&active).unwrap().flatten(){
+            std::fs::copy(entry.path(),recovered.join(entry.file_name())).unwrap();
+        }
+        drop(ring);
+        let mut output=Config::default().output;
+        output.folder=root.join("occupied");
+        std::fs::write(&output.folder,"occupied").unwrap();
+        assert_eq!(leftovers_seconds(&recovered),15.);
+        let job=Job{snapshots:leftovers(&recovered),markers:vec![],title:"Demo".into(),output:output.clone(),audio:Audio::default()};
+        let errors=Mutex::new(Vec::new());
+        save_job(job,&|e|errors.lock().unwrap().push(e));
+        let observed=errors.into_inner().unwrap();
+        assert!(observed.iter().any(|e|matches!(e,Event::Failed{..})));
+        assert!(observed.iter().any(|e|matches!(e,Event::Recoverable(s) if *s==15.)));
+        assert_eq!(leftovers_seconds(&recovered),15.);
+        let mut packets=0;
+        for s in leftovers(&recovered){
+            s.read(|_|{packets+=1; Ok(())}).unwrap();
+            s.remove_after_use();
+        }
+        assert_eq!(packets,15);
+        std::fs::remove_file(output.folder).unwrap();
+        for folder in [&active,&recovered,&root]{std::fs::remove_dir(folder).unwrap();}
+    }
 }
