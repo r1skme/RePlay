@@ -94,7 +94,7 @@ fn both(method: Method, guide: bool) {
 
     std::thread::sleep(Duration::from_secs(3));
     // The recording begins two seconds in the past.
-    store.send.send(Msg::Record(Record { title: "Long".into(), output: c.output.clone(), audio: c.audio.clone(), lead_in: 2.0 })).unwrap();
+    store.send.send(Msg::Record(Record{ticket:0, title: "Long".into(), output: c.output.clone(), audio: c.audio.clone(), lead_in: 2.0 })).unwrap();
     std::thread::sleep(Duration::from_secs(1));
     store.send.send(Msg::Marker("Here".into())).unwrap();
     store.send.send(Msg::Pause(true)).unwrap();
@@ -183,7 +183,7 @@ fn overload_preserves_the_take_and_its_audio_clock() {
     let (tx,rx)=channel();
     let mut store=Store::start(move|e| drop(tx.send(e)));
     store.send.send(Msg::Ring(Some(plan(&c,5_000_000)))).unwrap();
-    store.send.send(Msg::Record(Record{title:"Load".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
+    store.send.send(Msg::Record(Record{ticket:0,title:"Load".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
     let mut s=Session::start(&c,Wanted::Screen(main_monitor()),"",0,store.send.clone(),Default::default()).unwrap();
     // Inject only the pressure signal. Do not artificially saturate the GPU
     // or require a particular encoder model to exercise the rate switch.
@@ -235,7 +235,7 @@ fn editor_trims_a_replay_and_a_crash_resistant_recording(){
     let (send,events)=channel();
     let mut store=Store::start(move|e|drop(send.send(e)));
     store.send.send(Msg::Ring(Some(plan(&c,5_000_000)))).unwrap();
-    store.send.send(Msg::Record(Record{title:"Take".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
+    store.send.send(Msg::Record(Record{ticket:0,title:"Take".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
     let mut s=Session::start(&c,Wanted::Screen(main_monitor()),"",0,store.send.clone(),Default::default()).unwrap();
     std::thread::sleep(Duration::from_millis(1650));
     store.send.send(Msg::Marker("Point".into())).unwrap();
@@ -295,7 +295,7 @@ fn sparse_short_take_has_its_last_frame() {
     c.audio.tracks.clear();
     let (send,events)=channel();
     let mut store=Store::start(move|e|drop(send.send(e)));
-    store.send.send(Msg::Record(Record{title:"Sparse".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
+    store.send.send(Msg::Record(Record{ticket:0,title:"Sparse".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
     let screen=replay_engine::gpu::monitors().into_iter().find(|m|*m!=main_monitor()).unwrap_or_else(main_monitor);
     let mut session=Session::start(&c,Wanted::Screen(screen),"",0,store.send.clone(),Default::default()).unwrap();
     let start=std::time::Instant::now();

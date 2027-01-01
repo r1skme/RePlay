@@ -61,6 +61,7 @@ pub struct Save {
 
 #[derive(Clone)]
 pub struct Record {
+    pub ticket:u64,
     pub title: String,
     pub output: Output,
     pub audio: Audio,
@@ -77,6 +78,7 @@ pub enum Event {
     Recorded { path: PathBuf, seconds: f64, bytes: u64 },
     Shot { path: Option<PathBuf>, copied: bool },
     Failed { what: &'static str, why: String },
+    WriteFailed { ticket:u64, why:String },
     /// The drive of the replay does not work, and the last minutes are kept in memory instead.
     Memory(String),
 }
@@ -92,6 +94,7 @@ pub struct Stats {
 }
 
 pub struct Store {
+    last_take:AtomicU64,
     pub send: Sender<Msg>,
     pub stats: Arc<Stats>,
     thread: Option<JoinHandle<()>>,
@@ -103,7 +106,26 @@ impl Store {
         let stats = Arc::new(Stats::default());
         let inner = stats.clone();
         let thread = std::thread::Builder::new().name("store".into()).spawn(move || Keeper::new(inner, events).run(receive)).unwrap();
-        Store { send, stats, thread: Some(thread) }
+        Store { last_take:AtomicU64::new(0),send, stats, thread: Some(thread) }
+    }
+
+    /// A late write failure belongs to one display and one take. A
+    /// previous recording finishing cannot stop a newer recording.
+    pub(crate) fn begin(&self,mut record:Record)->bool{
+        static NEXT:AtomicU64=AtomicU64::new(1);
+        let ticket=NEXT.fetch_add(1,Ordering::Relaxed);
+        record.ticket=ticket;
+        if self.send.send(Msg::Record(record)).is_err(){return false;}
+        self.last_take.store(ticket,Ordering::Release);
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_ticket(&self)->u64{
+        self.last_take.load(Ordering::Acquire)
+    }
+    pub(crate) fn owns(&self,ticket:u64)->bool{
+        ticket!=0 && self.last_take.load(Ordering::Acquire)==ticket
     }
 
     /// Finishes every file before it returns.
@@ -315,8 +337,7 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
         }
         if let Some(r) = &self.recorder {
             if let Some(why) = r.trouble() {
-                self.stop_recording();
-                (self.events)(Event::Failed { what: tr("Запись остановлена", "Recording stopped"), why });
+                self.finish_recording(Some(why));
             } else {
                 r.send(Rec::Packet(p));
             }
@@ -407,8 +428,15 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
     }
 
     fn stop_recording(&mut self) {
-        if let Some(r) = self.recorder.take() {
-            r.stop();
+        self.finish_recording(None);
+    }
+
+    fn finish_recording(&mut self,error:Option<String>){
+        let Some(r)=self.recorder.take()else{return;};
+        let ticket=r.ticket;
+        let failure=r.stop();
+        if let Some(why)=error.or(failure){
+            (self.events)(Event::WriteFailed{ticket,why});
         }
     }
 }
@@ -517,6 +545,7 @@ enum Rec {
 
 /// A recording of any length. Has its own thread, because a slow drive must not hold up the replay.
 struct Recorder {
+    ticket:u64,
     send: Sender<Rec>,
     queued: Arc<AtomicU64>,
     failed: Arc<Mutex<Option<String>>>,
@@ -529,6 +558,7 @@ const MOST_QUEUED: u64 = 768 << 20;
 impl Recorder {
     fn start<E: Fn(Event) + Send + 'static>(about: Record, format: Option<Format>, lead: Option<Snapshot>, stats: Arc<Stats>, events: E) -> Self {
         let (send, receive) = channel();
+        let ticket=about.ticket;
         let queued = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(Mutex::new(None));
         let (q, f) = (queued.clone(), failed.clone());
@@ -567,12 +597,12 @@ impl Recorder {
             if let Err(e) = result {
                 log!("Recording: {e}");
                 // What is already written stays playable.
-                let _ = t.close();
+                let _ = t.finalize(false);
                 *f.lock().unwrap() = Some(e.to_string());
             }
         };
         let thread = std::thread::Builder::new().name("recorder".into()).spawn(work).unwrap();
-        Recorder { send, queued, failed, thread }
+        Recorder { ticket,send, queued, failed, thread }
     }
 
     fn send(&self, r: Rec) {
@@ -589,9 +619,12 @@ impl Recorder {
         self.failed.lock().unwrap().clone()
     }
 
-    fn stop(self) {
+    fn stop(self)->Option<String> {
         let _ = self.send.send(Rec::Stop);
-        let _ = self.thread.join();
+        if self.thread.join().is_err(){
+            return Some(tr("Поток записи прерван","File writer stopped unexpectedly").to_string());
+        }
+        self.failed.lock().unwrap().take()
     }
 }
 
@@ -678,6 +711,10 @@ impl<E: Fn(Event)> Tape<E> {
     }
 
     fn close(&mut self) -> std::io::Result<()> {
+        self.finalize(true)
+    }
+
+    fn finalize(&mut self,success:bool)->std::io::Result<()>{
         let Some((m, path)) = self.file.take() else { return Ok(()) };
         let seconds = m.seconds();
         m.finish()?;
@@ -693,7 +730,7 @@ impl<E: Fn(Event)> Tape<E> {
         }
         let bytes = std::fs::metadata(&path)?.len();
         if let Err(e) = std::mem::take(&mut self.guide).finish(bytes) { log!("Recording mouse data: {e}"); }
-        (self.events)(Event::Recorded { path, seconds, bytes });
+        if success{(self.events)(Event::Recorded { path, seconds, bytes });}
         Ok(())
     }
 }
@@ -719,6 +756,31 @@ pub fn plan(c: &Config, bits_per_second: i64) -> Settings {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn late_file_failure_is_reported_once_and_attached_only_to_its_take(){
+        let path=std::env::temp_dir().join(format!("replay-occupied-{}-{}",std::process::id(),files::unix_ms()));
+        std::fs::File::create_new(&path).unwrap();
+        let (tx,rx)=channel();
+        let mut store=Store::start(move|e|{let _=tx.send(e);});
+        let mut config=Config::default();
+        config.output.folder=path.clone();
+        let request=Record{ticket:0,title:"Test".into(),audio:config.audio,output:config.output,lead_in:0.};
+        let format=Format{streams:vec![replay_core::ring::Stream{tick:(1,30),fps:(30,1),width:64,height:64,..Default::default()}],..Default::default()};
+        store.send.send(Msg::Begin(format,0)).unwrap();
+        for _ in 0..2{
+            assert!(store.begin(request.clone()));
+            store.send.send(Msg::Packet(Owned{stream:0,pointer:None,key:true,pts:0,dts:0,data:vec![1]})).unwrap();
+            // No later packet can discover the failure.
+            store.send.send(Msg::StopRecord).unwrap();
+        }
+        store.stop();
+        let events=rx.try_iter().collect::<Vec<_>>();
+        let [Event::WriteFailed{ticket:first,..},Event::WriteFailed{ticket:last,..}]=&events[..] else{panic!("unexpected results {events:?}")};
+        assert!(!store.owns(*first));
+        assert!(store.owns(*last));
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn a_failed_recovery_export_can_be_retried(){
         use replay_core::ring::{Stream,leftovers,leftovers_seconds};

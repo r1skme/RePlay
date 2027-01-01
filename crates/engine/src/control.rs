@@ -657,7 +657,7 @@ impl Control {
         self.store(Msg::Save(self.save_request(seconds,title,ticket)));
     }
     fn record_request(&self)->Record{
-        Record { title:self.title(),output:self.c.output.clone(),audio:self.c.audio.clone(),lead_in:if self.replay{self.c.replay.lead_in as f64}else{0.} }
+        Record { ticket:0,title:self.title(),output:self.c.output.clone(),audio:self.c.audio.clone(),lead_in:if self.replay{self.c.replay.lead_in as f64}else{0.} }
     }
 
     fn command(&mut self, c: Command) -> Answer {
@@ -954,16 +954,20 @@ impl Control {
                 };
                 self.notice(Mark::Shot, tr("Скриншот", "Screenshot"), text, path);
             }
-            Event::Failed { what, why } => {
-                if self.recording && what == tr("Запись остановлена", "Recording stopped") {
-                    self.recording = false;
-                    self.paused = false;
-                    self.group.set_recording(false);
-                    self.store(Msg::StopRecord);
-                    self.apply_pending();
+            Event::WriteFailed{ticket,mut why}=>{
+                if self.recording && let Some((recording,paused,n))=self.group.retire(&self.store,ticket){
+                    if self.group.count()>1{why=crate::session::display_title(n,&why);}
+                    self.recording=recording;
+                    self.paused=paused;
+                    self.group.sync(self.session.as_ref(),self.replay);
+                    if !recording{
+                        if !self.replay{self.end_session();}
+                        self.apply_pending();
+                    }
                 }
-                self.trouble(what, &why);
+                self.trouble(tr("Не удалось записать файл","Could not write the recording"),&why);
             }
+            Event::Failed { what, why } => self.trouble(what,&why),
             Event::Memory(why) => self.trouble(tr("Повтор теперь в памяти, не дольше 2 минут", "Replay is in memory now, 2 minutes at most"), &why),
         }
         self.show_light();

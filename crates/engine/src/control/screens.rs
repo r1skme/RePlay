@@ -73,10 +73,13 @@ impl Group{
     }
     pub fn send(&self,main:&Store,m:Msg){
         let send=|msg|{let _=main.send.send(msg);};
-        if self.others.is_empty(){send(m);return}
+        if self.others.is_empty(){
+            if let Msg::Record(r)=m{main.begin(r);}else{send(m);}
+            return;
+        }
         match m{
             Msg::Record(r)=>{
-                for (n,s) in self.stores(main).enumerate(){let _=s.send.send(Msg::Record(record(r.clone(),n)));}
+                for (n,s) in self.stores(main).enumerate(){s.begin(record(r.clone(),n));}
             }
             Msg::Save(request)=>{
                 for (n,s) in self.stores(main).enumerate(){let _=s.send.send(Msg::Save(save(request.clone(),n)));}
@@ -98,6 +101,17 @@ impl Group{
             }
         }
     }
+    /// Return the new global recording and pause status only for the
+    /// failed take. The other files continue on the shared clock.
+    pub fn retire(&mut self,main:&Store,ticket:u64)->Option<(bool,bool,usize)>{
+        let n=self.stores(main).position(|s|s.owns(ticket))?;
+        if self.states.is_empty(){return Some((false,false,n));}
+        if self.states[n]==State::Off{return None;}
+        self.states[n]=State::Off;
+        let running=self.states.iter().any(|s|*s!=State::Off);
+        Some((running,running&&!self.states.contains(&State::Running),n))
+    }
+
     pub fn sync(&self,session:Option<&Session>,replay:bool){
         if self.states.is_empty(){return;}
         if let Some(session)=session{
@@ -172,7 +186,7 @@ impl Control{
                 let first=!self.recording;
                 let r=self.record_request();
                 let force=r.lead_in<=0.;
-                if send.send(Msg::Record(record(r,n))).is_err(){return bad()}
+                if !store.begin(record(r,n)){return bad()}
                 if self.session.is_none(){
                     self.group.states[n]=State::Running;
                     self.recording=true;
@@ -280,6 +294,26 @@ impl Control{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn one_broken_file_leaves_the_other_screen_running(){
+        let mut main=Store::start(|_|{});
+        let mut group=Group{others:vec![Store::start(|_|{})],states:vec![State::Running,State::Running],..Default::default()};
+        let c=Config::default();
+        let request=Record{ticket:0,title:"Group".into(),audio:c.audio,output:c.output,lead_in:0.};
+        group.send(&main,Msg::Record(request.clone()));
+        let ticket=group.others[0].current_ticket();
+        assert_eq!(group.retire(&main,ticket),Some((true,false,1)));
+        assert!(group.states[0]==State::Running&&group.states[1]==State::Off);
+        assert_eq!(group.retire(&main,ticket),None);
+        group.others[0].send.send(Msg::StopRecord).unwrap();
+        assert!(group.others[0].begin(request));
+        group.states[1]=State::Paused;
+        assert_eq!(group.retire(&main,ticket),None);
+        assert_eq!(group.retire(&main,main.current_ticket()),Some((true,true,0)));
+        assert_eq!(group.retire(&main,group.others[0].current_ticket()),Some((false,false,1)));
+        group.stop();
+        main.stop();
+    }
     #[test]
     fn retarget_waits_for_every_file_and_does_not_lose_the_first_error(){
         let mut g=Group{checkpoint:Some((49,3,None)),..Default::default()};
