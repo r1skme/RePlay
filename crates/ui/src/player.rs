@@ -18,6 +18,7 @@ const RATE: u32 = replay_av::RATE;
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Mix {
+    pub cues:Vec<replay_av::dub::Cue>,
     pub levels: std::collections::HashMap<std::path::PathBuf, Vec<f32>>,
     pub fade: f64,
     pub joins: replay_av::effects::Joins,
@@ -581,6 +582,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
         let mut done: f64 = parts[..n].iter().map(Part::seconds).sum();
         let mut volumes = gains.lock().unwrap().clone();
         let mut source = PartSound::section(&parts[n].path, at, parts[n].to, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
+        let mut dub=replay_av::dub::Mixer::default();
         let mut written = 0i64;
         let mut stream = OutputStream(client.clone(), false);
         let total = ((length(parts) - from).max(0.0) * RATE as f64).round() as i64;
@@ -620,6 +622,14 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
             if count == 0 || count > free || sound.len() % 2 != 0 {
                 return Err("invalid preview block".into());
             }
+            let origin=(from*RATE as f64).round() as i64;
+            if !volumes.joins.empty(){
+                for (n,frame) in sound.chunks_exact_mut(2).enumerate(){
+                    let dip=volumes.joins.level(from+(written+n as i64) as f64/RATE as f64);
+                    frame[0]*=dip;frame[1]*=dip;
+                }
+            }
+            dub.mix(&volumes.cues,origin+written,origin+total,&mut sound).map_err(words)?;
             let to = render.GetBuffer(count).map_err(text)? as *mut f32;
             for (i, s) in sound.iter().enumerate() {
                 let index = written + (i / 2) as i64;
@@ -630,8 +640,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
                 } else {
                     1.
                 };
-                let dip = if volumes.joins.empty() { 1. } else { volumes.joins.level(from + index as f64 / RATE as f64) };
-                *to.add(i) = preview_level(*s * fade * dip, index, total - index - 1);
+                *to.add(i) = preview_level(*s * fade, index, total - index - 1);
             }
             let discard = stop.load(Ordering::Acquire);
             render.ReleaseBuffer(count, if discard { AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 } else { 0 }).map_err(text)?;

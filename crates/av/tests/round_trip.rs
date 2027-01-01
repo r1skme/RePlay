@@ -487,3 +487,77 @@ fn exported_stems_follow_mutes_and_speed_without_sound_past_a_trim() {
     std::fs::remove_file(&out).unwrap();
     std::fs::remove_file(path).unwrap();
 }
+
+mod common;
+#[test]
+fn narration_ducks_the_original_but_never_retimes_or_reencodes_copied_pictures(){
+    use replay_av::{dub::{Cue,Role},effects::AudioMode};
+    let (path,_)=clip(Container::Mp4,false,SoundCodec::Aac);
+    let wave=path.with_extension("speech.wav");
+    common::wave(&wave,940.);
+    let duration=dub::inspect(&wave).unwrap();
+    assert_eq!(duration,3.);
+    // Starting at source second 0.2 puts the tone in [0.7, 1.65].
+    let mut voice=Cue::new(wave.clone(),Role::Voice,0.5,duration);
+    voice.from=0.2;
+    voice.to=2.;
+    let mut bed=Cue::new(wave.clone(),Role::Background,0.,duration);
+    bed.volume=0.25;
+    let mut job=Render{
+        effects:effects::Effects{cues:vec![voice,bed],audio:AudioMode::Separate,..Default::default()},
+        parts:vec![Part{path:path.clone(),from:0.,to:3.,speed:1.}],
+        to:path.with_extension("voice.mp4"),container:Container::Mp4,size:(640,360),fps:(60,1),
+        shape:Shape::Bars,codec:replay_core::config::CodecWish::Auto,quality:Quality::High,
+        most_bytes:0,gains:vec![],kbps:192,fade:0.,vendor:0,
+    };
+    let pictures=|path:&std::path::Path|{
+        let mut reader=Reader::open(path).unwrap();
+        let stream=reader.video.unwrap();
+        let mut packets=Vec::new();
+        while let Some(p)=reader.read().unwrap(){
+            if p.stream==stream{packets.push(p.bytes().to_vec());}
+        }
+        packets
+    };
+    let data=|path:&std::path::Path,stream:usize|{
+        let mut gain=vec![0.;4];
+        gain[stream]=1.;
+        let mut source=SoundSource::open(path,&gain).unwrap();
+        let mut raw=Vec::new();
+        for _ in 0..36{ source.next(4096,&mut raw).unwrap(); }
+        raw
+    };
+    let peak=|raw:&[f32],t:f64,channel:usize|{
+        raw.chunks_exact(2).skip((t*48000.)as usize).take(3600).map(|p|p[channel].abs()).fold(0.,f32::max)
+    };
+    render(&job,&mut |_|true).unwrap();
+    let before=pictures(&path);
+    assert_eq!(before.len(),180);
+    let after=pictures(&job.to);
+    assert!(before==after,"the soundtrack edit changed video packets");
+    let info=Reader::open(&job.to).unwrap().info().clone();
+    assert_eq!(info.sound.iter().map(|s|s.title.as_str()).collect::<Vec<_>>(),["Mix","Mic","Voice-over","Background"]);
+    let mix=data(&job.to,0);
+    let voice=data(&job.to,2);
+    let bed=data(&job.to,3);
+    let (dry,soft,recovered)=(peak(&mix,0.42,1),peak(&mix,1.,1),peak(&mix,2.65,1));
+    println!("dry {dry}, during speech {soft}, restored {recovered}");
+    assert!(dry>0.45 && recovered>0.45 && (0.13..0.23).contains(&soft));
+    assert!(peak(&voice,0.52,0)<0.002 && peak(&voice,0.98,0)>0.30 && peak(&voice,1.76,0)<0.002);
+    assert!((0.07..0.11).contains(&peak(&bed,0.53,0)));
+    std::fs::remove_file(&job.to).unwrap();
+    job.parts=vec![Part{path:path.clone(),from:0.,to:2.,speed:2.},Part{path:path.clone(),from:2.,to:3.,speed:0.5}];
+    render(&job,&mut |_|true).unwrap();
+    let over_cut=data(&job.to,2);
+    // AAC is allowed different packet padding but the voice does not
+    // fade out on the cut and keeps its exact start and end.
+    for offset in [0.52,0.8,0.99,1.02,1.4,1.82]{
+        assert!((peak(&over_cut,offset,0)-peak(&voice,offset,0)).abs()<0.02);
+    }
+    assert!(over_cut.chunks_exact(2).skip(48000-96).take(192).map(|p|p[0].abs()).fold(0.,f32::max)>0.30);
+    std::fs::remove_file(&job.to).unwrap();
+    job.effects.audio=AudioMode::Silent;
+    render(&job,&mut |_|true).unwrap();
+    assert!(Reader::open(&job.to).unwrap().info().sound.is_empty());
+    for p in [job.to,wave,path]{std::fs::remove_file(p).unwrap();}
+}

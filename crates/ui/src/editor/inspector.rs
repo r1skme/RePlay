@@ -949,7 +949,7 @@ impl Editor {
             && copy_tracks.as_ref().is_some_and(|tracks| {
                 tracks.is_empty() || (parts.len()==1 && parts[0].from==0. && (parts[0].to-first.seconds).abs()<0.0001)
             })
-            && (effects.audio == AudioMode::Silent || (effects.mixes.is_empty() && fade == 0.))
+            && (effects.audio == AudioMode::Silent || (effects.mixes.is_empty() && effects.cues.is_empty() && fade == 0.))
             && shape == Shape::Bars
             && (first.width, first.height) == size
             && (first.rate() - fps).abs() < 0.01

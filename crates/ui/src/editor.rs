@@ -320,7 +320,7 @@ impl Editor {
     }
 
     fn mix(&self) -> Arc<Mix> {
-        let mut mix = Mix { fade: self.fade, joins: replay_av::effects::Joins::between(&self.parts, self.transition), ..Default::default() };
+        let mut mix = Mix { cues:if self.effects.audio==AudioMode::Silent{vec![]}else{self.effects.cues.clone()},fade: self.fade, joins: replay_av::effects::Joins::between(&self.parts, self.transition), ..Default::default() };
         for part in &self.parts {
             let path = &part.path;
             if self.effects.audio == AudioMode::Silent {

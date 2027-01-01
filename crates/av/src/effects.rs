@@ -191,6 +191,7 @@ impl Joins {
 pub struct Effects {
     pub joins: Joins,
     pub audio: AudioMode,
+    pub cues:Vec<crate::dub::Cue>,
     /// Source gains for extra tracks. The recorded mix is never a stem.
     pub stems: HashMap<PathBuf, Vec<f32>>,
     pub guides: HashMap<PathBuf, Guide>,
