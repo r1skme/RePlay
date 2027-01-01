@@ -2,6 +2,7 @@
 //! audio remix or rendering by itself. File constraints live one click away.
 use super::*;
 mod sound;
+mod video;
 
 struct Column {
     x: f32,
@@ -566,6 +567,10 @@ impl Editor {
     pub(super) fn duplicate_layer(&mut self) {
         let i = self.selected_layer;
         let mut copy = self.graphics[i].clone();
+        if copy.video.is_some() && !movies::active(&self.graphics,usize::MAX,&copy){
+            self.warning=Some(inset::limit().into());
+            return;
+        }
         let offset=if copy.pose(copy.from).centre[1]>0.5{-0.14}else{0.14};
         copy.centre[1]=(copy.centre[1]+offset).clamp(0.,1.);
         copy.path=copy.path.map(|mut k|{k.centre[1]=(k.centre[1]+offset).clamp(0.,1.);k});
@@ -576,7 +581,11 @@ impl Editor {
     fn layer_panel(&mut self, ui: &mut Ui, s: &mut Shared, c: &mut Column, time: f64) {
         use GraphicKind::*;
         let total = length(&self.parts);
-        c.label(ui, tr("Добавить на видео", "Add to video"));
+        let mut add_layer=c.row(27.);
+        if ui.button_on(id("add inset",0),add_layer.take_right(111.),tr("Видео / GIF","Video / GIF"),Some('\u{E710}'),Kind::Ghost,self.graphics.len()<assets::MAX_LAYERS){
+            self.pick_inset(s,time,None);
+        }
+        ui.text(add_layer,tr("Добавить на видео","Add to video"),Style::Strong,ui.t.text);
         let choices = [
             (Title, tr("Текст", "Text"), '\u{E8D2}'),
             (Mask, tr("Скрыть", "Cover"), '\u{E72E}'),
@@ -632,8 +641,8 @@ impl Editor {
             c.note(
                 ui,
                 tr(
-                    "Перетащите на кадр картинку или файл SRT. Перемещайте слои на видео и меняйте длительность на шкале.",
-                    "Drop an image or SRT file onto the preview. Move layers on the picture and trim them on the timeline.",
+                    "Перетащите видео, GIF, картинку или субтитры SRT на кадр. Перемещайте слои и меняйте длительность на шкале.",
+                    "Drop a video, GIF, image or SRT file onto the preview. Move layers on the picture and trim them on the timeline.",
                 ),
             );
             return;
@@ -671,6 +680,11 @@ impl Editor {
         if i > 0 && ui.icon_button(id("lower layer", 0), tools.take_right(32.), '\u{E74B}', tr("Переместить ниже", "Send backward")) {
             self.graphics.swap(i, i - 1);
             self.selected_layer -= 1;
+            return;
+        }
+        if self.graphics[i].video.is_some(){
+            ui.text(tools,&format!("{}  –  {}",fine(self.graphics[i].from),fine(self.graphics[i].to)),Style::Small,ui.t.muted);
+            self.video_panel(ui,s,c,time,i,total);
             return;
         }
         let g = &mut self.graphics[i];

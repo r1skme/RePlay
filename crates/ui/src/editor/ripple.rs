@@ -63,7 +63,7 @@ fn links(before: &[Part], after: &[Part], edit: Edit) -> Vec<Link> {
     slices
 }
 
-fn ripple(before: &[Part], after: &[Part], graphics: &[Graphic], edit: Edit) -> Option<Vec<Graphic>> {
+pub(super) fn ripple(before: &[Part], after: &[Part], graphics: &[Graphic], edit: Edit) -> Option<Vec<Graphic>> {
     if graphics.is_empty() || after.is_empty() {
         return Some(Vec::new());
     }
@@ -72,7 +72,7 @@ fn ripple(before: &[Part], after: &[Part], graphics: &[Graphic], edit: Edit) -> 
     let duration = length(after);
     let mut adjusted = Vec::<Graphic>::new();
     for layer in graphics {
-        if layer.path.is_empty() && layer.from <= 0.00001 && layer.to >= old_length - 0.00001 {
+        if layer.video.is_none() && layer.path.is_empty() && layer.from <= 0.00001 && layer.to >= old_length - 0.00001 {
             adjusted.push(Graphic { from: 0., to: duration, ..layer.clone() });
             continue;
         }
@@ -94,14 +94,20 @@ fn ripple(before: &[Part], after: &[Part], graphics: &[Graphic], edit: Edit) -> 
                 && let Some(last) = adjusted.last_mut()
                 && (last.to - from).abs() < 0.00001
                 && let Some((start,end,rate))=prior
-                && (layer.path.is_empty() || ((end-a).abs()<0.000001 && (rate-link.rate).abs()<0.000001))
+                && ((layer.path.is_empty() && layer.video.is_none()) || ((end-a).abs()<0.000001 && (rate-link.rate).abs()<0.000001))
             {
                 last.to = to;
                 last.path=motion(start,b);
                 prior=Some((start,b,rate));
             } else {
                 prior=Some((a,b,link.rate));
-                adjusted.push(Graphic { from, to, path:motion(a,b),..layer.clone() });
+                let mut segment=Graphic { from,to,path:motion(a,b),..layer.clone() };
+                if let Some(v)=&mut segment.video{
+                    v.start=v.source_time(a-layer.from);
+                    v.speed/=link.rate;
+                    if !v.valid(to-from){return None}
+                }
+                adjusted.push(segment);
                 if adjusted.len() > assets::MAX_LAYERS {
                     return None;
                 }

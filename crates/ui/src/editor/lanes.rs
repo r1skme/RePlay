@@ -297,6 +297,16 @@ impl Editor {
                 Target::Graphic(i) => {
                     self.panel = Panel::Layers;
                     self.selected_layer = i;
+                    if let Some(asset)=&self.graphics[i].video{
+                        m.original_trim=(asset.start,asset.duration);
+                        if !asset.repeat{
+                            match m.handle{
+                                Handle::Left=>m.span.min=m.span.min.max(m.span.from-asset.start/asset.speed),
+                                Handle::Right=>m.span.max=m.span.max.min(m.span.from+asset.seconds()),
+                                Handle::Body=>{}
+                            }
+                        }
+                    }
                 }
             }
             self.pause();
@@ -358,8 +368,21 @@ impl Editor {
                     c.to=if motion.handle==Handle::Right{(a+(to-from)).min(c.duration)}else{b};
                 }
                 Target::Graphic(i) => {
-                    if let Some(g) = self.graphics.get_mut(i) {
-                        (g.from, g.to) = (from, to);
+                    if let Some(g)=self.graphics.get(i) {
+                        let mut trial=g.clone();
+                        (trial.from,trial.to)=(from,to);
+                        if let Some(asset)=&mut trial.video{
+                            if motion.handle==Handle::Left{
+                                let start=motion.original_trim.0+(from-span.from)*asset.speed;
+                                asset.start=if asset.repeat{start.rem_euclid(asset.duration)}else{start.max(0.)};
+                            }
+                            if !asset.valid(to-from) || !movies::active(&self.graphics,i,&trial){
+                                if done{self.warning=Some(inset::limit().into());}
+                                trial=g.clone();
+                                (from,to)=(g.from,g.to);
+                            }
+                        }
+                        self.graphics[i]=trial;
                         self.rebuild_layers();
                     }
                 }

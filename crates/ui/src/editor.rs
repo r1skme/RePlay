@@ -12,6 +12,8 @@ use replay_av::dub::{self,Cue,Role};
 mod inspector;
 mod keyframes;
 mod lanes;
+mod movies;
+use replay_av::inset;
 mod loading;
 pub use loading::Loading;
 mod placement;
@@ -118,6 +120,7 @@ pub struct Editor {
     images: HashMap<PathBuf, Arc<Bitmap>>,
     import: assets::Inbox,
     textures: Vec<(Arc<Bitmap>, Image)>,
+    movies:movies::Monitor,
     letters: Option<Canvas>,
     frame_pixels: Vec<u8>,
     displayed: Grade,
@@ -180,6 +183,7 @@ impl Editor {
             images: HashMap::new(),
             import: Default::default(),
             textures: vec![],
+            movies:Default::default(),
             letters: None,
             frame_pixels: vec![],
             displayed: Grade::default(),
@@ -226,6 +230,7 @@ impl Editor {
     }
 
     pub fn leave(&mut self) {
+        self.movies=Default::default();
         self.peaks.clear();
         self.player.tell(Cmd::Release);
     }
@@ -288,6 +293,7 @@ impl Editor {
         self.images.clear();
         self.import = Default::default();
         self.textures.clear();
+        self.movies=Default::default();
         self.frame_pixels.clear();
         self.project = None;
         self.loaded_project = None;
@@ -436,6 +442,7 @@ impl Editor {
         if self.canvas != ui.c.serial {
             (self.canvas, self.picture) = (ui.c.serial, None);
             self.textures.clear();
+        self.movies=Default::default();
             if picture.is_none() {
                 self.player.seek(time);
             }
@@ -539,10 +546,10 @@ impl Editor {
             &format!("{} / {}  ·  {}", precise(time), precise(target), tr("Метки и разрезы — Page Up / Down", "Markers and cuts — Page Up / Down")),
         );
         let button = |ui: &mut Ui, line: &mut Rect, n: usize, glyph: char, tip: &str| ui.icon_button(id("tool", n), line.take_left(36.0), glyph, tip);
-        if button(ui, &mut line, 0, '\u{E8C6}', tr("Разрезать здесь · S", "Cut here · S")) && !self.edit_cue(CueEdit::Split,time){ self.split(time); }
-        if button(ui, &mut line, 1, '\u{E892}', tr("Начать отсюда · I", "Begin here · I")) && !self.edit_cue(CueEdit::Start,time){ self.trim(time, true); }
-        if button(ui, &mut line, 2, '\u{E893}', tr("Закончить здесь · O", "End here · O")) && !self.edit_cue(CueEdit::End,time){ self.trim(time, false); }
-        if button(ui, &mut line, 3, '\u{E74D}', tr("Убрать кусок · Delete", "Remove the part · Delete")) && !self.edit_cue(CueEdit::Remove,time){ self.remove(time); }
+        if button(ui, &mut line, 0, '\u{E8C6}', tr("Разрезать здесь · S", "Cut here · S")) && !self.edit_selected(CueEdit::Split,time){ self.split(time); }
+        if button(ui, &mut line, 1, '\u{E892}', tr("Начать отсюда · I", "Begin here · I")) && !self.edit_selected(CueEdit::Start,time){ self.trim(time, true); }
+        if button(ui, &mut line, 2, '\u{E893}', tr("Закончить здесь · O", "End here · O")) && !self.edit_selected(CueEdit::End,time){ self.trim(time, false); }
+        if button(ui, &mut line, 3, '\u{E74D}', tr("Убрать кусок · Delete", "Remove the part · Delete")) && !self.edit_selected(CueEdit::Remove,time){ self.remove(time); }
         line.take_left(8.0);
         if !self.past.is_empty() && button(ui, &mut line, 4, '\u{E7A7}', tr("Отменить · Ctrl+Z", "Undo · Ctrl+Z")) {
             self.undo(true, time);
@@ -1123,10 +1130,10 @@ impl Editor {
                     }
                 }
                 VK_DELETE | VK_BACK if self.edit_cue(CueEdit::Remove,time)=>{}
-                VK_S if !ctrl && self.edit_cue(CueEdit::Split,time)=>{}
+                VK_S if !ctrl && self.edit_selected(CueEdit::Split,time)=>{}
                 VK_D if ctrl && self.edit_cue(CueEdit::Duplicate,time)=>{}
-                VK_I if !ctrl && self.edit_cue(CueEdit::Start,time)=>{}
-                VK_O if !ctrl && self.edit_cue(CueEdit::End,time)=>{}
+                VK_I if !ctrl && self.edit_selected(CueEdit::Start,time)=>{}
+                VK_O if !ctrl && self.edit_selected(CueEdit::End,time)=>{}
                 VK_DELETE | VK_BACK => self.remove(time),
                 VK_S if !ctrl => self.split(time),
                 VK_D if ctrl => self.duplicate(),

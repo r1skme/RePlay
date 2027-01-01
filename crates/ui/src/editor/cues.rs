@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn spec() -> (&'static str,&'static str){
-    (tr("Звуковые файлы","Audio files"),"*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.opus")
+    (tr("Звук или видео","Audio or video files"),"*.wav;*.mp3;*.flac;*.m4a;*.aac;*.ogg;*.oga;*.opus;*.mp4;*.mkv;*.webm;*.mov;*.avi;*.m4v")
 }
 pub(super) fn short()->&'static str{
     tr("Аудиофайл короче фрагмента в проекте. Выберите исходную запись.","The audio file is too short for this edit. Choose the original recording.")

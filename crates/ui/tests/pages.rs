@@ -685,7 +685,7 @@ fn moved_sources_can_be_relinked_without_replacing_the_open_edit_or_overwriting_
     let drop_file=|m:&mut Main,stage:&mut Stage,file:&std::path::Path|{
         m.open(vec!["--clip".into(),file.to_string_lossy().into()]);
         stage.frame(m);
-        stage.frame(m);
+        until(stage,m,"source validation",|m|!matches!(&m.s.dialog,Some(Dialog::Relink(r)) if r.busy()));
     };
     drop_file(&mut m,&mut stage,&path);
     assert!(matches!(m.s.dialog,Some(Dialog::Relink(_))));
@@ -1175,4 +1175,81 @@ fn narrate_trim_save_relink_and_export_without_reencoding_video(){
     let before=pictures(&input);
     assert_eq!(before.len(),180);
     assert!(before==pictures(&output.path),"the editor re-encoded the picture");
+}
+
+#[test]
+fn picture_in_picture_reopens_after_a_split_and_shows_the_right_frames(){
+    use replay_ui::window::App;
+    let p=clips("inset");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let files=m.s.library.list();
+    let input=files[0].path.clone();
+    let camera=files[1].path.clone();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![input.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.click(&mut m,1031.,116.);
+    m.open(vec!["--clip".into(),camera.display().to_string()]);
+    until(&mut stage,&mut m,"embedded movie",|m|(m.editor.time()-0.5).abs()<0.05);
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,965.,414.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"inset-shapes");
+    stage.click(&mut m,873.,519.);
+    stage.click(&mut m,1042.,414.);
+    stage.point(&mut m,491.,509.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"editor-inset");
+    let file=input.parent().unwrap();
+    stage.key(&mut m,VK_S,true);
+    let project=std::fs::read_dir(file).unwrap().flatten().map(|p|p.path()).find(|p|p.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let decisions=||{
+        let doc:serde_json::Value=serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+        doc["montage"]["graphics"].as_array().unwrap().clone()
+    };
+    let start=decisions();
+    assert_eq!(start.len(),1);
+    assert_eq!(start[0]["video"]["frame"],"Circle");
+    assert_eq!(start[0]["video"]["mirror"],true);
+    assert_eq!(start[0]["video"]["path"],camera.file_name().unwrap().to_string_lossy().as_ref());
+    let red=|stage:&Stage,x:usize,y:usize|{
+        let (w,_,image)=stage.read().unwrap();
+        let n=(y*w as usize+x)*4;
+        i32::from(image[n+2])-i32::from(image[n])
+    };
+    assert!(red(&stage,601,345)>25,"live overlay missing");
+    assert!(red(&stage,542,317)< -20,"square corners on a circle");
+    stage.key(&mut m,VK_RIGHT,true);
+    until(&mut stage,&mut m,"inset midpoint",|m|(m.editor.time()-1.5).abs()<0.03);
+    stage.key(&mut m,VK_S,false);
+    stage.key(&mut m,VK_S,true);
+    let split=decisions();
+    assert_eq!(split.len(),2);
+    assert_eq!(m.editor.parts().len(),1);
+    assert!((split[1]["video"]["start"].as_f64().unwrap()-1.5).abs()<0.03);
+    stage.click(&mut m,801.,448.);
+    settle(&mut stage,&mut m);
+    stage.key(&mut m,VK_S,true);
+    let corners=decisions();
+    assert!(corners[1]["centre"][0].as_f64().unwrap()<0.25);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions(),split);
+    stage.key(&mut m,VK_Y,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions(),corners);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![project.clone()]));
+    stage.frame(&mut m);
+    until(&mut stage,&mut m,"reopened video overlay",|m|m.s.dialog.is_none());
+    ready(&mut stage,&mut m);
+    let result=save(&mut stage,&mut m);
+    assert_eq!(result.sound.len(),3,"the overlay mixed its audio automatically");
+    let mut movie=replay_av::Preview::open(&result.path,None,(640,360)).unwrap();
+    for (at,x,y,inside) in [(0.2,518,262,true),(0.2,79,56,false),(1.9,79,56,true),(1.9,518,262,false),(3.1,79,56,false)]{
+        let frame=movie.at(at,&mut||true).unwrap().unwrap();
+        let index=(y*640+x)*4;
+        let pixel=&frame.pixels[index..index+3];
+        let difference=i32::from(pixel[2])-i32::from(pixel[0]);
+        assert_eq!(difference>24,inside,"unexpected shape or colour at {at}s ({x},{y}) = {pixel:?}");
+    }
 }

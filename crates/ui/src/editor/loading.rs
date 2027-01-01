@@ -94,7 +94,21 @@ impl Request {
                 cue.duration=duration;
                 if !cue.valid(){return Err(cues::short().into())}
             }
-            for g in &saved.document.montage.graphics {
+            let mut videos=HashMap::new();
+            for g in &mut saved.document.montage.graphics {
+                if let Some(v)=&mut g.video{
+                    if !progress(out.infos.len()){return Err(tr("Открытие отменено","Open cancelled").into())}
+                    let (duration,size)=match videos.get(&v.path){
+                        Some(&info)=>info,
+                        None=>{
+                            let source=inset::Video::open(v.path.clone()).map_err(|e|e.to_string())?;
+                            videos.insert(v.path.clone(),(source.duration,source.size));
+                            (source.duration,source.size)
+                        }
+                    };
+                    v.duration=duration;v.size=size;
+                    if !v.valid(g.to-g.from){return Err(tr("Видеослой короче выбранного отрывка.","Video overlay is too short for this edit.").into());}
+                }
                 if let Some(path) = &g.image
                     && !out.images.contains_key(path)
                 {
@@ -190,7 +204,7 @@ impl Editor {
         }
         let slow = total > 3
             || request.files.iter().any(|f| guide::sidecar(f).metadata().is_ok_and(|m| m.len() > 256 * 1024))
-            || request.saved.as_ref().is_some_and(|d| !d.document.montage.cues.is_empty() || d.document.montage.graphics.iter().filter(|g| g.image.is_some()).count() > 2);
+            || request.saved.as_ref().is_some_and(|d| !d.document.montage.cues.is_empty() || d.document.montage.graphics.iter().any(|g|g.video.is_some()) || d.document.montage.graphics.iter().filter(|g| g.image.is_some()).count() > 2);
         self.pause();
         if !slow {
             return self.commit_import(s, request.prepare(|_| true)?);

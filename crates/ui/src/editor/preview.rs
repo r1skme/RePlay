@@ -18,6 +18,7 @@ impl Editor {
     /// Render text once with DirectWrite. Both preview and export then
     /// sample the same premultiplied image, including fallback glyphs.
     fn graphic_image(&mut self, g: &Graphic) -> Option<Arc<Bitmap>> {
+        if g.video.is_some(){return Some(Bitmap::solid([0;4]));}
         if g.kind == Picture {
             return self.images.get(g.image.as_ref()?).cloned();
         }
@@ -125,7 +126,7 @@ impl Editor {
                 if g.kind == Title {
                     h = (h * (bitmap.height as f32 / 84.)).min(0.88);
                 }
-                let raw = h * ratio * bitmap.width as f32 / bitmap.height as f32;
+                let raw=h*ratio*g.video.as_ref().map_or(bitmap.width as f32/bitmap.height as f32,inset::Video::aspect);
                 w = raw.min(0.96);
                 if raw > 0.96 {
                     h *= w / raw;
@@ -143,7 +144,7 @@ impl Editor {
                 stamp.opacity = g.opacity;
             }
             let animation = g.motion();
-            self.effects.layers.push(Layer { video:None, from: g.from, to: g.to, stamp, path,fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
+            self.effects.layers.push(Layer { video:g.video.clone(), from: g.from, to: g.to, stamp, path,fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
         }
     }
 
@@ -204,12 +205,13 @@ impl Editor {
         let info = self.infos[&part.path].clone();
         let (output, _) = self.output();
         let preview=self.review.as_ref().map_or(&self.effects,review::Review::scene);
-        let scene = preview.at(&part.path, (info.width, info.height), at, time, length(&self.parts), output, self.composition());
+        let mut scene = preview.at(&part.path, (info.width, info.height), at, time, length(&self.parts), output, self.composition());
         let mut size = ((b.w * ui.c.scale) as u32, (b.h * ui.c.scale) as u32);
         if self.frame != Frame::Same || self.effects.guides.contains_key(&part.path) {
             size.0 = size.0.max(size.1 * 2);
             size.1 = size.1.max(size.0 / 2);
         }
+        let inset_problem=self.movies.prepare(&mut scene,self.waker,playing,size).err();
         if size != self.size {
             self.size = size;
             self.player.tell(Cmd::Size(size.0.min(1920), size.1.min(1080)));
@@ -222,26 +224,29 @@ impl Editor {
             let src = within(rect(0., 0., i.width as f32, i.height as f32), scene.crop);
             let dst = within(b, scene.area);
             ui.c.image_part(i, src, dst, if scene.area == guide::WHOLE { 3. } else { 0. }, 1.);
-            for stamp in &scene.stamps {
+            for (index,stamp) in scene.stamps.iter().enumerate() {
                 if stamp.bounds().is_none() {
                     continue;
                 }
                 let pic = &stamp.bitmap;
-                if self.textures.len() > 48 {
-                    self.textures.clear();
-                }
-                if !self.textures.iter().any(|(q, _)| Arc::ptr_eq(q, pic))
-                    && let Ok(i) = ui.c.load(pic.width, pic.height, &pic.pixels)
-                {
-                    self.textures.push((pic.clone(), i));
-                }
-                if let Some((_, image)) = self.textures.iter().find(|(q, _)| Arc::ptr_eq(q, pic)) {
+                let image=if let Some(n)=scene.inserts.iter().position(|req|req.stamp==index){
+                    self.movies.texture(ui,n,pic)
+                }else{
+                    if self.textures.len() > 48 {self.textures.clear();}
+                    if !self.textures.iter().any(|(q, _)| Arc::ptr_eq(q, pic))
+                        && let Ok(i) = ui.c.load(pic.width, pic.height, &pic.pixels){
+                        self.textures.push((pic.clone(),i));
+                    }
+                    self.textures.iter().find(|(q,_)|Arc::ptr_eq(q,pic)).map(|(_,img)|img)
+                };
+                if let Some(image)=image{
                     ui.c.clip(within(b, stamp.clip));
                     ui.c.image_part(image, rect(0., 0., pic.width as f32, pic.height as f32), within(b, stamp.rect), 0., stamp.opacity);
                     ui.c.unclip();
                 }
             }
         }
+        let problem=inset_problem.as_deref().unwrap_or(problem);
         if !problem.is_empty() {
             ui.c.text(b, problem, Style::Body, hex(0xFFFFFF), Align::Centre);
         }

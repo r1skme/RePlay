@@ -43,6 +43,8 @@ pub(super) struct Graphic {
     pub to: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<PathBuf>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub video:Option<inset::Video>,
     #[serde(default)]
     pub lettering: Lettering,
     #[serde(default = "opaque")]
@@ -63,7 +65,7 @@ impl Graphic {
             Picture => ([0.82, 0.16], [0.26, 0.20], 1),
         };
         let to = if matches!(kind, Mask | Picture) { total } else { (from + 3.).min(total) };
-        Self { kind, text, colour, custom:None,centre, path:Default::default(),size, from, to, image: None, lettering: Default::default(), opacity: 1., animation: None }
+        Self { kind, text, colour, custom:None,centre, path:Default::default(),size, from, to, image: None,video:None, lettering: Default::default(), opacity: 1., animation: None }
     }
     pub fn fraction(&self,time:f64)->f64{((time-self.from)/(self.to-self.from).max(0.000001)).clamp(0.,1.)}
     pub fn absolute(&self,at:f64)->f64{self.from+at*(self.to-self.from)}
@@ -91,7 +93,7 @@ impl Graphic {
             GraphicKind::Mask => tr("Скрыто", "Cover"),
             GraphicKind::Box => tr("Рамка", "Outline"),
             GraphicKind::Arrow => tr("Стрелка", "Arrow"),
-            GraphicKind::Picture => self.image.as_ref().and_then(|p| p.file_stem()).and_then(|n| n.to_str()).unwrap_or(tr("Картинка", "Image")),
+            GraphicKind::Picture => self.image.as_ref().or_else(||self.video.as_ref().map(|v|&v.path)).and_then(|p| p.file_stem()).and_then(|n| n.to_str()).unwrap_or(tr("Картинка", "Image")),
         }
     }
 }
@@ -362,7 +364,11 @@ impl Editor {
 
     /// The library may rename a source while this timeline is in the background.
     pub(crate) fn renamed(&mut self,from:&Path,to:&Path) {
-        if from==to || !(self.infos.contains_key(from) || self.images.contains_key(from)){return;}
+        if from==to {return}
+        let referenced=|g:&Graphic|g.video.as_ref().is_some_and(|v|v.path==from);
+        if !(self.infos.contains_key(from) || self.images.contains_key(from) || self.graphics.iter().any(referenced)
+            || self.effects.cues.iter().any(|cue|cue.path==from)
+            || self.past.iter().chain(&self.future).any(|state|state.graphics.iter().any(referenced) || state.cues.iter().any(|c|c.path==from))){return}
         let at=self.time();
         let replace=|path:&Path| if path==from {to.to_owned()} else {path.to_owned()};
         if let Some(mut info)=self.infos.remove(from){
@@ -421,6 +427,7 @@ impl Snapshot {
         }
         for cue in &mut self.cues{cue.path=map(&cue.path);}
         for g in &mut self.graphics {
+            if let Some(movie)=&mut g.video{movie.path=map(&movie.path);}
             if let Some(path) = g.image.as_mut() {
                 *path = map(path);
             }
@@ -463,11 +470,13 @@ impl Snapshot {
                 return Err(invalid());
             }
         }
+        if !inset::fits(self.graphics.iter().filter_map(|g|g.video.as_ref().map(|_|(g.from,g.to)))){return Err(inset::limit().into())}
         for g in &mut self.graphics {
             if g.from < 0. || g.to <= g.from || g.text.len() > 512 || !g.path.valid() {
                 return Err(invalid());
             }
-            if g.image.is_some() != (g.kind == GraphicKind::Picture) {
+            if (usize::from(g.image.is_some())+usize::from(g.video.is_some()))!=usize::from(g.kind==GraphicKind::Picture)
+                || g.video.as_ref().is_some_and(|v|!v.valid(g.to-g.from)){
                 return Err(invalid());
             }
             g.colour = g.colour.min(5);

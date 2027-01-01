@@ -10,6 +10,7 @@ pub(super) enum Asset {
     Picture(PathBuf, Arc<Bitmap>, f64),
     Captions(Vec<Graphic>),
     Audio(Cue),
+    Movie(inset::Video,f64),
 }
 
 pub(super) fn limit() -> String {
@@ -135,6 +136,10 @@ impl Editor {
         if self.parts.is_empty() {
             return false;
         }
+        if self.panel==Panel::Layers && inset::supported(path){
+            self.pick_inset(s,self.time(),Some(path.to_owned()));
+            return true;
+        }
         if dub::supported(path){
             let at=self.time();
             let role=if self.effects.cues.iter().any(|c|c.role==Role::Voice && c.at<=at && at<c.end()){Role::Background}else{Role::Voice};
@@ -163,6 +168,17 @@ impl Editor {
                 Asset::Audio(cue)=>{
                     self.add_cue(cue,s);
                     continue;
+                }
+                Asset::Movie(input,at)=>{
+                    if self.graphics.len()>=MAX_LAYERS {s.complain(limit());continue}
+                    let from=if at>=total-0.01{(total-input.seconds()).max(0.)}else{at};
+                    let mut g=Graphic::new(GraphicKind::Picture,from,total);
+                    g.size=[0.32,0.32];
+                    g.centre=[0.81,0.78];
+                    g.to=if input.repeat{total}else{total.min(from+input.seconds())};
+                    g.video=Some(input);
+                    if !movies::active(&self.graphics,usize::MAX,&g){s.complain(inset::limit());continue}
+                    vec![g]
                 }
                 Asset::Picture(path, data, at) => {
                     if self.graphics.len() >= MAX_LAYERS || (self.images.len() >= PICTURES && !self.images.contains_key(&path)) {

@@ -41,6 +41,8 @@ pub fn supported(path:&Path)->bool{
         "wav"|"flac"|"mp3"|"aac"|"m4a"|"opus"|"ogg"|"oga")
 }
 
+pub fn media(path:&Path)->bool{supported(path) || (crate::inset::supported(path) && !crate::inset::animated(path))}
+
 pub fn inspect(path:&Path)->Result<f64>{inspect_while(path,||true)}
 
 pub(crate) fn unindexed(path:&Path)->bool{
@@ -49,7 +51,7 @@ pub(crate) fn unindexed(path:&Path)->bool{
 
 pub fn inspect_while(path:&Path,mut active:impl FnMut()->bool)->Result<f64>{
     let bad=||Error::new(format!("{} · {}",tr("Не удалось открыть аудиофайл","Could not read audio file"),path.file_name().unwrap_or_default().to_string_lossy()));
-    if !supported(path) || !path.is_file(){return Err(bad())}
+    if !media(path) || !path.is_file(){return Err(bad())}
     let mut reader=Reader::open(path).map_err(|_|bad())?;
     let Some(&stream)=reader.sound.first() else{return Err(bad())};
     let mut seconds=reader.info().seconds;
@@ -83,7 +85,7 @@ impl Cue{
     pub fn seconds(&self)->f64{self.to-self.from}
     pub fn end(&self)->f64{self.at+self.seconds()}
     pub fn valid(&self)->bool{
-        supported(&self.path) && (0.01..=7.*86400.).contains(&self.duration) && (0.0..=365.*86400.).contains(&self.at)
+        media(&self.path) && (0.01..=7.*86400.).contains(&self.duration) && (0.0..=365.*86400.).contains(&self.at)
             && (0.0..self.to).contains(&self.from) && (0.00001..=self.duration+1e-6).contains(&self.to)
             && self.seconds()>=1./RATE as f64 && (0.0..=2.).contains(&self.volume) && (0.0..=30.).contains(&self.fade)
             && (0.0..=1.).contains(&self.duck)
