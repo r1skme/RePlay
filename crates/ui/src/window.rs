@@ -23,7 +23,8 @@ const OPEN: u32 = WM_APP + 21;
 const DRAG_PIN: u32 = WM_APP + 22;
 const SIZE_PIN: u32 = WM_APP + 23;
 const WORK_DONE: u32 = WM_APP + 24;
-const SHOW_MAIN:u32=WM_APP+25;
+const SHOW_MAIN: u32 = WM_APP + 25;
+const ALPHA_PIN: u32 = WM_APP + 26;
 
 pub trait App {
     fn frame(&mut self, ui: &mut Ui);
@@ -117,6 +118,12 @@ impl Waker {
     pub(crate) fn size_pin(self, width: u32, height: u32) {
         if self.0 != 0 {
             let _ = unsafe { PostMessageW(Some(self.handle()), SIZE_PIN, WPARAM(width as usize), LPARAM(height as isize)) };
+        }
+    }
+
+    pub(crate) fn alpha_pin(self, alpha: u8) {
+        if self.0 != 0 {
+            let _ = unsafe { PostMessageW(Some(self.handle()), ALPHA_PIN, WPARAM(alpha as usize), LPARAM(0)) };
         }
     }
 
@@ -573,6 +580,8 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
             }
             WM_MOUSEWHEEL => {
                 with(|win| {
+                    win.input.ctrl = w.0 & 8 != 0;
+                    win.input.shift = w.0 & 4 != 0;
                     win.input.wheel += (w.0 >> 16 & 0xFFFF) as i16 as f32 / 120.0;
                     win.dirty = true;
                 });
@@ -638,6 +647,13 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 let mut p = POINT::default();
                 let _ = GetCursorPos(&mut p);
                 SendMessageW(h, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(((p.x as u16 as u32) | ((p.y as u16 as u32) << 16)) as isize)));
+            }
+            ALPHA_PIN if with(|v| v.cover) == Some(true) => {
+                let style = GetWindowLongW(h, GWL_EXSTYLE);
+                if style & WS_EX_LAYERED.0 as i32 == 0 {
+                    SetWindowLongW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as i32);
+                }
+                let _ = SetLayeredWindowAttributes(h, COLORREF(0), w.0.clamp(51, 255) as u8, LWA_ALPHA);
             }
             SIZE_PIN if with(|v| v.cover) == Some(true) => {
                 let mut r = RECT::default();

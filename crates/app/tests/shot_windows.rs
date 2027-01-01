@@ -73,6 +73,7 @@ fn frame_pipe_and_window_handoff() {
         ("--region", "RePlayRegion", None, ""),
         ("--markup", "RePlayAnnotate", None, ""),
         ("--pin", "RePlayPinned", None, ""),
+        ("--pin", "RePlayPinned", Some(VK_E), "RePlayAnnotate"),
         ("--colour", "RePlayInspector", None, ""),
         ("--ruler", "RePlayInspector", None, ""),
     ] {
@@ -89,10 +90,24 @@ fn frame_pipe_and_window_handoff() {
         );
         shot::send(child.0.stdin.take().unwrap(), &s, (0, 0)).unwrap();
         let mut h = window(&mut child, initial);
+        if mode == "--pin" {
+            // Only send to this child. A transparent reference must not change the actual pixels.
+            for (k, expected) in [(VK_DOWN, 230), (VK_0, 255)] {
+                unsafe {
+                    PostMessageW(Some(h), WM_KEYDOWN, WPARAM(k.0 as usize), LPARAM(0)).unwrap();
+                    until(|| {
+                        let mut alpha = 0;
+                        GetLayeredWindowAttributes(h, None, Some(&mut alpha), None).is_ok() && alpha == expected
+                    });
+                }
+            }
+        }
         if let Some(key) = key {
             unsafe {
                 PostMessageW(Some(h), WM_KEYDOWN, WPARAM(key.0 as usize), LPARAM(0)).unwrap();
-                PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(0)).unwrap();
+                if mode == "--region" {
+                    PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(0)).unwrap();
+                }
             }
             h = window(&mut child, next);
         }
