@@ -47,6 +47,7 @@ pub enum Dialog {
     Notes{clip:Box<Clip>,tags:String,note:String,focus:bool,error:String},
     Welcome,
     CloseJobs,
+    Relink(Box<crate::editor::Relink>),
     Source{next:config::Target, saving:Option<i64>, error:Option<String>},
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
@@ -101,7 +102,7 @@ impl Shared {
         let _=self.try_aside(work,then);
     }
 
-    fn try_aside<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Shared, T) + Send + 'static)->std::io::Result<()> {
+    pub(crate) fn try_aside<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Shared, T) + Send + 'static)->std::io::Result<()> {
         let (later, waker) = (self.later.clone(), self.waker);
         std::thread::Builder::new().name("aside".into()).spawn(move || {
             let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
@@ -395,6 +396,7 @@ impl Main {
             Dialog::Rename { .. } => (440.0, 172.0),
             Dialog::Notes{..}=>(540.,310.),
             Dialog::Welcome => (540.0, 372.0),
+            Dialog::Relink(_)=>(558.,252.),
             Dialog::CloseJobs => (584., 201.),
             Dialog::Source{..}=>(592.,218.),
             Dialog::Queue { note } => (552., activity::height(ui, &self.s, note)),
@@ -408,6 +410,7 @@ impl Main {
         let mut keep = !(ui.i.key(VK_ESCAPE) && free);
         let line = rect(inner.x, r.bottom() - 58.0, inner.w, 34.0);
         match &mut d {
+            Dialog::Relink(relink)=>keep=relink.panel(ui,&mut self.s,&mut self.editor,inner,line),
             Dialog::Ask { title, text, button, danger, act } => {
                 ui.c.text(rect(inner.x, inner.y, inner.w, 24.0), title, Style::Heading, t.text, Align::Left);
                 ui.c.paragraph(inner.x, inner.y + 32.0, inner.w, text, Style::Body, t.muted);
@@ -665,6 +668,10 @@ impl App for Main {
         match words.first().map(String::as_str) {
             Some("--clip") => {
                 let files: Vec<PathBuf> = words[1..].iter().map(PathBuf::from).filter(|f| f.exists()).collect();
+                if let Some(Dialog::Relink(relink))=&mut self.s.dialog{
+                    if let [file]=files.as_slice(){relink.dropped(file.clone());self.s.waker.wake();}
+                    return;
+                }
                 let videos: Vec<PathBuf> = files.iter().filter(|f| crate::library::kind_of(f) == Some(crate::library::Kind::Video)).cloned().collect();
                 if let [file] = files.as_slice()
                     && self.page == Page::Editor

@@ -650,3 +650,55 @@ fn library_filters_favorites_and_preserves_project_links_on_rename(){
     std::fs::write(&source,b"new file").unwrap();
     assert_eq!(m.s.library.catalog.resolve(&source),source);
 }
+
+#[test]
+fn moved_sources_can_be_relinked_without_replacing_the_open_edit_or_overwriting_the_project(){
+    use replay_ui::window::App;
+    let p=clips("relink");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let clips=m.s.library.list();
+    let a=clips[0].path.clone();
+    let b=clips[1].path.clone();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![a.clone(),b.clone()]));
+    ready(&mut stage,&mut m);
+    stage.key(&mut m,VK_S,true);
+    let path=std::fs::read_dir(a.parent().unwrap()).unwrap().flatten().map(|v|v.path()).find(|v|v.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let original=std::fs::read(&path).unwrap();
+    let other=clips[2].path.clone();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![other.clone()]));
+    ready(&mut stage,&mut m);
+    let a2=p.root.join("one.mp4");
+    let b2=p.root.join("two.mp4");
+    replay_core::files::move_new(&a,&a2).unwrap();
+    replay_core::files::move_new(&b,&b2).unwrap();
+    let drop_file=|m:&mut Main,stage:&mut Stage,file:&std::path::Path|{
+        m.open(vec!["--clip".into(),file.to_string_lossy().into()]);
+        stage.frame(m);
+        stage.frame(m);
+    };
+    drop_file(&mut m,&mut stage,&path);
+    assert!(matches!(m.s.dialog,Some(Dialog::Relink(_))));
+    assert_eq!(m.editor.parts()[0].path,other);
+    drop_file(&mut m,&mut stage,&b2);
+    assert!(matches!(m.s.dialog,Some(Dialog::Relink(_))),"shorter video accepted");
+    stage.key(&mut m,VK_ESCAPE,false);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.editor.parts()[0].path,other);
+    drop_file(&mut m,&mut stage,&path);
+    drop_file(&mut m,&mut stage,&a2);
+    assert!(matches!(m.s.dialog,Some(Dialog::Relink(_))));
+    assert_eq!(m.editor.parts()[0].path,other);
+    drop_file(&mut m,&mut stage,&b2);
+    ready(&mut stage,&mut m);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.editor.parts()[0].path,a2);
+    assert_eq!(m.editor.parts()[1].path,b2);
+    assert_eq!(std::fs::read(&path).unwrap(),original);
+    stage.key(&mut m,VK_S,true);
+    assert_ne!(std::fs::read(&path).unwrap(),original);
+    drop_file(&mut m,&mut stage,&path);
+    ready(&mut stage,&mut m);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.editor.parts()[0].path,a2);
+    assert_eq!(m.editor.parts()[1].path,b2);
+}

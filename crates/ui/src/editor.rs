@@ -11,6 +11,7 @@ mod lanes;
 mod placement;
 mod preview;
 mod project;
+pub use project::Relink;
 mod recovery;
 mod ripple;
 use ripple::Edit;

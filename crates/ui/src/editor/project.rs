@@ -3,6 +3,9 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
+#[path="relink.rs"]
+mod relink;
+pub use relink::Relink;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(super) enum GraphicKind {
@@ -107,7 +110,7 @@ pub(super) struct Snapshot {
     gif_width: u32,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone,Serialize, Deserialize)]
 pub(super) struct Document {
     pub(super) version: u32,
     pub(super) montage: Snapshot,
@@ -370,6 +373,12 @@ impl Editor {
             let path=if source.is_absolute(){source.to_owned()}else{parent.join(source)};
             s.library.catalog.resolve(&path)
         });
+        if Relink::ask(s,path,&doc)?{self.pause();return Ok(());}
+        self.open_document(s,path,doc)
+    }
+
+    fn open_document(&mut self,s:&mut Shared,path:&Path,mut doc:Document)->Result<(),String>{
+        let problem = || tr("Не удалось прочитать проект RePlay", "Unable to read RePlay project").to_string();
         let sources = doc.montage.validate()?;
         let mut images = HashMap::new();
         for g in &doc.montage.graphics {
