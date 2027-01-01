@@ -364,3 +364,43 @@ fn blur_cost(){
         println!("4K {tool:?} median {:?}, check {check}",costs[2]);
     }
 }
+
+#[test]
+fn fast_filter_changes_never_replace_newer_masks_with_old_content() {
+    let mut app = Editor::new(fixture(),"Change".into(),Config::default(),Waker::NONE);
+    let mut stage=Stage::new((1200.,780.),1.).unwrap();
+    stage.frame(&mut app);
+    let mut blur=Mark::new(Tool::Blur,(10.,30.),0,12.);
+    blur.stretch((823.,499.),false);
+    app.sheet.marks.push(blur);
+    stage.frame(&mut app);
+    let mut cover=Mark::new(Tool::Cover,(414.,171.),0,3.);
+    cover.stretch((531.,272.),false);
+    app.sheet.marks.push(cover);
+    for _ in 0..7 {
+        app.sheet.marks[1].move_by((1.,1.));
+        stage.frame(&mut app);
+        let (w,_,pixels)=stage.read().unwrap();
+        let n=4*((161+200)*w as usize+258+500);
+        assert_eq!(&pixels[n..n+4],&[14,14,14,255]);
+        if !app.preview.matches(&app.sheet) {
+            assert!(app.preview.cached(&app.sheet).is_none());
+            assert!(app.preview.sample(&app.sheet,&app.source).is_none());
+        }
+    }
+    let start=Instant::now();
+    while !app.preview.matches(&app.sheet){
+        assert!(start.elapsed().as_secs()<15);
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        stage.frame(&mut app);
+    }
+    let ready=app.preview.cached(&app.sheet).unwrap();
+    let reference=filters::apply(&app.source,&app.sheet.marks);
+    assert_eq!(ready.as_slice(),reference.as_ref());
+    let exported=app.sheet.render_image(&app.source,100,false,Some(&ready)).unwrap();
+    assert_eq!(exported.pixels,app.sheet.render(&app.source,100).unwrap().pixels);
+    app.sheet.marks.clear();
+    stage.frame(&mut app);
+    assert!(app.preview.cached(&app.sheet).is_none());
+    assert_eq!(app.preview.sample(&app.sheet,&app.source),Some(app.source.pixels.as_slice()));
+}

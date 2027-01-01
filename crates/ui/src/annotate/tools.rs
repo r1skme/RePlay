@@ -138,9 +138,6 @@ impl Editor {
             if dx != 0. || dy != 0. {
                 self.remember();
                 let m = &mut self.sheet.marks[n];
-                if m.tool.filter() {
-                    self.texture = None;
-                }
                 m.move_by((dx, dy));
             }
         }
@@ -219,9 +216,6 @@ impl Editor {
         if let Some(n) = self.selected {
             self.remember();
             let mut m = self.sheet.marks[n].clone();
-            if m.tool.filter() {
-                self.texture = None;
-            }
             m.move_by((14., 14.));
             self.sheet.marks.push(m);
             self.select(self.sheet.marks.len() - 1);
@@ -377,9 +371,6 @@ impl Editor {
                     }
                     self.adjusting = true;
                     self.sheet.marks[n].weight = self.weight;
-                    if tool.filter() {
-                        self.texture = None;
-                    }
                 }
             }
             if !ui.i.down {

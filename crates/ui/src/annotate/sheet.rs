@@ -212,8 +212,15 @@ impl Sheet {
     pub fn new(s: &Shot) -> Self {
         Self { shade:0.58,crop: rect(0., 0., s.width as f32, s.height as f32), marks: vec![] }
     }
-    pub fn draw(&self, c: &Canvas, background: &Image,preview:Option<&Mark>) {
+    pub fn draw(&self, c: &Canvas, background: &Image,preview:Option<&Mark>,stale:Option<(&[Mark],f32)>) {
         c.image_part(background, self.crop, self.crop, 0., 1.);
+        // A previous blur or mosaic can include pixels now covered. Hide
+        // affected pixels before drawing any adornment over the old image.
+        if let Some((previous,guard))=stale{
+            for m in previous.iter().chain(&self.marks).chain(preview).filter(|m|m.tool.filter()) {
+                c.fill(filters::solid_bounds(m.area()).inset(-guard),0.,hex(0x18191c));
+            }
+        }
         super::callouts::shade(c,self.crop,self.shade,&self.marks,preview);
         let mut number = 0;
         let marks=self.marks.iter().chain(preview);
@@ -221,20 +228,24 @@ impl Sheet {
             if m.tool == Tool::Step {
                 number += 1;
             }
-            m.draw(c, background, number,self.crop);
+            if stale.is_some() && m.tool==Tool::Lens {
+                c.fill(m.area(),6.,hex(0x18191c));
+                c.stroke(m.area(),6.,m.weight,hex(m.colour));
+            }else{ m.draw(c, background, number,self.crop); }
         }
     }
     pub fn render(&self, source: &Shot, percent: u32) -> windows::core::Result<Shot> {
-        self.render_image(source,percent,false)
+        self.render_image(source,percent,false,None)
     }
-    pub fn render_image(&self,source:&Shot,percent:u32,transparent:bool)->windows::core::Result<Shot>{
+    pub fn render_image(&self,source:&Shot,percent:u32,transparent:bool,cached:Option<&[u8]>)->windows::core::Result<Shot>{
         let p = percent as f32 / 100.;
         let width = (self.crop.w * p).round().max(1.) as u32;
         let height = (self.crop.h * p).round().max(1.) as u32;
         let c = Canvas::new(None, (width, height), 1.)?;
-        let image = c.load(source.width, source.height, &filters::apply(source, &self.marks))?;
+        let filtered = cached.map(std::borrow::Cow::Borrowed).unwrap_or_else(|| filters::apply(source, &self.marks));
+        let image = c.load(source.width, source.height, &filtered)?;
         c.begin(if transparent{hex(0).fade(0.)}else{hex(0xffffff)});
-        c.placed(-self.crop.x * p, -self.crop.y * p, p, || self.draw(&c, &image,None));
+        c.placed(-self.crop.x * p, -self.crop.y * p, p, || self.draw(&c, &image,None,None));
         c.end()?;
         Ok(Shot { width, height, pixels: c.read()? })
     }

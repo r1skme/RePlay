@@ -4,6 +4,7 @@ mod callouts;
 mod extract;
 mod filters;
 mod pin;
+mod preview;
 mod read;
 mod sheet;
 mod tools;
@@ -62,7 +63,7 @@ struct Editor {
     saved: Sheet,
     before: Vec<Sheet>,
     after: Vec<Sheet>,
-    texture: Option<(u32, Image)>,
+    preview: preview::Preview,
     tool: Tool,
     selected: Option<usize>,
     drag: Option<Drag>,
@@ -98,7 +99,7 @@ impl Editor {
             sheet,
             before: vec![],
             after: vec![],
-            texture: None,
+            preview: Default::default(),
             tool: Tool::Arrow,
             selected: None,
             drag: None,
@@ -162,9 +163,7 @@ impl Editor {
     fn remove(&mut self) {
         if let Some(n) = self.selected.take() {
             self.remember();
-            if self.sheet.marks.remove(n).tool.filter() {
-                self.texture = None;
-            }
+            self.sheet.marks.remove(n);
             self.editing = false;
         }
     }
@@ -173,7 +172,6 @@ impl Editor {
         if let Some(doc) = from.pop() {
             let changed = doc.crop != self.sheet.crop;
             to.push(std::mem::replace(&mut self.sheet, doc));
-            self.texture = None;
             self.choose(self.tool);
             if changed {
                 self.reset_view();
@@ -192,7 +190,9 @@ impl Editor {
             (self.source.clone(), self.sheet.clone(), self.title.clone(), self.config.clone(), self.waker, self.percent);
         let (tx, rx) = mpsc::channel();
         let alpha=self.has_alpha && c.shots.format==ShotFormat::Png && matches!(action,Action::Save|Action::Folder);
+        let cached=self.preview.cached(&doc);
         let worker = move || -> Result<Finished, String> {
+            crate::gently();
             replay_engine::keep_com();
             if action == Action::Folder {
                 let Some(folder) = crate::settings::choose(waker, &c.output.folder) else {
@@ -202,7 +202,7 @@ impl Editor {
                 c.output.by_game = false;
                 c.shots.subfolder=false;
             }
-            let mut out = doc.render_image(&source, percent,alpha).map_err(|e| e.message())?;
+            let mut out = doc.render_image(&source, percent,alpha,cached.as_deref().map(Vec::as_slice)).map_err(|e| e.message())?;
             let path = match action {
                 Action::Save | Action::Folder => {
                     c.shots.save = true;

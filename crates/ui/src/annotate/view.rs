@@ -98,10 +98,13 @@ impl Editor {
             } else if self.tool == Tool::Dropper {
                 let (x, y) = ((p.0 as u32).min(self.source.width - 1), (p.1 as u32).min(self.source.height - 1));
                 let idx = ((y * self.source.width + x) * 4) as usize;
-                let values = filters::apply(&self.source, &self.sheet.marks);
-                let b = &values[idx..idx + 3];
-                self.colour = u32::from_be_bytes([0, b[2], b[1], b[0]]);
-                self.say(format!("#{:06X}   ·   RGB  {}, {}, {}", self.colour, b[2], b[1], b[0]), false);
+                if let Some(values)=self.preview.sample(&self.sheet,&self.source){
+                    let b = &values[idx..idx + 3];
+                    self.colour = u32::from_be_bytes([0, b[2], b[1], b[0]]);
+                    self.say(format!("#{:06X}   ·   RGB  {}, {}, {}", self.colour, b[2], b[1], b[0]), false);
+                }else{
+                    self.say(tr("Подождите, пока обновится фильтр","Wait for the filter to finish"),false);
+                }
             } else {
                 self.selected = None;
                 let mut m = Mark::new(self.tool, p, self.colour, self.weight);
@@ -158,11 +161,8 @@ impl Editor {
         ui.push_clip(r);
         let map = self.view(r, dpi);
         let image = map.rect(self.sheet.crop);
-        if self.texture.as_ref().is_none_or(|(serial, _)| *serial != ui.c.serial) {
-            let s = &self.source;
-            self.texture = ui.c.load(s.width, s.height, &filters::apply(s, &self.sheet.marks)).ok().map(|im| (ui.c.serial, im));
-        }
-        if let Some((_, texture)) = &self.texture {
+        let dragging=self.drag.is_some() || self.adjusting;
+        if let Some((texture,stale)) = self.preview.sync(ui.c,&self.source,&self.sheet,self.waker,dragging) {
             ui.c.shadow(image, 1., 0.35);
             ui.c.clip(image);
             if self.has_alpha && self.config.shots.format==ShotFormat::Png{
@@ -170,7 +170,8 @@ impl Editor {
             }else{ui.c.fill(image, 0., hex(0xffffff));}
             ui.c.placed(map.at.0, map.at.1, map.k, || {
                 let drawing=if let Some(Drag::Draw(m))=&self.drag{Some(m)}else{None};
-                self.sheet.draw(ui.c, texture,drawing);
+                let stale=stale.or_else(||drawing.filter(|m|m.tool.filter()).map(|_|&[][..]));
+                self.sheet.draw(ui.c,texture,drawing,stale.map(|history|(history,(4./(map.k*dpi)).max(1.))));
             });
             let preview = match &self.drag {
                 Some(Drag::Draw(m)) => Some(m),
@@ -201,6 +202,12 @@ impl Editor {
                 }
             }
             ui.c.unclip();
+            if stale.is_some() && !dragging{
+                let badge = rect(r.right()-156.,r.y+12.,141.,28.);
+                ui.c.fill(badge,6.,ui.t.panel);
+                ui.c.text(badge,tr("Обработка…","Processing…"),Style::SmallStrong,ui.t.muted,Align::Centre);
+                ui.s.later=Some(120);
+            }
             if let Some(n) = self.selected
                 && self.drag.is_none()
             {
@@ -236,9 +243,6 @@ impl Editor {
                 {
                     let current = std::mem::replace(&mut self.sheet.marks[n], original);
                     self.remember();
-                    if current.tool.filter() {
-                        self.texture = None;
-                    }
                     self.sheet.marks[n] = current;
                 }
             }
@@ -249,9 +253,6 @@ impl Editor {
                     self.choose(Tool::Select);
                     self.reset_view();
                 } else {
-                    if m.tool.filter() {
-                        self.texture = None;
-                    }
                     self.sheet.marks.push(m);
                     self.select(self.sheet.marks.len() - 1);
                     if self.tool == Tool::Text {
