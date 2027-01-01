@@ -226,7 +226,7 @@ mod tests{
     #[test]
     fn retiming_the_main_video_keeps_inset_frames_in_sync(){
         let g=inset(false);
-        let part=Part{path:"screen.mp4".into(),from:0.,to:6.,speed:1.};
+        let part=Part { hold:None, path:"screen.mp4".into(),from:0.,to:6.,speed:1.};
         let fast=Part{from:1.,to:5.,speed:2.,..part.clone()};
         let clips=ripple(&[part],&[fast],&[g],Edit::Same).unwrap();
         assert_eq!(clips.len(),1);

@@ -13,7 +13,7 @@ fn main(){
     let fps=args.next().map(|s|s.to_string_lossy().parse().unwrap()).unwrap_or(30);
     let input=Reader::open(&path).unwrap();
     let span=input.info().seconds.min(60.);
-    let part=Part{path,from:0.,to:span,speed:1.};
+    let part=Part { hold:None, path,from:0.,to:span,speed:1.};
     let started=Instant::now();
     let bytes=gif(&[part],&target,width,fps,&mut |_|true).unwrap();
     let elapsed=started.elapsed().as_secs_f64();

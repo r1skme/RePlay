@@ -253,7 +253,7 @@ fn editor_trims_a_replay_and_a_crash_resistant_recording(){
         let (start,end)=(21usize,176usize);
         let cut=home.join(format!("{kind}-short.mp4"));
         let r=Render{
-            parts:vec![Part{path,from:start as f64/60.,to:end as f64/60.,speed:1.}],
+            parts:vec![Part { hold:None, path,from:start as f64/60.,to:end as f64/60.,speed:1.}],
             to:cut.clone(),container:Container::Mp4,size:(info.width,info.height),fps:(60,1),shape:Shape::Bars,
             codec:CodecWish::Auto,quality:Quality::High,most_bytes:0,gains:vec![],kbps:192,fade:0.,vendor:0,effects:Default::default()
         };

@@ -50,6 +50,10 @@ pub fn extract_sound(clip: &Path, track: usize, title: &str) -> Result<PathBuf> 
 /// A piece of a clip, in seconds.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Part {
+    /// For a still, hold this exact source timestamp. from..to is then
+    /// a virtual, editable span. It must never be read from the source.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub hold: Option<f64>,
     pub path: PathBuf,
     pub from: f64,
     pub to: f64,
@@ -58,6 +62,16 @@ pub struct Part {
 }
 
 impl Part {
+    pub fn valid(&self)->bool{
+        self.speed.is_finite() && self.speed>0. && self.from>=0. && self.to>self.from && self.to.is_finite()
+            && self.hold.is_none_or(|t|t.is_finite() && t>=0. && self.speed==1. && self.to<=600.)
+    }
+    /// Timeline operations, including splitting, still use virtual time.
+    /// Pixels and pointer coordinates are always sampled in source time.
+    pub fn picture_time(&self,clock:f64)->f64{self.hold.unwrap_or(clock)}
+    fn read_time(&self,t:f64)->f64{
+        self.hold.map_or_else(||(t+0.0005).min(self.to-0.00001),|held|held+0.0005)
+    }
     /// How long it plays.
     pub fn seconds(&self) -> f64 {
         ((self.to - self.from) / self.speed).max(0.0)
@@ -74,8 +88,8 @@ pub fn cut(parts: &[Part], to: &Path, container: Container, progress: Progress) 
 /// list creates a video without audio. None retains the original layout.
 pub fn cut_tracks(parts: &[Part], to: &Path, container: Container, audio: Option<&[usize]>, progress: Progress) -> Result<()> {
     let first = parts.first().ok_or(Error::new("nothing to save"))?;
-    if parts.iter().any(|p| p.speed != 1.0) {
-        return Err(Error::new("speed needs encoding"));
+    if parts.iter().any(|p| p.hold.is_some() || p.speed != 1.0) {
+        return Err(Error::new("speed or freeze frame needs encoding"));
     }
     if parts.iter().any(|p| p.path == to) {
         return Err(Error::new("source and destination are the same"));
@@ -395,7 +409,7 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
         || r.size.1 % 2 != 0
         || r.fps.1 == 0
         || r.fps.0 == 0
-        || r.parts.iter().any(|p| !p.speed.is_finite() || p.speed <= 0.0 || p.from < 0.0 || p.to <= p.from || !p.from.is_finite() || !p.to.is_finite())
+        || r.parts.iter().any(|p| !p.valid())
     {
         return Err(Error::new("invalid export settings"));
     }
@@ -498,9 +512,9 @@ fn render_once(r: &Render, plan: &AudioPlan, bits: i64, progress: Progress, mut 
     let mut chapters = Vec::new();
     let mut overlays=crate::inset::Frames::default();
     for part in &r.parts {
-        let mut source = PictureSource::open_device(&part.path, part.from, device)?;
+        let mut source = PictureSource::open_device(&part.path, part.picture_time(part.from), device)?;
         for (time, name) in &source.reader.info().chapters {
-            if *time >= part.from && *time < part.to {
+            if part.hold.is_none() && *time >= part.from && *time < part.to {
                 chapters.push((((time - part.from) / part.speed + done) * 1e6, name.clone()));
             }
         }
@@ -510,8 +524,8 @@ fn render_once(r: &Render, plan: &AudioPlan, bits: i64, progress: Progress, mut 
         let end_slot = ((done + length) * rate).round() as i64;
         let first_slot = slot;
         while slot < end_slot {
-            let t = part.from + (slot - first_slot) as f64 / rate * part.speed;
-            if let Some(f) = source.at((t + 0.0005).min(part.to - 0.00001)).map_err(encoding)? {
+            let t = part.picture_time(part.from + (slot - first_slot) as f64 / rate * part.speed);
+            if let Some(f) = source.at(part.read_time(t)).map_err(encoding)? {
                 let mut to = pictures.next().map_err(encoding)?;
                 let size = (f.get().width as u32, f.get().height as u32);
                 let mut scene = r.effects.at(&part.path, size, t, slot as f64 / rate, total, r.size, r.shape);
@@ -676,13 +690,13 @@ impl PictureSource {
 /// effects are composited before any pixels leave the renderer.
 pub fn still(part: &Part, at: f64, movie_time: f64, duration: f64, size: (u32, u32), shape: Shape, effects: &effects::Effects) -> Result<Vec<u8>> {
     let (w, h) = size;
-    if !(2..=16384).contains(&w) || !(2..=16384).contains(&h) || w % 2 != 0 || h % 2 != 0 || w * h > 135_000_000 || !at.is_finite() || part.to <= part.from {
+    if !(2..=16384).contains(&w) || !(2..=16384).contains(&h) || w % 2 != 0 || h % 2 != 0 || w * h > 135_000_000 || !at.is_finite() || !part.valid() {
         return Err(Error::new("invalid still frame"));
     }
-    let time = at.max(part.from).min((part.to - 0.00001).max(part.from));
+    let time = part.picture_time(at.max(part.from).min((part.to - 0.00001).max(part.from)));
     let mut source = PictureSource::open(&part.path, time)?;
     let mut scaler = Scaler::new(filters()?, size, shape);
-    let frame = source.at((time + 0.0005).min(part.to - 0.00001))?.ok_or_else(|| Error::new("missing frame"))?;
+    let frame = source.at(part.read_time(time))?.ok_or_else(|| Error::new("missing frame"))?;
     let input = (frame.get().width as u32, frame.get().height as u32);
     let mut scene = effects.at(&part.path, input, time, movie_time, duration, size, shape);
     crate::inset::Frames::default().apply(&mut scene)?;

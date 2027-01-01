@@ -1299,3 +1299,63 @@ fn local_video_effects_export_open_and_undo(){
     assert!(level(&active.pixels,110,80)<level(&clear.pixels,110,80)*2/3);
     assert!(level(&active.pixels,320,128)>level(&active.pixels,110,80));
 }
+
+#[test]
+fn freeze_from_playhead_drags_saves_and_reopens_with_the_correct_marker_time(){
+    let p=clips("freeze-frame");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let clip=m.s.library.list()[0].path.clone();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![clip.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.key(&mut m,VK_NEXT,false);
+    until(&mut stage,&mut m,"marker",|m|(m.editor.time()-3.).abs()<0.01);
+    stage.key(&mut m,VK_F,false);
+    until(&mut stage,&mut m,"hold at 3s",|m|(m.editor.time()-4.).abs()<0.01);
+    settle(&mut stage,&mut m);
+    keep(&stage,"editor-freeze");
+    stage.key(&mut m,VK_S,true);
+    let path=std::fs::read_dir(clip.parent().unwrap()).unwrap().flatten().map(|e|e.path()).find(|p|p.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let parts=||{
+        let doc:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        doc["montage"]["parts"].as_array().unwrap().clone()
+    };
+    let frozen=parts();
+    assert_eq!(frozen.len(),3);
+    assert_eq!(frozen[1]["hold"],3.);
+    assert_eq!(frozen[1]["to"],2.);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(parts().len(),1);
+    stage.key(&mut m,VK_Y,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(frozen,parts());
+    settle(&mut stage,&mut m);
+    // Right edge of the still. A drag stretches it without exposing
+    // adjacent source frames or losing the held frame's timestamp.
+    stage.press(&mut m,270.,601.);
+    stage.point(&mut m,289.,601.);
+    stage.point(&mut m,321.,601.);
+    stage.release(&mut m);
+    settle(&mut stage,&mut m);
+    stage.key(&mut m,VK_S,true);
+    let now=parts();
+    let duration=now[1]["to"].as_f64().unwrap();
+    assert!((duration-3.).abs()<0.04,"{now:?}");
+    assert_eq!(now[1]["hold"],3.);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![path.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.key(&mut m,VK_LEFT,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(parts(),now);
+    let info=save(&mut stage,&mut m);
+    assert!((info.seconds-12.-duration).abs()<0.06);
+    assert!(info.chapters.iter().any(|(t,_)|(*t-duration-3.).abs()<0.05),"{:?}",info.chapters);
+    let mut decoder=replay_av::Preview::open(&info.path,None,(640,360)).unwrap();
+    let before=decoder.at(3.2,&mut ||true).unwrap().unwrap();
+    let end=decoder.at(5.6,&mut ||true).unwrap().unwrap();
+    let after=decoder.at(8.,&mut ||true).unwrap().unwrap();
+    let difference=|other:&[u8]|before.pixels.iter().zip(other).map(|(a,b)|a.abs_diff(*b)as u64).sum::<u64>();
+    assert!(difference(&end.pixels)<difference(&after.pixels)/3);
+}

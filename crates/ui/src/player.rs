@@ -340,6 +340,8 @@ impl Work {
             return Ok(());
         };
         let path = self.parts[n].path.clone();
+        let at=self.parts[n].picture_time(at);
+        let exact=exact || self.parts[n].hold.is_some();
         let p = self.preview(&path)?;
         let shown = if exact {
             let mut alive = || {
@@ -371,6 +373,7 @@ impl Work {
         let speaker = Speaker::start(self.parts.clone(), self.time, self.gains.clone(), stop);
         let mut clock = Clock { from: self.time, begun: Instant::now(), shift: 0.0 };
         let mut next = self.time;
+        let mut held=None;
         let mut coming = self.prepare(n + 1);
         loop {
             while let Ok(c) = commands.try_recv() {
@@ -411,13 +414,24 @@ impl Work {
             }
             let path = self.parts[n].path.clone();
             let speed = self.parts[n].speed;
-            let shown = self.preview(&path)?.at(at, &mut || true)?;
+            let at=self.parts[n].picture_time(at);
+            // Update overlays and the playhead without decoding and
+            // transferring the same still to the UI 60 times per second.
+            let repeat=held==Some(n);
+            let shown=if repeat{None}else{self.preview(&path)?.at(at,&mut ||true)?};
+            held=self.parts[n].hold.filter(|_|repeat||shown.is_some()).map(|_|n);
             let wait = next - clock.now(speaker.as_ref());
             if wait > 0.0 {
                 std::thread::sleep(Duration::from_secs_f64(wait.min(0.5)));
             }
             if let Some(s) = shown {
                 self.show(s, next);
+            }else if repeat{
+                self.time=next;
+                let mut v=self.view.lock().unwrap();
+                if v.revision==self.revision{v.time=next;}
+                drop(v);
+                self.waker.wake();
             }
             // More than 60 pictures a second are not worth the work here.
             next += (self.step / speed).max(1.0 / 60.0);
@@ -432,7 +446,7 @@ impl Work {
     fn prepare(&mut self, n: usize) -> Option<JoinHandle<replay_av::Result<Open>>> {
         let part = self.parts.get(n)?.clone();
         let before = &self.parts[n - 1];
-        if before.path == part.path && (part.from - before.to).abs() < 0.001 {
+        if before.path == part.path && (part.picture_time(part.from) - before.picture_time(before.to)).abs() < 0.001 {
             return None;
         }
         let (gpu, most) = (self.device(), self.most);
@@ -440,7 +454,7 @@ impl Work {
             .name("next part".into())
             .spawn(move || {
                 let mut preview = Preview::open(&part.path, gpu.as_ref().map(|g| g.device.as_raw()), most)?;
-                preview.at(part.from, &mut || true)?;
+                preview.at(part.picture_time(part.from), &mut || true)?;
                 Ok(Open { path: part.path, preview })
             })
             .ok()
@@ -581,7 +595,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
         let (mut n, at) = locate(parts, from).ok_or("nothing to play")?;
         let mut done: f64 = parts[..n].iter().map(Part::seconds).sum();
         let mut volumes = gains.lock().unwrap().clone();
-        let mut source = PartSound::section(&parts[n].path, at, parts[n].to, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
+        let mut source = PartSound::part(&parts[n], at, volumes.at(&parts[n])).map_err(words)?;
         let mut dub=replay_av::dub::Mixer::default();
         let mut written = 0i64;
         let mut stream = OutputStream(client.clone(), false);
@@ -610,7 +624,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
             } else if n + 1 < parts.len() {
                 done += parts[n].seconds();
                 n += 1;
-                source = PartSound::section(&parts[n].path, parts[n].from, parts[n].to, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
+                source = PartSound::part(&parts[n], parts[n].from, volumes.at(&parts[n])).map_err(words)?;
                 continue;
             } else {
                 sound.resize(free as usize * 2, 0.0);
@@ -723,7 +737,7 @@ mod tests {
 
     #[test]
     fn moments_are_found_in_their_parts() {
-        let part = |from, to, speed| Part { path: "a".into(), from, to, speed };
+        let part = |from, to, speed| Part { hold:None, path: "a".into(), from, to, speed };
         let parts = [part(10.0, 12.0, 1.0), part(20.0, 21.0, 0.5), part(5.0, 6.0, 1.0)];
         assert_eq!(length(&parts), 5.0);
         assert_eq!(locate(&parts, 1.5), Some((0, 11.5)));

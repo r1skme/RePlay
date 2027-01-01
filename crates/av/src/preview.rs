@@ -246,7 +246,7 @@ impl Preview {
 
 /// The sound of a part as it will be in the montage: mixed, and faster or slower.
 pub struct PartSound {
-    source: SoundSource,
+    source: Option<SoundSource>,
     tempo: Option<Tempo>,
     speed: f64,
     ready: Vec<f32>,
@@ -255,6 +255,13 @@ pub struct PartSound {
 }
 
 impl PartSound {
+    pub fn part(p:&crate::Part,time:f64,gains:&[f32])->Result<Self>{
+        if p.hold.is_none(){return Self::section(&p.path,time,p.to,p.speed,gains);}
+        // Leave all original soundtracks silent through a still. The
+        // timeline mixer may still add narration and background audio.
+        Ok(Self{source:None,tempo:None,speed:1.,ready:Vec::new(),remaining:0,finished:true})
+    }
+
     /// Begins at `from`, in seconds of the clip.
     pub fn open(path: &Path, from: f64, speed: f64, gains: &[f32]) -> Result<Self> {
         Self::section(path, from, f64::INFINITY, speed, gains)
@@ -272,20 +279,24 @@ impl PartSound {
         source.set_gains(gains);
         source.seek(from)?;
         let tempo = if speed == 1.0 { None } else { Some(Tempo::new(filters()?, speed)?) };
-        Ok(PartSound { source, tempo, speed, ready: Vec::new(), remaining, finished: false })
+        Ok(PartSound { source:Some(source), tempo, speed, ready: Vec::new(), remaining, finished: false })
     }
 
     pub fn set_gains(&mut self, gains: &[f32]) {
-        self.source.set_gains(gains);
+        if let Some(source)=&mut self.source{source.set_gains(gains);}
     }
 
     /// Adds `count` samples to `out`.
     pub fn next(&mut self, count: usize, out: &mut Vec<f32>) -> Result<()> {
+        let Some(source)=&mut self.source else{
+            out.resize(out.len()+count*2,0.);
+            return Ok(());
+        };
         let Some(tempo) = &mut self.tempo else {
             let n = count.min(self.remaining);
             self.remaining -= n;
             if n > 0 {
-                self.source.next(n, out)?;
+                source.next(n, out)?;
             }
             out.resize(out.len() + (count - n) * 2, 0.);
             return Ok(());
@@ -298,7 +309,7 @@ impl PartSound {
             let mut raw = Vec::new();
             let n = ((count as f64 * self.speed) as usize).max(512).min(self.remaining);
             if n > 0 {
-                self.source.next(n, &mut raw)?;
+                source.next(n, &mut raw)?;
                 tempo.run(&raw, &mut self.ready)?;
                 self.remaining -= n;
             }

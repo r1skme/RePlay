@@ -164,7 +164,7 @@ impl Editor {
         let keyboard = (ui.is_editing() || ui.has_key_focus()) && (!ui.i.text.is_empty() || !ui.i.keys.is_empty());
         let before = (keyboard || ui.i.released || ui.i.pressed || ui.i.down || ui.s.has_popup() || ui.s.has_choice()).then(|| self.snapshot());
         match self.panel {
-            Panel::Clip => self.clip_panel(ui, &mut col),
+            Panel::Clip => self.clip_panel(ui, &mut col,time),
             Panel::Audio => self.audio_panel(ui,s, &mut col, time),
             Panel::Zoom => self.zoom_panel(ui, &mut col, time),
             Panel::Layers => self.layer_panel(ui, s, &mut col, time),
@@ -230,7 +230,17 @@ impl Editor {
         if let Some(n)=ui.chosen(menu){self.choose_destination(s,n==1);}
     }
 
-    fn clip_panel(&mut self, ui: &mut Ui, c: &mut Column) {
+    fn clip_panel(&mut self, ui: &mut Ui, c: &mut Column,time:f64) {
+        let current=locate(&self.parts,time).map(|(n,_)|n);
+        if let Some(i)=current && let Some(at)=self.parts[i].hold{
+            let mut row=c.row(34.);
+            let area=row.take_right(100.);
+            ui.text(row,tr("Стоп-кадр","Freeze frame"),Style::Strong,ui.t.text);
+            self.hold_menu_with_id(ui,area,i,id("hold settings",i));
+            c.note(ui,&format!("{} {}. {}",tr("Кадр из видео","Video frame at"),precise(at),
+                tr("Потяните за край на шкале, чтобы задать длительность. Озвучка продолжится.","Drag either edge to adjust duration. Voiceover keeps playing.")));
+            c.gap(ui);
+        }
         c.label(ui, tr("Формат кадра", "Aspect ratio"));
         let frames = [Frame::Same, Frame::Wide, Frame::Tall, Frame::Square, Frame::Portrait];
         if let Some(n) = ui.segments(
@@ -303,6 +313,12 @@ impl Editor {
                     ),
                 );
             }
+        }
+        if current.is_some_and(|i|self.parts[i].hold.is_none()){
+            if ui.button(id("freeze",0),c.row(34.),tr("Вставить стоп-кадр · F","Insert freeze frame · F"),Some('\u{E722}'),Kind::Plain){
+                self.freeze(time);
+            }
+            c.y+=7.;
         }
         if ui.button(id("duplicate", 0), c.row(34.), tr("Дублировать фрагмент", "Duplicate segment"), Some('\u{E8C8}'), Kind::Plain) {
             self.duplicate();
@@ -426,6 +442,12 @@ impl Editor {
     fn zoom_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
         let Some((n, at)) = locate(&self.parts, time) else { return };
         let part = &self.parts[n];
+        if let Some(at)=part.hold{
+            c.label(ui,tr("Стоп-кадр","Freeze frame"));
+            c.note(ui,&format!("{} {}. {}",tr("Исходный кадр","Source frame"),precise(at),
+                tr("Камера и курсор остановлены. Чтобы изменить приближение, выберите соседний фрагмент.","The camera and pointer are paused. Select an adjacent clip to adjust its zoom.")));
+            return;
+        }
         let seconds = self.infos[&part.path].seconds;
         let start = length(&self.parts[..n]);
         let global = |t: f64| start + ((t - part.from) / part.speed).clamp(0., part.seconds());

@@ -180,7 +180,7 @@ fn sample(bytes: &[u8], codec: Codec, expected: &[u8], first: bool) -> Option<Ve
 }
 
 fn source(r: &Render, part: &Part, reference: &Reader) -> Result<Option<Prefix>> {
-    if part.speed != 1. {
+    if part.hold.is_some() || part.speed != 1. {
         return Ok(None);
     }
     let mut reader = Reader::open(&part.path)?;
@@ -256,7 +256,7 @@ pub(super) fn prepare(r: &Render, processor: &mut dyn VideoProcessor, progress: 
         || r.shape != Shape::Bars
         || !r.effects.is_empty()
         || r.seconds() < 1.5
-        || r.parts.iter().any(|p| p.speed != 1.)
+        || r.parts.iter().any(|p| p.hold.is_some() || p.speed != 1.)
     {
         return Ok(None);
     }

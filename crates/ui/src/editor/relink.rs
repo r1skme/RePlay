@@ -97,7 +97,7 @@ impl Relink {
         }
         let reader = replay_av::Reader::open(replacement).map_err(|_| tr("Не удалось прочитать видео", "Could not read video").to_owned())?;
         let info = reader.info();
-        let end = state.parts.iter().filter(|p| p.path == missing.path).map(|p| p.to).fold(0., f64::max);
+        let end = state.parts.iter().filter(|p| p.path == missing.path).map(|p| p.hold.unwrap_or(p.to)).fold(0., f64::max);
         if info.width < 2 || info.height < 2 || info.seconds + 0.0001 < end {
             return Err(
                 tr("Видео короче фрагмента в проекте. Выберите исходную запись.", "The file is shorter than the edit. Choose the original recording.").into()

@@ -97,7 +97,7 @@ fn main() {
         let output = dir.join(format!("{stem}-{}.mp4", std::process::id()));
         assert!(!output.exists());
         let mut r = Render {
-            parts: vec![Part { path: path.clone(), from: from as f64 / 60., to: end as f64 / 60., speed: 1. }],
+            parts: vec![Part { hold:None, path: path.clone(), from: from as f64 / 60., to: end as f64 / 60., speed: 1. }],
             to: output.clone(),
             container: Container::Mp4,
             size: (1920, 1080),
@@ -135,7 +135,7 @@ fn main() {
         if exercise {
             let mut job = r;
             let edits: [(usize, usize); 3] = [(462, 674), (0, 169), (221, 389)];
-            job.parts = edits.iter().map(|&(a, b)| Part { path: path.clone(), from: a as f64 / 60., to: b as f64 / 60., speed: 1. }).collect();
+            job.parts = edits.iter().map(|&(a, b)| Part { hold:None, path: path.clone(), from: a as f64 / 60., to: b as f64 / 60., speed: 1. }).collect();
             job.to = dir.join(format!("{stem}-edit-{}.mp4", std::process::id()));
             assert!(!job.to.exists());
             for target in [0.0, 0.06, 0.4, 1.] {

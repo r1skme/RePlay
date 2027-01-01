@@ -477,8 +477,12 @@ impl Snapshot {
                     *v = v.clamp(0., 2.);
                 }
             }
-            part.to = part.to.min(infos[path].seconds);
-            if part.from < 0. || part.to <= part.from {
+            if let Some(at)=part.hold{
+                if at>=infos[path].seconds{return Err(invalid());}
+            } else{
+                part.to = part.to.min(infos[path].seconds);
+            }
+            if !part.valid() {
                 return Err(invalid());
             }
         }
@@ -600,7 +604,7 @@ mod save_tests{
         let dest=root.join("Версия 2.replay.json");
         let busy=root.join("другой.replay.json");
         let (ed,s)=(&mut m.editor,&mut m.s);
-        ed.parts.push(Part{path:source.clone(),from:0.5,to:3.,speed:1.});
+        ed.parts.push(Part { hold:None, path:source.clone(),from:0.5,to:3.,speed:1.});
         assert!(ed.save_project(s));
         let original=ed.project.clone().unwrap();
         let before=std::fs::read(&original).unwrap();

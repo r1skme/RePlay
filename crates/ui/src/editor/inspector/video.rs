@@ -57,13 +57,21 @@ impl Editor{
         c.gap(ui);
         let options=[0.25,0.5,0.75,1.,1.25,1.5,2.,3.,4.];
         let mut speeds=options.iter().map(|v|(*v,if i18n::is_russian(){format!("{v}×").replace('.',",")}else{format!("{v}×")})).collect::<Vec<_>>();
-        if !options.contains(&video.speed){speeds.push((video.speed,format!("{:.2}×",video.speed)));}
+        speeds.insert(0,(0.,tr("Стоп-кадр","Still").into()));
+        if video.speed!=0. && !options.contains(&video.speed){speeds.push((video.speed,format!("{:.2}×",video.speed)));}
         let before=video.speed;
         let values=speeds.iter().map(|(v,label)|(*v,label.as_str())).collect::<Vec<_>>();
         c.pick(ui,"inset rate",tr("Скорость вставки","Overlay speed"),&values,&mut video.speed);
         if video.speed!=before{
-            let span=(g.to-g.from)*before/video.speed;
-            g.to=(g.from+span).min(total);
+            if video.speed==0.{
+                let frame=video.start+(time-g.from).clamp(0.,g.to-g.from)*before;
+                video.start=if video.repeat{frame.rem_euclid(video.duration)}else{frame.min((video.duration-0.00001).max(0.))};
+            }else if before==0.{
+                if !video.repeat{g.to=g.to.min(g.from+video.seconds());}
+            }else{
+                let span=(g.to-g.from)*before/video.speed;
+                g.to=(g.from+span).min(total);
+            }
         }
         let mut start=video.start as f32;
         let label=precise(video.start);

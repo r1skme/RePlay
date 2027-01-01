@@ -207,6 +207,7 @@ impl Editor {
         let b = room.centred(w, w / shape);
         let Some((n, at)) = locate(&self.parts, time) else { return };
         let part = self.parts[n].clone();
+        let at=part.picture_time(at);
         let info = self.infos[&part.path].clone();
         let (output, _) = self.output();
         let preview=self.review.as_ref().map_or(&self.effects,review::Review::scene);
@@ -272,7 +273,7 @@ impl Editor {
         }
         let hit = ui.touch(id("screen", 0), b);
         if hit.clicked {
-            if self.panel == Panel::Zoom && !playing {
+            if self.panel == Panel::Zoom && !playing && part.hold.is_none() {
                 let (mx, my) = ui.i.mouse;
                 let inner = within(b, scene.area);
                 if inner.has((mx, my)) {

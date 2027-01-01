@@ -95,7 +95,7 @@ fn click_zoom_mask_and_return_are_visible_in_export() {
     for accelerated in [false, true] {
         let to = fixture.0.join(format!("output-{accelerated}.mp4"));
         let job = Render {
-            parts: vec![Part { path: path.clone(), from: 0., to: 3., speed: 1. }],
+            parts: vec![Part { hold:None, path: path.clone(), from: 0., to: 3., speed: 1. }],
             to: to.clone(),
             container: Container::Mp4,
             size: (640, 360),
@@ -141,7 +141,7 @@ fn click_zoom_mask_and_return_are_visible_in_export() {
         }
         let mut dip = job.clone();
         dip.to = fixture.0.join(format!("dip-{accelerated}.mp4"));
-        dip.parts = vec![Part { path: path.clone(), from: 0., to: 1.5, speed: 1. }, Part { path: path.clone(), from: 1.5, to: 3., speed: 1. }];
+        dip.parts = vec![Part { hold:None, path: path.clone(), from: 0., to: 1.5, speed: 1. }, Part { hold:None, path: path.clone(), from: 1.5, to: 3., speed: 1. }];
         dip.effects = Effects::default();
         dip.effects.joins = replay_av::effects::Joins::between(&dip.parts, 0.6);
         run(&dip, &mut |_| true).unwrap();
@@ -175,7 +175,7 @@ fn two_moving_insets_reuse_frames_at_different_times_without_changing_the_backgr
         });
     }
     let mut samples=inset::Frames::default();
-    let part=Part{path:path.clone(),from:0.,to:3.,speed:1.};
+    let part=Part { hold:None, path:path.clone(),from:0.,to:3.,speed:1.};
     for at in [1.,2.,1.2,2.5]{
         let s=effects.at(&path,(640,360),at,at,3.,(640,360),Shape::Bars);
         let images=samples.decode(&s.inserts,&mut ||true).unwrap().unwrap();
@@ -236,7 +236,7 @@ fn long_gifs_coalesce_holds_keep_their_clock_and_cancel_cleanly(){
     std::fs::create_dir(&dir).unwrap();
     let fixture=Fixture(dir);
     let (path,_)=scene(&fixture.0);
-    let parts=vec![Part{path:path.clone(),from:0.,to:3.,speed:1.};4];
+    let parts=vec![Part { hold:None, path:path.clone(),from:0.,to:3.,speed:1.};4];
     let gif=fixture.0.join("twelve.gif");
     let mut effects=Effects::default();
     // Boundaries deliberately fall both inside and across palette batches.
@@ -285,7 +285,7 @@ fn overlapping_spotlights_and_keyframed_mosaic_use_the_same_picture_grid() {
     std::fs::create_dir(&dir).unwrap();
     let fixture=Fixture(dir);
     let (path,_)=scene(&fixture.0);
-    let part=Part{path:path.clone(),from:0.,to:3.,speed:1.};
+    let part=Part { hold:None, path:path.clone(),from:0.,to:3.,speed:1.};
     let mut effects=Effects::default();
     for (treatment,rect) in [
         (Treatment::Mosaic(90),[0.375,0.4,0.25,0.2]),

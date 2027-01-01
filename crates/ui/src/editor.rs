@@ -23,6 +23,7 @@ pub use project::Relink;
 mod recovery;
 mod review;
 mod ripple;
+mod freeze;
 use ripple::Edit;
 mod waves;
 use crate::ui::*;
@@ -296,7 +297,7 @@ impl Editor {
         self.assets.clear();
         self.images.clear();
         self.import = Default::default();
-        self.textures.clear();
+        self.textures.clear();self.tiles.clear();
         self.movies=Default::default();
         self.frame_pixels.clear();
         self.project = None;
@@ -446,7 +447,7 @@ impl Editor {
         };
         if self.canvas != ui.c.serial {
             (self.canvas, self.picture) = (ui.c.serial, None);
-            self.textures.clear();
+            self.textures.clear();self.tiles.clear();
         self.movies=Default::default();
             if picture.is_none() {
                 self.player.seek(time);
@@ -611,6 +612,10 @@ impl Editor {
             }
         }
         if let Some(p) = self.parts.get(self.chosen) {
+            if p.hold.is_some(){
+                if line.w>65.{self.hold_menu(ui,line.take_right(84f32.min(line.w)),self.chosen);}
+                return;
+            }
             let speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
             let names: Vec<String> =
                 speeds.iter().map(|s| format!("{}×", if i18n::is_russian() { s.to_string().replace('.', ",") } else { s.to_string() })).collect();
@@ -643,6 +648,7 @@ impl Editor {
 
     /// Markers inside of a part, in seconds of the clip.
     fn markers(&self, p: &Part) -> Vec<(f64, String)> {
+        if p.hold.is_some(){return Vec::new()}
         self.infos.get(&p.path).map(|i| i.chapters.iter().filter(|c| c.0 > 0.01 && c.0 >= p.from && c.0 < p.to).cloned().collect()).unwrap_or_default()
     }
 
@@ -733,7 +739,8 @@ impl Editor {
             let mut b = rect(x_of(begin), strip.y, (seconds as f32 * scale).max(4.0), strip.h);
             if let Some(Drag::Left(k, was)) = self.drag {
                 // The right edge stays under the eyes while the left one moves.
-                let gained = ((p.from - was.0) / p.speed) as f32 * scale;
+                let moving=&parts[k];
+                let gained=(((was.1-was.0)/moving.speed)-moving.seconds())as f32*scale;
                 if n >= k {
                     b.x += gained;
                 }
@@ -792,14 +799,16 @@ impl Editor {
         match self.drag {
             Some(Drag::Left(n, was)) => {
                 let p = &mut self.parts[n];
-                let to = (was.0 + moved * p.speed).clamp(0., (was.1 - SHORTEST.min(was.1 - was.0)).max(0.));
-                if to != p.from {
-                    p.from = to;
-                    change = Some(was.2);
+                if p.hold.is_some(){
+                    let duration=(was.1-was.0-moved).clamp(SHORTEST,600.);
+                    if duration!=p.seconds(){p.from=0.;p.to=duration;change=Some(was.2);}
+                }else{
+                    let to=(was.0+moved*p.speed).clamp(0.,(was.1-SHORTEST.min(was.1-was.0)).max(0.));
+                    if to!=p.from{p.from=to;change=Some(was.2);}
                 }
             }
             Some(Drag::Right(n, was)) => {
-                let most = self.infos.get(&self.parts[n].path).map_or(was.1, |i| i.seconds);
+                let most = if self.parts[n].hold.is_some(){600.}else{self.infos.get(&self.parts[n].path).map_or(was.1, |i| i.seconds)};
                 let p = &mut self.parts[n];
                 let to = (was.1 + moved * p.speed).clamp((was.0 + SHORTEST.min(was.1 - was.0)).min(most), most);
                 if to != p.to {
@@ -953,10 +962,10 @@ impl Editor {
                 let at = p.from + (x - b.x) as f64 * per;
                 let span = each as f64 * per;
                 let frame = 1. / info.rate().max(1.);
-                let precise = span <= 1.0 || p.to - p.from < 2.;
+                let precise = p.hold.is_some() || span <= 1.0 || p.to - p.from < 2.;
                 let grid = if precise { frame } else { [0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0].into_iter().find(|g| *g >= span * 0.7).unwrap_or(120.) };
                 let at = ((at / grid).round() * grid).clamp(p.from, (p.to - frame).max(p.from));
-                if let Some(i) = s.thumbs.moment(&p.path, at.min(info.seconds), precise) {
+                if let Some(i) = s.thumbs.moment(&p.path, p.picture_time(at).min(info.seconds), precise) {
                     let w = each.min(b.right() - x);
                     let part = rect(0.0, 0.0, i.width as f32 * w / each, i.height as f32);
                     ui.c.image_part(i, part, rect(x, pictures.y, w, pictures.h), 0.0, 1.0);
@@ -966,7 +975,12 @@ impl Editor {
         }
         let wave = rect(b.x, pictures.bottom(), b.w, b.h - pictures.h);
         ui.c.fill(wave, 0.0, t.panel);
-        if !info.sound.is_empty() && seen.w > 4. {
+        if p.hold.is_some(){
+            ui.c.fill(wave,0.,t.accent.fade(0.10));
+            let label=tr("Стоп-кадр","Freeze frame");
+            let name=if seen.w>ui.c.measure(label,Style::SmallStrong)+16.{label}else{"Ⅱ"};
+            ui.c.text(rect(seen.x,wave.y,seen.w,wave.h),name,Style::SmallStrong,t.accent_text,Align::Centre);
+        }else if !info.sound.is_empty() && seen.w > 4. {
             // Show the soloed source when exactly one track is active.
             let active_in_mix=self.included.get(&p.path);
             let mut active = self.volumes.get(&p.path).into_iter().flatten().enumerate().filter(|(n,v)|
@@ -1140,6 +1154,7 @@ impl Editor {
                 VK_I if !ctrl && self.edit_selected(CueEdit::Start,time)=>{}
                 VK_O if !ctrl && self.edit_selected(CueEdit::End,time)=>{}
                 VK_DELETE | VK_BACK => self.remove(time),
+                VK_F if !ctrl => self.freeze(time),
                 VK_S if !ctrl => self.split(time),
                 VK_D if ctrl => self.duplicate(),
                 VK_I if !ctrl => self.trim(time, true),
@@ -1155,7 +1170,7 @@ impl Editor {
 static PICKED: std::sync::LazyLock<Arc<Mutex<Option<PathBuf>>>> = std::sync::LazyLock::new(Default::default);
 
 fn whole(i: &Info) -> Part {
-    Part { path: i.path.clone(), from: 0.0, to: i.seconds, speed: 1.0 }
+    Part { hold:None, path: i.path.clone(), from: 0.0, to: i.seconds, speed: 1.0 }
 }
 
 fn around_markers(i: &Info) -> Vec<Part> {
@@ -1172,7 +1187,7 @@ fn around_markers(i: &Info) -> Vec<Part> {
     if list.is_empty() {
         list.push(((i.seconds - 15.0).max(0.0), i.seconds));
     }
-    list.into_iter().filter(|l| l.1 - l.0 >= SHORTEST).map(|(from, to)| Part { path: i.path.clone(), from, to, speed: 1.0 }).collect()
+    list.into_iter().filter(|l| l.1 - l.0 >= SHORTEST).map(|(from, to)| Part { hold:None, path: i.path.clone(), from, to, speed: 1.0 }).collect()
 }
 
 /// A picture so small that it is a blur when it is drawn large.

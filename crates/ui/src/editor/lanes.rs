@@ -176,7 +176,7 @@ impl Editor {
         if has_zoom {
             let mut start = 0.;
             for (n, p) in self.parts.iter().enumerate() {
-                if x_of(start + p.seconds()) >= view.x
+                if p.hold.is_none() && x_of(start + p.seconds()) >= view.x
                     && x_of(start) <= view.right()
                     && let Some(guide) = self.effects.guides.get(&p.path)
                 {
@@ -299,7 +299,7 @@ impl Editor {
                     self.selected_layer = i;
                     if let Some(asset)=&self.graphics[i].video{
                         m.original_trim=(asset.start,asset.duration);
-                        if !asset.repeat{
+                        if !asset.repeat && asset.speed>0.{
                             match m.handle{
                                 Handle::Left=>m.span.min=m.span.min.max(m.span.from-asset.start/asset.speed),
                                 Handle::Right=>m.span.max=m.span.max.min(m.span.from+asset.seconds()),

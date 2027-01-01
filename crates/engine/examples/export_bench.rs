@@ -20,7 +20,7 @@ fn main() {
     ] {
         let to = std::env::temp_dir().join(format!("replay-bench-{}-{name}.mp4", std::process::id()));
         assert!(!to.exists());
-        let parts = vec![Part { path: path.clone(), from: 0., to: seconds, speed: 1. }];
+        let parts = vec![Part { hold:None, path: path.clone(), from: 0., to: seconds, speed: 1. }];
         let start = Instant::now();
         let mut go = |_: f64| true;
         if name == "trim" {

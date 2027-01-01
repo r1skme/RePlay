@@ -188,7 +188,7 @@ impl<'a> Segment<'a> {
         }
         let mut reader = None;
         let mut routes = &[][..];
-        if plan.audible {
+        if plan.audible && part.hold.is_none() {
             let route = &plan.input[&part.path];
             if route.decode.iter().any(|gain| *gain > 0.) {
                 let mut input = SoundSource::open(&part.path, &route.decode)?;
@@ -296,7 +296,7 @@ pub(super) struct Passthrough {
 impl Passthrough {
     pub fn prepare(r: &Render) -> Result<Option<Self>> {
         let [p] = r.parts.as_slice() else { return Ok(None) };
-        if r.effects.audio == AudioMode::Silent || !r.effects.cues.is_empty() || r.most_bytes > 0 || !r.volumes(&p.path).is_empty() || p.from != 0. || p.speed != 1. || r.fade != 0. {
+        if p.hold.is_some() || r.effects.audio == AudioMode::Silent || !r.effects.cues.is_empty() || r.most_bytes > 0 || !r.volumes(&p.path).is_empty() || p.from != 0. || p.speed != 1. || r.fade != 0. {
             return Ok(None);
         }
         let mut reader = Reader::open(&p.path)?;

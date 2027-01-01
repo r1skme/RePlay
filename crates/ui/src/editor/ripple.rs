@@ -50,7 +50,10 @@ fn links(before: &[Part], after: &[Part], edit: Edit) -> Vec<Link> {
         let p = &before[index];
         let a = p.from.max(q.from);
         let b = p.to.min(q.to);
-        if a < b && p.path == q.path {
+        if p.hold.is_some() && p.hold==q.hold && p.path==q.path{
+            // Extending a freeze must extend the aligned cover, too.
+            slices.push(Link{old_start:times[index],old_end:times[index]+p.seconds(),new_start:now,rate:q.seconds()/p.seconds()});
+        }else if a < b && p.path == q.path && p.hold==q.hold {
             slices.push(Link {
                 old_start: times[index] + (a - p.from) / p.speed,
                 old_end: times[index] + (b - p.from) / p.speed,
@@ -142,6 +145,7 @@ impl Editor {
             let Some(info) = self.infos.get(&p.path) else {
                 continue;
             };
+            if p.hold.is_some(){continue;}
             // Only visible markers. Never restore something already trimmed.
             let mut selected = Info { path: p.path.clone(), seconds: p.to, ..Default::default() };
             selected.chapters = info.chapters.iter().filter(|(t, _)| *t >= p.from && *t < p.to && *t > 0.01).cloned().collect();
@@ -173,7 +177,7 @@ impl Editor {
 mod tests {
     use super::*;
     fn sample(path: &str, from: f64, to: f64, speed: f64) -> Part {
-        Part { path: path.into(), from, to, speed }
+        Part { hold:None, path: path.into(), from, to, speed }
     }
 
     #[test]

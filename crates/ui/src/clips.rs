@@ -659,7 +659,7 @@ pub fn make_small(path: &Path, title: &str, limit_mb: u32, progress: crate::link
     let to = files::free(&folder, &files::clean(title), "mp4");
     let r = replay_av::Render {
         effects: Default::default(),
-        parts: vec![replay_av::Part { path: path.into(), from: 0.0, to: info.seconds, speed: 1.0 }],
+        parts: vec![replay_av::Part { hold:None, path: path.into(), from: 0.0, to: info.seconds, speed: 1.0 }],
         to: to.clone(),
         container: Container::Mp4,
         size,

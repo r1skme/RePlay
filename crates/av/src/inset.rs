@@ -60,13 +60,13 @@ impl Video{
     }
     pub fn valid(&self,span:f64)->bool{
         supported(&self.path) && self.size.0>=2 && self.size.1>=2 && self.size.0<=16384 && self.size.1<=16384 &&
-        (0.001..=7.*86400.).contains(&self.duration) && (0.001..=1000.).contains(&self.speed)
+        (0.001..=7.*86400.).contains(&self.duration) && (self.speed==0. || (0.001..=1000.).contains(&self.speed))
             && (0.0..self.duration).contains(&self.start) && span>0. && (self.repeat || self.start+span*self.speed<=self.duration+0.0001)
     }
     pub fn aspect(&self)->f32{
         if self.frame==Frame::Circle{1.}else{self.size.0 as f32/self.size.1.max(1) as f32}
     }
-    pub fn seconds(&self)->f64{(self.duration-self.start)/self.speed}
+    pub fn seconds(&self)->f64{if self.speed==0.{7.*86400.}else{(self.duration-self.start)/self.speed}}
     pub fn source_time(&self,time:f64)->f64{
         let t=self.start+time*self.speed;
         if self.repeat{t.rem_euclid(self.duration)}else{t.clamp(0.,(self.duration-0.00001).max(0.))}

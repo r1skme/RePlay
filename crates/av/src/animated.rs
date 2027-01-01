@@ -337,7 +337,7 @@ impl GifWriter{
 pub(super) fn render(parts:&[Part],to:&Path,size:(u32,u32),fps:u32,shape:Shape,effects:&effects::Effects,progress:Progress)->Result<u64>{
     let f=filters()?;
     let total: f64=parts.iter().map(Part::seconds).sum();
-    if parts.iter().any(|p|!p.from.is_finite()||!p.to.is_finite()||!p.speed.is_finite()||p.speed<=0.||p.to<=p.from) || !total.is_finite() || total<=0. || total>60.{
+    if parts.iter().any(|p|!p.valid()) || !total.is_finite() || total<=0. || total>60.{
         return Err(Error::new(replay_core::tr("GIF бывает не длиннее минуты","A GIF can be a minute long at most")))
     }
     let info=Reader::open(&parts.first().ok_or(Error::new("nothing to save"))?.path)?.info().clone();
@@ -363,13 +363,13 @@ pub(super) fn render(parts:&[Part],to:&Path,size:(u32,u32),fps:u32,shape:Shape,e
     let mut written=0u64;
     let mut last=0.;
     for (n,part) in parts.iter().enumerate(){
-        let mut source=PictureSource::open_threads(&part.path,part.from,None,4)?;
+        let mut source=PictureSource::open_threads(&part.path,part.picture_time(part.from),None,4)?;
         let mut scaler=Scaler::new(f,size,shape);
         let first=slot;
         let end=if n+1==parts.len(){count}else{((done+part.seconds())*fps as f64).round()as u64};
         while slot<end{
-            let t=part.from+(slot-first)as f64/fps as f64*part.speed;
-            let p=source.at((t+0.0005).min(part.to-0.00001))?.ok_or_else(||Error::new("missing GIF source frame"))?;
+            let t=part.picture_time(part.from+(slot-first)as f64/fps as f64*part.speed);
+            let p=source.at(part.read_time(t))?.ok_or_else(||Error::new("missing GIF source frame"))?;
             let mut small=Frame::picture(width as i32,height as i32,AV_PIX_FMT_NV12)?;
             let input=(p.get().width as u32,p.get().height as u32);
             let mut scene=effects.at(&part.path,input,t,slot as f64/fps as f64,total,size,shape);

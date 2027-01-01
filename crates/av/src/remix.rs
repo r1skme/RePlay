@@ -10,7 +10,7 @@ pub fn can_copy(parts: &[Part], _container: Container) -> Result<bool> {
         return Ok(false);
     }
     for part in parts {
-        if part.speed != 1.0 || part.from < 0.0 || part.from >= part.to {
+        if part.hold.is_some() || part.speed != 1.0 || part.from < 0.0 || part.from >= part.to {
             return Ok(false);
         }
         let mut input = Reader::open(&part.path)?;

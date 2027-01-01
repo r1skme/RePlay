@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn joins_fit_short_parts_without_dimming_their_middle() {
-        let part = |seconds| crate::Part { path: "test.mp4".into(), from: 0., to: seconds, speed: 1. };
+        let part = |seconds| crate::Part { hold:None, path: "test.mp4".into(), from: 0., to: seconds, speed: 1. };
         let joins = Joins::between(&[part(2.), part(0.2), part(1.)], 1.);
         assert_eq!(joins.level(2.), 0.);
         assert_eq!(joins.level(2.2), 0.);

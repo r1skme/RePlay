@@ -156,7 +156,7 @@ fn times(path: &std::path::Path) -> Vec<f64> {
 fn montages() {
     let (path, _) = clip(Container::Mp4, true, SoundCodec::Aac);
     let out = path.with_extension("cut.mp4");
-    let part = |from, to, speed| Part { path: path.clone(), from, to, speed };
+    let part = |from, to, speed| Part { hold:None, path: path.clone(), from, to, speed };
 
     // One cut without loss. It begins between two keyframes, and players must not show what lies before.
     cut(&[part(1.5, 2.5, 1.0)], &out, Container::Mp4, &mut |_| true).unwrap();
@@ -310,7 +310,7 @@ fn volume_edit_preserves_each_encoded_picture_and_marker() {
     let out = path.with_extension("mix.mp4");
     let job = Render {
         effects: Default::default(),
-        parts: vec![Part { path: path.clone(), from: 0.0, to: 3.0, speed: 1.0 }],
+        parts: vec![Part { hold:None, path: path.clone(), from: 0.0, to: 3.0, speed: 1.0 }],
         to: out.clone(),
         container: Container::Mp4,
         size: (640, 360),
@@ -396,7 +396,7 @@ fn exported_stems_follow_mutes_and_speed_without_sound_past_a_trim() {
     let out = path.with_extension("privacy.mp4");
     let mut job = Render {
         effects: Default::default(),
-        parts: vec![Part { path: path.clone(), from: 0., to: 1.47, speed: 1. }],
+        parts: vec![Part { hold:None, path: path.clone(), from: 0., to: 1.47, speed: 1. }],
         to: out.clone(),
         container: Container::Mp4,
         size: (640, 360),
@@ -505,7 +505,7 @@ fn narration_ducks_the_original_but_never_retimes_or_reencodes_copied_pictures()
     bed.volume=0.25;
     let mut job=Render{
         effects:effects::Effects{cues:vec![voice,bed],audio:AudioMode::Separate,..Default::default()},
-        parts:vec![Part{path:path.clone(),from:0.,to:3.,speed:1.}],
+        parts:vec![Part { hold:None, path:path.clone(),from:0.,to:3.,speed:1.}],
         to:path.with_extension("voice.mp4"),container:Container::Mp4,size:(640,360),fps:(60,1),
         shape:Shape::Bars,codec:replay_core::config::CodecWish::Auto,quality:Quality::High,
         most_bytes:0,gains:vec![],kbps:192,fade:0.,vendor:0,
@@ -546,7 +546,7 @@ fn narration_ducks_the_original_but_never_retimes_or_reencodes_copied_pictures()
     assert!(peak(&voice,0.52,0)<0.002 && peak(&voice,0.98,0)>0.30 && peak(&voice,1.76,0)<0.002);
     assert!((0.07..0.11).contains(&peak(&bed,0.53,0)));
     std::fs::remove_file(&job.to).unwrap();
-    job.parts=vec![Part{path:path.clone(),from:0.,to:2.,speed:2.},Part{path:path.clone(),from:2.,to:3.,speed:0.5}];
+    job.parts=vec![Part { hold:None, path:path.clone(),from:0.,to:2.,speed:2.},Part { hold:None, path:path.clone(),from:2.,to:3.,speed:0.5}];
     render(&job,&mut |_|true).unwrap();
     let over_cut=data(&job.to,2);
     // AAC is allowed different packet padding but the voice does not
@@ -560,4 +560,71 @@ fn narration_ducks_the_original_but_never_retimes_or_reencodes_copied_pictures()
     render(&job,&mut |_|true).unwrap();
     assert!(Reader::open(&job.to).unwrap().info().sound.is_empty());
     for p in [job.to,wave,path]{std::fs::remove_file(p).unwrap();}
+}
+
+#[test]
+fn a_freeze_holds_one_source_frame_and_mutes_only_the_original_audio(){
+    let (path,_)=clip(Container::Mp4,false,SoundCodec::Aac);
+    let to=path.with_extension("hold.mp4");
+    let main=Part{path:path.clone(),from:0.,to:0.75,speed:1.,hold:None};
+    let held=Part{hold:Some(0.75),from:30.,to:32.,..main.clone()};
+    let parts=vec![main.clone(),held.clone(),Part{from:0.75,to:3.,..main}];
+    let job=Render{
+        parts,to:to.clone(),container:Container::Mp4,size:(640,360),fps:(60,1),shape:Shape::Bars,
+        codec:replay_core::config::CodecWish::Auto,quality:Quality::High,most_bytes:0,gains:vec![],kbps:128,
+        fade:0.,vendor:0,effects:Default::default()
+    };
+    assert!(!can_copy(&job.parts,Container::Mp4).unwrap());
+    assert!(cut(&job.parts,&to,Container::Mp4,&mut |_|true).is_err()&&!to.exists());
+    let mut preview=PartSound::part(&held,30.25,&[]).unwrap();
+    preview.set_gains(&[1.,1.]);
+    let mut v=Vec::new();
+    preview.next(777,&mut v).unwrap();
+    assert_eq!(v,vec![0.;1554]);
+    render(&job,&mut |_|true).unwrap();
+    let info=Reader::open(&to).unwrap().info().clone();
+    assert_eq!(times(&to).len(),300);
+    assert!((info.seconds-5.).abs()<0.045);
+    assert_eq!(info.chapters.iter().filter(|(_,text)|text=="Ace").count(),1);
+    assert!(info.chapters.iter().any(|(t,text)|text=="Ace"&&(*t-3.).abs()<0.01));
+    let mut audio=SoundSource::open(&to,&[]).unwrap();
+    let mut data=Vec::new();
+    for _ in 0..60{audio.next(4000,&mut data).unwrap();}
+    let peak=|begin:usize,end:usize|data[begin*96..end*96].iter().map(|v|v.abs()).fold(0f32,f32::max);
+    println!("hold peaks {:.3} {:.5} {:.3}",peak(100,680),peak(810,2690),peak(2860,4900));
+    assert!(peak(100,680)>0.4 && peak(810,2690)<0.002 && peak(2860,4900)>0.4);
+    drop(audio);
+    let mut decoder=PictureSource::open(&to,0.).unwrap();
+    let mut original=PictureSource::open(&path,0.).unwrap();
+    let read=|d:&mut PictureSource,t:f64|{
+        let f=d.at(t+0.00025).unwrap().unwrap().get();
+        unsafe{std::slice::from_raw_parts(f.data[0].add(f.linesize[0]as usize*64),640).to_vec()}
+    };
+    for t in [0.1,0.76,1.033,1.081,1.4,2.734,2.82,3.48,4.8]{
+        let source=if t<0.75{t}else if t<2.75{0.75}else{t-2.};
+        let a=read(&mut decoder,t);
+        let b=read(&mut original,source);
+        let error=a.iter().zip(b).map(|(a,b)|a.abs_diff(b)as u32).sum::<u32>()/640;
+        assert!(error<7,"t={t} with source {source} mismatch {error}");
+    }
+    drop(original);
+    drop(decoder);
+    let image=still(&held,31.2,1.95,5.,job.size,job.shape,&job.effects).unwrap();
+    let reference=still(&job.parts[2],0.75,2.75,5.,job.size,job.shape,&job.effects).unwrap();
+    assert!(image==reference);
+    let gif=to.with_extension("gif");
+    gif_edited(&job.parts,&gif,(320,180),15,Shape::Bars,&job.effects,&mut |_|true).unwrap();
+    let movie=inset::Video::open(gif.clone()).unwrap();
+    assert!((movie.duration-5.).abs()<0.035);
+    let mut frames=inset::Frames::default();
+    let mut last=Vec::new();
+    for time in [0.95,1.44,2.21] {
+        let request=inset::Request{video:movie.clone(),time,layer:0,stamp:0,bounds:(320,180)};
+        let image=frames.decode(&[request],&mut||true).unwrap().unwrap();
+        let first=&image[0].pixels[0..640];
+        if !last.is_empty(){assert_eq!(&last[..],first);}
+        last=first.to_vec();
+    }
+    drop(frames);
+    for f in [to,path,gif]{std::fs::remove_file(f).unwrap();}
 }
