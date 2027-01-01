@@ -1,6 +1,6 @@
 //! Understands what games tell, and decides what is a moment worth keeping.
 
-use replay_core::config::Highlights;
+use replay_core::config::{Highlights, STREAK_SECONDS};
 use replay_core::moment::Moment;
 use replay_core::tr;
 use serde_json::Value;
@@ -18,15 +18,18 @@ impl Chain {
         if self.times.back().is_some_and(|t| now - t > gap) {
             self.times.clear();
         }
-        for _ in 0..count {
+        for _ in 0..count.min(5) {
             self.times.push_back(now);
+            if self.times.len() > 64 {
+                self.times.pop_front();
+            }
         }
         self.times.len() as u32
     }
 
     /// When the clip should begin, in seconds before now. A kill from the start of a long round is left out.
     fn began(&self, now: f64) -> f64 {
-        self.times.iter().map(|t| now - t).filter(|a| *a <= 75.0).fold(0.0, f64::max)
+        self.times.front().map_or(0., |t| (now - *t).clamp(0., STREAK_SECONDS as f64))
     }
 }
 
@@ -38,8 +41,11 @@ fn moment(h: &Highlights, text: String, began: f64, save: bool) -> Moment {
 #[derive(Default)]
 pub struct Cs2 {
     map: String,
+    player: String,
     round: i64,
     kills: Option<i64>,
+    in_round: Option<i64>,
+    deaths: Option<i64>,
     chain: Chain,
     over: bool,
 }
@@ -49,46 +55,77 @@ impl Cs2 {
         let mut out = Vec::new();
         let me = &v["provider"]["steamid"];
         let p = &v["player"];
-        let map = v["map"]["name"].as_str().unwrap_or("").to_string();
+        // CS2 switches to the watched player's stats when spectating.
+        if p["activity"].as_str() == Some("menu") {
+            *self = Self::default();
+            return out;
+        }
+        if me.is_null() || p["steamid"] != *me {
+            return out;
+        }
+        let player = me.as_str().unwrap_or("");
+        if player.is_empty() {
+            return out;
+        }
+        let Some(map) = v["map"]["name"].as_str() else {
+            return out;
+        };
         let round = v["map"]["round"].as_i64().unwrap_or(0);
         let mode = v["map"]["mode"].as_str().unwrap_or("");
-        if map != self.map {
-            *self = Cs2 { map, round, ..Default::default() };
+        let phase = v["map"]["phase"].as_str().unwrap_or("");
+        if map != self.map || player != self.player || (self.over && phase != "gameover") {
+            *self = Self { map: map.into(), player: player.into(), round, ..Default::default() };
         }
-        // After death the game reports somebody else's numbers.
-        if me.is_null() || p["steamid"] != *me || p["activity"].as_str() == Some("menu") {
-            return out;
-        }
-        // Without rounds only quick kills belong together.
+        let stats = &p["match_stats"];
         let endless = matches!(mode, "deathmatch" | "gungameprogressive" | "survival" | "");
-        if round != self.round || v["round"]["phase"].as_str() == Some("freezetime") {
+        let staging = phase == "warmup" || v["round"]["phase"].as_str() == Some("freezetime");
+        if round != self.round || staging {
             self.round = round;
             self.chain.times.clear();
+            self.in_round = None;
         }
-        let phase = v["map"]["phase"].as_str().unwrap_or("");
-        if phase == "warmup" {
-            self.kills = p["match_stats"]["kills"].as_i64();
+        let previous = self.kills;
+        let total = increment(&mut self.kills, &stats["kills"]);
+        let round_count = increment(&mut self.in_round, &p["state"]["round_kills"]);
+        let died = increment(&mut self.deaths, &stats["deaths"]) == Some(1);
+        if staging {
             return out;
         }
-        if let Some(kills) = p["match_stats"]["kills"].as_i64() {
-            let new = kills - self.kills.unwrap_or(kills);
-            self.kills = Some(kills);
-            if (1..=5).contains(&new) {
-                let count = self.chain.add(new as u32, now, if endless { 12.0 } else { 300.0 });
-                let special = h.special.then(|| special_kill(p)).flatten();
-                let text = match count {
-                    1 => special.unwrap_or(tr("Убийство", "Kill")).to_string(),
-                    5.. if !endless => tr("Эйс", "Ace").into(),
-                    n => several(n),
-                };
-                out.push(moment(h, text, self.chain.began(now), count >= h.kills || special.is_some()));
+        if total.is_some_and(|n| !(0..=5).contains(&n)) {
+            self.chain.times.clear();
+        }
+        if died {
+            if h.deaths {
+                out.push(moment(h, tr("Смерть", "Death").into(), 0., true));
             }
+            if endless {
+                self.chain.times.clear();
+            }
+        }
+        // Only use the round counter on servers which omit the scoreboard.
+        let new = if previous.is_none() && self.kills.is_none() { round_count } else { total };
+        if let Some(n @ 1..=5) = new {
+            let count = self.chain.add(n as u32, now, if endless { 12.0 } else { 300.0 });
+            let special = h.special.then(|| special_kill(p)).flatten();
+            let text = match count {
+                1 => special.unwrap_or(tr("Убийство", "Kill")).to_string(),
+                5.. if !endless => tr("Эйс", "Ace").into(),
+                n => several(n),
+            };
+            out.push(moment(h, text, self.chain.began(now), count >= h.kills || special.is_some()));
         }
         if phase == "gameover" && !std::mem::replace(&mut self.over, true) {
             out.push(moment(h, tr("Конец матча", "End of the match").into(), 0.0, false));
         }
         out
     }
+}
+
+/// Missing updates do not replace a usable baseline with zero.
+fn increment(previous: &mut Option<i64>, field: &Value) -> Option<i64> {
+    let value = field.as_i64().filter(|n| *n >= 0)?;
+    let old = previous.replace(value)?;
+    value.checked_sub(old)
 }
 
 fn several(n: u32) -> String {
@@ -114,6 +151,7 @@ fn special_kill(p: &Value) -> Option<&'static str> {
 pub struct Dota2 {
     game: String,
     kills: Option<i64>,
+    deaths: Option<i64>,
     chain: Chain,
     over: bool,
 }
@@ -121,13 +159,24 @@ pub struct Dota2 {
 impl Dota2 {
     pub fn read(&mut self, v: &Value, now: f64, h: &Highlights) -> Vec<Moment> {
         let mut out = Vec::new();
+        if v["map"]["matchid"].is_null() {
+            return out;
+        }
         let game = v["map"]["matchid"].as_str().map(String::from).unwrap_or_else(|| v["map"]["matchid"].to_string());
         if game != self.game {
             *self = Dota2 { game, ..Default::default() };
         }
-        if let Some(kills) = v["player"]["kills"].as_i64() {
-            let new = kills - self.kills.unwrap_or(kills);
-            self.kills = Some(kills);
+        let had_match = self.kills.is_some();
+        if increment(&mut self.deaths, &v["player"]["deaths"]) == Some(1) {
+            self.chain.times.clear();
+            if h.deaths {
+                out.push(moment(h, tr("Смерть", "Death").into(), 0., true));
+            }
+        }
+        if let Some(new) = increment(&mut self.kills, &v["player"]["kills"]) {
+            if !(0..=5).contains(&new) {
+                self.chain.times.clear();
+            }
             if (1..=5).contains(&new) {
                 // The game itself counts a series like this.
                 let count = self.chain.add(new as u32, now, 18.0);
@@ -141,15 +190,15 @@ impl Dota2 {
                 out.push(moment(h, text, self.chain.began(now), count >= h.kills));
             }
         }
-        if v["map"]["game_state"].as_str() == Some("DOTA_GAMERULES_STATE_POST_GAME") && !std::mem::replace(&mut self.over, true) {
+        if v["map"]["game_state"].as_str() == Some("DOTA_GAMERULES_STATE_POST_GAME") && !std::mem::replace(&mut self.over, true) && had_match {
             out.push(moment(h, tr("Конец матча", "End of the match").into(), 0.0, h.special && self.won(v)));
         }
         out
     }
 
     fn won(&self, v: &Value) -> bool {
-        let team = v["player"]["team_name"].as_str().unwrap_or("-");
-        v["map"]["win_team"].as_str() == Some(team)
+        let team = v["player"]["team_name"].as_str().unwrap_or("");
+        !team.is_empty() && v["map"]["win_team"].as_str().is_some_and(|w| w.eq_ignore_ascii_case(team))
     }
 }
 
@@ -165,27 +214,45 @@ impl League {
     /// `name` is the player at this PC.
     pub fn read(&mut self, events: &Value, name: &str, now: f64, h: &Highlights) -> Vec<Moment> {
         let mut out = Vec::new();
-        let short = |n: &str| n.split('#').next().unwrap_or("").trim().to_lowercase();
-        let me = short(name);
+        let me = name.trim().to_lowercase();
+        if me.is_empty() {
+            return out;
+        }
         let Some(list) = events["Events"].as_array() else { return out };
         let newest = list.iter().filter_map(|e| e["EventID"].as_i64()).max().unwrap_or(-1);
-        if newest + 1 < self.seen {
+        if newest.saturating_add(1) < self.seen {
             *self = League { begun: true, ..Default::default() };
         }
         // What happened before RePlay looked for the first time is over.
         let first = !std::mem::replace(&mut self.begun, true);
         if first {
-            self.seen = newest + 1;
+            self.seen = newest.saturating_add(1);
             return out;
         }
         for e in list {
-            let id = e["EventID"].as_i64().unwrap_or(0);
+            let Some(id) = e["EventID"].as_i64().filter(|n| *n >= 0 && *n != i64::MAX) else {
+                continue;
+            };
             if id < self.seen {
                 continue;
             }
             self.seen = id + 1;
-            let mine = |key: &str| e[key].as_str().is_some_and(|n| short(n) == me);
+            let mine = |key: &str| {
+                e[key].as_str().is_some_and(|n| {
+                    let n = n.trim().to_lowercase();
+                    if n.is_empty() {
+                        return false;
+                    }
+                    if n.contains('#') && me.contains('#') { n == me } else { n.split('#').next() == me.split('#').next() }
+                })
+            };
             match e["EventName"].as_str().unwrap_or("") {
+                "ChampionKill" if mine("VictimName") => {
+                    self.chain.times.clear();
+                    if h.deaths {
+                        out.push(moment(h, tr("Смерть", "Death").into(), 0., true));
+                    }
+                }
                 "ChampionKill" if mine("KillerName") => {
                     let count = self.chain.add(1, now, 12.0);
                     if count == 1 {
@@ -193,7 +260,10 @@ impl League {
                     }
                 }
                 "Multikill" if mine("KillerName") => {
-                    let n = e["KillStreak"].as_i64().unwrap_or(2) as u32;
+                    let Some(n) = e["KillStreak"].as_u64().filter(|n| (2..=100).contains(n)) else {
+                        continue;
+                    };
+                    let n = n as u32;
                     let text = match n {
                         2 => "Double Kill",
                         3 => "Triple Kill",
@@ -294,7 +364,10 @@ mod tests {
     #[test]
     fn events_of_league_are_taken_once() {
         let (mut g, h) = (League::default(), on());
-        let mut list = vec![json!({"EventID": 0, "EventName": "GameStart", "EventTime": 0.0}), json!({"EventID": 1, "EventName": "ChampionKill", "KillerName": "Me", "EventTime": 50.0})];
+        let mut list = vec![
+            json!({"EventID": 0, "EventName": "GameStart", "EventTime": 0.0}),
+            json!({"EventID": 1, "EventName": "ChampionKill", "KillerName": "Me", "EventTime": 50.0}),
+        ];
         assert!(g.read(&json!({"Events": list}), "Me#EUW", 60.0, &h).is_empty(), "old news");
         list.push(json!({"EventID": 2, "EventName": "ChampionKill", "KillerName": "Me"}));
         list.push(json!({"EventID": 3, "EventName": "Multikill", "KillerName": "Me", "KillStreak": 4}));
@@ -303,5 +376,72 @@ mod tests {
         let m = g.read(&json!({"Events": list}), "Me#EUW", 70.0, &h);
         assert_eq!(m.iter().map(|m| (m.text.as_str(), m.save)).collect::<Vec<_>>(), [("Kill", false), ("Quadra Kill", true), ("Stolen dragon", true)]);
         assert!(g.read(&json!({"Events": list}), "Me#EUW", 72.0, &h).is_empty());
+    }
+
+    #[test]
+    fn long_round_freeze_watch_and_scoreboard_resets() {
+        let (mut g, mut h) = (Cs2::default(), on());
+        let payload = |k, d, phase, player| {
+            let mut value = cs(k, 4, phase, player, "ak", "competitive");
+            value["player"]["match_stats"]["deaths"] = json!(d);
+            value
+        };
+        assert!(g.read(&payload(4, 2, "freezetime", "1"), 1., &h).is_empty());
+        assert!(g.read(&payload(5, 2, "freezetime", "1"), 2., &h).is_empty());
+        assert!(!g.read(&payload(6, 2, "live", "1"), 3., &h)[0].save);
+        assert!(g.read(&payload(22, 8, "live", "2"), 5., &h).is_empty());
+        let end = g.read(&payload(8, 2, "live", "1"), 119., &h);
+        assert!(end[0].save);
+        assert_eq!(end[0].began, 116.);
+        assert!(g.read(&payload(8, 3, "live", "1"), 120., &h).is_empty());
+        h.deaths = true;
+        assert_eq!(g.read(&payload(8, 4, "live", "1"), 121., &h)[0].text, "Death");
+        assert!(g.read(&payload(8, 4, "live", "1"), 122., &h).is_empty());
+        assert!(g.read(&payload(0, 0, "live", "1"), 123., &h).is_empty());
+        assert!(!g.read(&payload(1, 0, "live", "1"), 124., &h)[0].save);
+    }
+
+    #[test]
+    fn scoreboardless_and_partial_payloads_do_not_count_twice() {
+        let (mut g, h) = (Cs2::default(), on());
+        let mut packet = cs(0, 1, "live", "1", "ak", "competitive");
+        packet["player"]["match_stats"] = Value::Null;
+        packet["player"]["state"]["round_kills"] = json!(0);
+        assert!(g.read(&packet, 0., &h).is_empty());
+        packet["player"]["state"]["round_kills"] = json!(3);
+        assert!(g.read(&packet, 2., &h)[0].save);
+        packet["player"]["match_stats"] = json!({"kills":3});
+        assert!(g.read(&packet, 2.1, &h).is_empty());
+        packet["player"]["match_stats"] = Value::Null;
+        packet["player"]["state"]["round_kills"] = json!(4);
+        assert!(g.read(&packet, 2.2, &h).is_empty());
+        packet["player"]["match_stats"] = json!({"kills":4});
+        assert_eq!(g.read(&packet, 2.3, &h).len(), 1);
+    }
+    #[test]
+    fn deaths_are_opt_in_and_matching_riot_tag_is_required_when_supplied() {
+        let (mut g, mut h) = (League::default(), on());
+        let mut data = json!({"Events":[{"EventID":0,"EventName":"GameStart"}]});
+        g.read(&data, "Me#one", 0., &h);
+        data["Events"].as_array_mut().unwrap().push(json!({"EventID":1,"EventName":"ChampionKill","KillerName":"Me#two","VictimName":"me#ONE"}));
+        assert!(g.read(&data, "Me#one", 1., &h).is_empty());
+        h.deaths = true;
+        data["Events"].as_array_mut().unwrap().push(json!({"EventID":2,"EventName":"ChampionKill","KillerName":"Me#two","VictimName":"Me#three"}));
+        assert!(g.read(&data, "Me#one", 3., &h).is_empty());
+        data["Events"].as_array_mut().unwrap().push(json!({"EventID":3,"EventName":"ChampionKill","KillerName":"Me#two","VictimName":"me#ONE"}));
+        let moment = g.read(&data, "Me#one", 4., &h);
+        assert_eq!(moment.len(), 1);
+        assert!(moment[0].save);
+        assert_eq!(moment[0].text, "Death");
+        h.save = false;
+        let mut d = Dota2::default();
+        let state = |n| json!({"map":{"matchid":"7"},"player":{"kills":0,"deaths":n}});
+        d.read(&state(8), 0., &h);
+        let m = d.read(&state(9), 1., &h);
+        assert!(!m[0].save);
+        assert!(d.read(&state(9), 2., &h).is_empty());
+        let end =
+            json!({"map":{"matchid":"42","game_state":"DOTA_GAMERULES_STATE_POST_GAME","win_team":"radiant"},"player":{"kills":12,"team_name":"radiant"}});
+        assert!(d.read(&end, 3., &h).is_empty());
     }
 }

@@ -1,6 +1,7 @@
 //! Every setting, with what it means in gigabytes and megabits right next to it.
 
 mod audio;
+mod games;
 pub(crate) mod navigation;
 mod profiles;
 
@@ -253,7 +254,7 @@ impl Settings {
             Section::Keys => self.keys(&mut f, s),
             Section::Files => self.files(&mut f, s),
             Section::Shots => self.shots(&mut f, s),
-            Section::Games => games(&mut f, s),
+            Section::Games => games::draw(&mut f, s),
             Section::General => general(&mut f, s),
             Section::Help => help(&mut f, s, devices.as_ref()),
         }
@@ -917,121 +918,6 @@ impl Settings {
         ) {
             s.go = Some(Go::Settings(Section::Keys));
         }
-    }
-}
-
-fn games(f: &mut Form, s: &mut Shared) {
-    f.heading(tr("Игры", "Games"));
-    f.remark(
-        tr(
-            "RePlay узнаёт о событиях через официальные интерфейсы самих игр и не трогает их память. Выключенная интеграция не запускается совсем.",
-            "RePlay hears about events through the official interfaces of the games and never touches their memory. What is off does not run at all.",
-        ),
-        f.ui.t.muted,
-    );
-    f.first = true;
-    let states = s.status.as_ref().map(|x| x.integrations.clone()).unwrap_or_default();
-    let i = &mut s.c.integrations;
-    let wants_token = i.api.token.is_empty();
-    let list = [("cs2", "Counter-Strike 2", &mut i.cs2), ("dota2", "Dota 2", &mut i.dota2), ("lol", "League of Legends", &mut i.lol)];
-    for (n, (key, name, h)) in list.into_iter().enumerate() {
-        let state = states.iter().find(|x| x.0 == key).map(|x| x.1.as_str());
-        let what = match key {
-            "cs2" => tr("Серии убийств, эйсы, нож, «Зевс».", "Kill streaks, aces, knife and Zeus."),
-            "dota2" => tr("Серии от Double Kill до Rampage, победы.", "Streaks from Double Kill to Rampage, victories."),
-            _ => tr("Серии до Penta Kill, первая кровь, украденные бароны и драконы.", "Streaks up to Penta Kill, first blood, stolen barons and dragons."),
-        };
-        let note = if h.on { state.unwrap_or(what) } else { what };
-        f.toggle(id("game on", n), name, note, &mut h.on);
-        if !h.on {
-            continue;
-        }
-        let kills: Vec<(u32, String)> =
-            (1..=5).map(|k| (k, if k == 1 { tr("Каждое убийство", "Every kill").into() } else { format!("{} {k}", tr("Серия от", "Streaks from")) })).collect();
-        f.first = true;
-        f.pick(id("kills", n), tr("    Что сохранять", "    What to save"), "", &kills, &mut h.kills);
-        f.first = true;
-        let b = f.row(tr("    Секунд до и после", "    Seconds before and after"), "", WIDE);
-        let half = b.w / 2.0 - 4.0;
-        for (k, (value, low, high, r)) in
-            [(&mut h.before, 2, 30, rect(b.x, b.y, half, b.h)), (&mut h.after, 1, 20, rect(b.x + half + 8.0, b.y, half, b.h))].into_iter().enumerate()
-        {
-            let mut v = *value as f32;
-            if f.ui.slider(id("around", n * 2 + k), rect(r.x, r.y, r.w - 28.0, r.h), &mut v, low as f32, high as f32) {
-                *value = v.round() as u32;
-            }
-            f.ui.c.text(rect(r.right() - 26.0, r.y, 26.0, r.h), &value.to_string(), Style::Strong, f.ui.t.text, Align::Right);
-        }
-        f.first = true;
-        f.toggle(id("special", n), tr("    Особые моменты", "    Special moments"), "", &mut h.special);
-        f.first = true;
-        f.toggle(
-            id("as clips", n),
-            tr("    Сразу делать клип", "    Make a clip at once"),
-            tr("    Иначе в повторе остаются только метки.", "    Otherwise only markers stay in the replay."),
-            &mut h.save,
-        );
-        f.first = false;
-    }
-    f.toggle(
-        id("reactions", 0),
-        tr("Метка, когда вы кричите или смеётесь", "A marker when you shout or laugh"),
-        tr(
-            "Работает в любой игре, слушает только громкость микрофона. Нужен включённый микрофон.",
-            "Works in every game and only listens to how loud the microphone is. The microphone has to be on.",
-        ),
-        &mut i.reactions,
-    );
-
-    f.heading(tr("Другие программы", "Other programs"));
-    let h = &mut s.c.share;
-    let right = replay_integrations::discord::webhook(&h.discord).is_some();
-    let note = if right || h.discord.trim().is_empty() {
-        tr(
-            "Адрес вебхука канала: «Настройки канала», «Интеграции». Клип уходит, только когда вы сами его отправите.",
-            "The webhook of a channel: «Edit channel», «Integrations». A clip is only sent when you send it.",
-        )
-    } else {
-        tr("Это не адрес вебхука Discord.", "This is not the address of a Discord webhook.")
-    };
-    f.mark(id("webhook", 0));
-    let b = f.row(tr("Канал Discord", "Discord channel"), note, 300.0);
-    f.ui.field(id("webhook", 0), b, &mut h.discord, "https://discord.com/api/webhooks/…");
-    let i = &mut s.c.integrations;
-    let address = format!("http://127.0.0.1:{}/v1", i.api.port);
-    f.toggle(
-        id("api", 0),
-        tr("Управление из других программ", "Control from other programs"),
-        tr(
-            "Для Stream Deck, скриптов и ботов. Слушает только этот ПК и пускает по ключу.",
-            "For Stream Deck, scripts and bots. Only listens to this PC, and wants a key.",
-        ),
-        &mut i.api.on,
-    );
-    if i.api.on {
-        f.first = true;
-        let b = f.row(tr("    Порт", "    Port"), &format!("    {address}/save?seconds=30"), 110.0);
-        let mut port = i.api.port as u32;
-        number(f.ui, id("port", 0), b, &mut port);
-        i.api.port = port.min(65535) as u16;
-        f.first = true;
-        let token = i.api.token.clone();
-        let w = 230.0;
-        let mut b = f.row(tr("    Ключ", "    Key"), &format!("    {}…", token.get(..6).unwrap_or("")), w);
-        let fresh = tr("Новый", "New");
-        let renew = f.ui.button(id("token new", 0), b.take_right(100.0), fresh, None, Kind::Ghost);
-        b.take_right(8.0);
-        if f.ui.button(id("token copy", 0), b, tr("Скопировать", "Copy"), Some('\u{E8C8}'), Kind::Plain) {
-            let _ = replay_engine::picture::copy_text(&token);
-            s.say(tr("Ключ скопирован", "The key was copied"));
-        }
-        if renew {
-            s.c.integrations.api.token = replay_integrations::new_token();
-        }
-    }
-    let i = &mut s.c.integrations;
-    if wants_token && (i.cs2.on || i.dota2.on || i.api.on) {
-        i.api.token = replay_integrations::new_token();
     }
 }
 

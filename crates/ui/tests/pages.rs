@@ -930,3 +930,34 @@ fn command_search_finds_advanced_settings_and_opens_a_named_clip(){
     assert_eq!(m.page,Page::Home);
     assert_eq!(m.editor.parts().len(),1);
 }
+
+#[test]
+fn games_are_opt_in_and_keep_control_keys_out_of_the_recorder_preview(){
+    let p=clips("highlights");
+    let (mut stage,mut m,link)=window(&p,Lang::Ru);
+    m.page=Page::Settings;
+    m.settings.section=Section::Games;
+    assert_eq!(m.s.c.integrations,config::Integrations::default());
+    let st=Status{integrations:vec![("cs2".into(),"Игра на связи · Последнее событие · Эйс".into())],..status()};
+    link.seen.lock().unwrap().status=Some(st);
+    settle(&mut stage,&mut m);
+    keep(&stage,"games-off");
+    stage.click(&mut m,1008.,188.);
+    settle(&mut stage,&mut m);
+    assert!(m.s.c.integrations.cs2.on);
+    assert!(!m.s.c.integrations.cs2.deaths);
+    assert_eq!(m.s.c.integrations.api,config::Api::default());
+    assert!(!m.s.c.integrations.lol.on && !m.s.c.integrations.dota2.on);
+    keep(&stage,"games-on");
+    m.s.c.integrations.cs2.on=false;
+    m.s.c.integrations.api.on=true;
+    m.s.c.integrations.api.token="example-test-1".into();
+    m.s.c.share.discord="private-test-1".into();
+    settle(&mut stage,&mut m);
+    let before=stage.read().unwrap().2;
+    m.s.c.integrations.api.token="second-label-2".into();
+    m.s.c.share.discord="another-test-2".into();
+    settle(&mut stage,&mut m);
+    let after=stage.read().unwrap().2;
+    assert!(before==after,"Changing values of the same length must not change the displayed pixels");
+}

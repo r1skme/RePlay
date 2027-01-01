@@ -635,6 +635,15 @@ impl<'a> Ui<'a> {
 
     /// A box for text. True when the text changed.
     pub fn field(&mut self, id: Id, r: Rect, text: &mut String, hint: &str) -> bool {
+        self.input(id,r,text,hint,false)
+    }
+
+    pub(crate) fn secret(&mut self,id:Id,r:Rect,text:&mut String,hint:&str)->bool{
+        self.input(id,r,text,hint,true)
+    }
+
+    fn input(&mut self,id:Id,r:Rect,text:&mut String,hint:&str,secret:bool)->bool{
+        let visible=|value:&str|if secret{"•".repeat(value.encode_utf16().count())}else{String::new()};
         let t = self.touch(id, r);
         if self.enabled {
             self.s.order.push(id);
@@ -651,7 +660,8 @@ impl<'a> Ui<'a> {
         }
         if t.pressed {
             let shift = if self.s.edit.id == id { self.s.edit.shift } else { 0.0 };
-            let n = self.c.letter_at(text, Style::Body, self.i.mouse.0 - inner.x + shift);
+            let mask=visible(text);
+            let n = self.c.letter_at(if secret{&mask}else{text}, Style::Body, self.i.mouse.0 - inner.x + shift);
             self.s.focus = id;
             self.s.edit = Edit { id, caret: n, anchor: n, shift };
             if t.double {
@@ -660,7 +670,8 @@ impl<'a> Ui<'a> {
         } else if t.held && self.s.edit.id == id && !self.i.double {
             let d = self.dragged();
             if d.0.abs() > 2.0 {
-                self.s.edit.caret = self.c.letter_at(text, Style::Body, self.i.mouse.0 - inner.x + self.s.edit.shift);
+                let mask=visible(text);
+                self.s.edit.caret = self.c.letter_at(if secret{&mask}else{text}, Style::Body, self.i.mouse.0 - inner.x + self.s.edit.shift);
             }
         }
         let editing = self.enabled && self.s.edit.id == id;
@@ -727,7 +738,7 @@ impl<'a> Ui<'a> {
                         }
                     }
                     VIRTUAL_KEY(0x41) if *ctrl => (e.anchor, e.caret) = (0, wide.len()),
-                    VIRTUAL_KEY(c @ (0x43 | 0x58)) if *ctrl && chosen.0 != chosen.1 => {
+                    VIRTUAL_KEY(c @ (0x43 | 0x58)) if *ctrl && !secret && chosen.0 != chosen.1 => {
                         let _ = replay_engine::picture::copy_text(&String::from_utf16_lossy(&wide[chosen.0..chosen.1]));
                         if c == 0x58 {
                             replace(e, &mut wide, &[]);
@@ -753,6 +764,8 @@ impl<'a> Ui<'a> {
                 (self.s.edit.id, self.s.focus) = (0, 0);
             }
         }
+        let mask=visible(text);
+        let text=if secret{&mask}else{&*text};
         self.c.fill(r, 6.0, if self.t.dark { self.t.back } else { self.t.panel });
         self.c.stroke(r, 6.0, 1.0, if editing { self.t.accent } else { self.t.line.mix(self.t.muted, if t.hot { 0.4 } else { 0.0 }) });
         self.c.clip(inner);

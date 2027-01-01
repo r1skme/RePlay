@@ -319,6 +319,9 @@ impl Default for Notices {
     }
 }
 
+/// Maximum automatic lookback to the start of a streak.
+pub const STREAK_SECONDS:u32=120;
+
 /// What a saved moment from a game looks like.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
@@ -332,11 +335,13 @@ pub struct Highlights {
     pub after: u32,
     /// Also saves one-off moments of the game, such as a knife kill or an ace.
     pub special: bool,
+    /// Include the player’s own deaths as optional review points.
+    pub deaths: bool,
 }
 
 impl Default for Highlights {
     fn default() -> Self {
-        Highlights { on: false, kills: 3, save: true, before: 8, after: 4, special: true }
+        Highlights { on: false, kills: 3, save: true, before: 8, after: 4, special: true, deaths:false }
     }
 }
 
@@ -500,7 +505,7 @@ impl Config {
     pub fn buffer_seconds(&self) -> u32 {
         let games = [&self.integrations.cs2, &self.integrations.dota2, &self.integrations.lol];
         // A round with an ace can take two minutes from the first kill to the last.
-        let needed = if games.iter().any(|h| h.on && h.save) { 150 } else { 0 };
+        let needed = games.iter().filter(|h|h.on&&h.save).map(|h|STREAK_SECONDS + h.before.min(60) + h.after.min(30) + 2).max().unwrap_or(0);
         self.replay.seconds.max(needed).max(self.replay.lead_in)
     }
 }

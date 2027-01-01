@@ -33,6 +33,7 @@ struct Shared {
     /// Notes about the files in the games, and when the games wrote last.
     notes: Mutex<[String; 4]>,
     heard: Mutex<[Option<Instant>; 3]>,
+    last_event:Mutex<[String;3]>,
 }
 
 #[derive(Default)]
@@ -76,6 +77,7 @@ impl Hub {
             begin: Instant::now(),
             notes: Default::default(),
             heard: Default::default(),
+            last_event:Default::default(),
         };
         Hub { shared: Arc::new(shared), server: None, league: None, was_on: [false; 2], port: 0, language: None }
     }
@@ -217,16 +219,23 @@ impl Shared {
             .filter(|n| !notes[*n].is_empty())
             .map(|n| {
                 let fresh = heard.get(n).is_some_and(|v| v.is_some_and(|t| t.elapsed() < Duration::from_secs(70)));
-                (KEYS[n].to_string(), if fresh { tr("Игра на связи", "The game is connected").to_string() } else { notes[n].clone() })
+                let label=if fresh{
+                    let last=&self.last_event.lock().unwrap()[n];
+                    let state=tr("Игра на связи","Connected");
+                    if last.is_empty(){state.to_owned()}else{format!("{state} · {} · {last}",tr("Последнее событие","Last event"))}
+                }else{notes[n].clone()};
+                (KEYS[n].to_string(),label)
             })
             .collect();
         self.recorder.states(list);
     }
 
-    fn hear(&self, n: usize) {
-        let old = self.heard.lock().unwrap()[n].replace(Instant::now());
-        if old.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
-            log!("{} is connected.", KEYS[n]);
+    fn hear(&self,n:usize,last:Option<&Moment>){
+        let old=self.heard.lock().unwrap()[n].replace(Instant::now());
+        let connected=old.is_none_or(|t|t.elapsed()>Duration::from_secs(60));
+        if connected{log!("{} is connected.",KEYS[n]);}
+        if connected || last.is_some(){
+            self.last_event.lock().unwrap()[n]=last.map(|m|m.text.clone()).unwrap_or_default();
             self.report();
         }
     }
@@ -263,7 +272,7 @@ impl Shared {
                     _ => return (404, "{}".into()),
                 }
             };
-            self.hear(n);
+            self.hear(n,moments.last());
             for m in moments {
                 self.recorder.moment(m);
             }
@@ -310,12 +319,13 @@ impl Shared {
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                self.hear(2);
                 let h = self.settings.lock().unwrap().lol.clone();
                 if !h.on {
                     return;
                 }
                 let moments = self.games.lock().unwrap().league.read(events, &name, self.now(), &h);
+                if stop.load(Ordering::Relaxed){return;}
+                self.hear(2,moments.last());
                 for m in moments {
                     self.recorder.moment(m);
                 }
