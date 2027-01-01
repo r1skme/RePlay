@@ -270,3 +270,41 @@ fn find_settings_choose_profile_and_restore_without_changing_privacy() {
     settle(&mut compact,&mut m);
     keep(&compact,"settings-compact");
 }
+
+#[test]
+fn repeated_close_never_abandons_an_export(){
+    use replay_ui::window::App;
+    use replay_ui::link::Outcome;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    let p=clips("closing");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let (started,ready)=channel();
+    let (release,gate)=channel();
+    m.s.jobs.add("Тестовый экспорт",move|progress|{
+        progress(0.35);
+        started.send(()).unwrap();
+        gate.recv_timeout(Duration::from_secs(15)).unwrap();
+        if !progress(0.8) {return Err("cancelled".into());}
+        Ok(Outcome::default())
+    });
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(!m.closing());
+    assert!(!m.closing());
+    assert!(matches!(m.s.dialog,Some(Dialog::CloseJobs)));
+    settle(&mut stage,&mut m);
+    keep(&stage,"close-export");
+    stage.key(&mut m,VK_ESCAPE,false);
+    assert!(m.s.dialog.is_none() && m.s.jobs.busy());
+    assert!(!m.closing());
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,721.,421.);
+    assert!(m.s.dialog.is_none() && m.s.jobs.busy());
+    release.send(()).unwrap();
+    let (finished,queued)=channel();
+    m.s.jobs.end_after_queue(false,move||finished.send(()).unwrap());
+    queued.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(m.work_completed(true));
+    assert!(m.s.jobs.list.lock().unwrap()[0].result.as_ref().unwrap().is_ok());
+    assert!(m.closing());
+}

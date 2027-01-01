@@ -22,6 +22,7 @@ const WAKE: u32 = WM_APP + 20;
 const OPEN: u32 = WM_APP + 21;
 const DRAG_PIN: u32 = WM_APP + 22;
 const SIZE_PIN: u32 = WM_APP + 23;
+const WORK_DONE: u32 = WM_APP + 24;
 
 pub trait App {
     fn frame(&mut self, ui: &mut Ui);
@@ -30,6 +31,8 @@ pub trait App {
     fn closing(&mut self) -> bool {
         true
     }
+    /// A previously requested background export has drained its queue.
+    fn work_completed(&mut self,_minimized:bool)->bool {false}
     /// Files that were dropped here, or the words another start of the program was given.
     fn open(&mut self, _words: Vec<String>) {}
     /// Keys that are pressed for a new hotkey are not used for anything else.
@@ -82,6 +85,14 @@ impl Waker {
         if self.0 != 0 {
             let _ = unsafe { PostMessageW(Some(HWND(self.0 as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
+    }
+
+    pub(crate) fn minimize(self){
+        if self.0!=0 {let _=unsafe{PostMessageW(Some(self.handle()),WM_SYSCOMMAND,WPARAM(SC_MINIMIZE as usize),LPARAM(0))};}
+    }
+
+    pub(crate) fn work_done(self){
+        if self.0!=0 {let _=unsafe{PostMessageW(Some(self.handle()),WORK_DONE,WPARAM(0),LPARAM(0))};}
     }
 
     pub(crate) fn drag_pin(self) {
@@ -614,6 +625,13 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                     win.app.open(words);
                     win.dirty = true;
                 });
+            }
+            WORK_DONE => {
+                let small=IsIconic(h).as_bool();
+                let close=with(|win|{win.dirty=true;win.app.work_completed(small)}).unwrap_or(false);
+                if close {let _=PostMessageW(Some(h),WM_CLOSE,WPARAM(0),LPARAM(0));}
+                else if small {let _=ShowWindow(h,SW_RESTORE);}
+                return LRESULT(0);
             }
             WM_CLOSE => {
                 if with(|win| win.app.closing()).unwrap_or(true) {
