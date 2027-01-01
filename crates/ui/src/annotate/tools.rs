@@ -1,29 +1,35 @@
 use super::*;
 use Tool::*;
 
-fn palette() -> [(Tool, char, &'static str); 17] {
+pub(super) fn palette() -> [(Tool, char, &'static str); 23] {
     [
-        (Select, 'V', tr("Выбрать", "Select")),
         (Crop, 'C', tr("Обрезать", "Crop")),
-        (Arrow, 'A', tr("Стрелка", "Arrow")),
-        (Frame, 'R', tr("Рамка", "Box")),
+        (Select, 'V', tr("Выбрать и переместить", "Select and move")),
+        (Frame, 'R', tr("Прямоугольник", "Rectangle")),
         (Oval, 'O', tr("Овал", "Ellipse")),
         (Line, 'L', tr("Линия", "Line")),
+        (Arrow, 'A', tr("Стрелка", "Arrow")),
         (Pen, 'D', tr("Карандаш", "Pencil")),
-        (Highlight, 'H', tr("Маркер", "Highlighter")),
         (Text, 'T', tr("Подпись", "Text")),
+        (Bubble, 'Y', tr("Выноска", "Speech bubble")),
         (Step, 'N', tr("Номер", "Step")),
+        (Photo, 'P', tr("Вставить картинку", "Insert image")),
+        (Stamp, 'K', tr("Клонировать фрагмент", "Clone region")),
+        (Emoji, 'J', tr("Эмодзи", "Emoji")),
+        (Cursor, 'W', tr("Указатель мыши", "Cursor")),
+        (Highlight, 'H', tr("Маркер", "Highlighter")),
+        (Erase, 'E', tr("Умный ластик", "Smart eraser")),
+        (Blur, 'B', tr("Размыть", "Blur")),
+        (Pixel, 'M', tr("Мозаика", "Pixelate")),
         (Lens, 'Z', tr("Лупа", "Magnify")),
         (Focus, 'F', tr("Фокус", "Spotlight")),
+        (Cover, 'X', tr("Скрыть данные", "Redact")),
         (Measure, 'U', tr("Размер", "Measure")),
-        (Cover, 'X', tr("Скрыть", "Redact")),
-        (Pixel, 'M', tr("Мозаика", "Pixelate")),
-        (Blur, 'B', tr("Размыть", "Blur")),
         (Dropper, 'I', tr("Пипетка", "Pick colour")),
     ]
 }
 
-fn icon(c: &Canvas, tool: Tool, r: Rect, t: Colour) {
+pub(super) fn icon(c: &Canvas, tool: Tool, r: Rect, t: Colour) {
     let (x, y) = r.middle();
     let line = |a: f32, b: f32, u: f32, v: f32| c.line((x + a, y + b), (x + u, y + v), 1.65, t);
     let glyph = |g| c.icon(r, g, Style::Icon, t);
@@ -40,6 +46,35 @@ fn icon(c: &Canvas, tool: Tool, r: Rect, t: Colour) {
         Frame => c.stroke(r.centred(16., 12.), 2., 1.5, t),
         Oval => c.oval(r.centred(16., 13.), 1.5, t),
         Line => line(-6., 6., 6., -6.),
+        Bubble=>{
+            c.stroke(rect(x-8.5,y-7.5,17.,12.),3.,1.6,t);
+            c.shape(&[(x-5.,y+4.),(x-5.,y+9.),(x+1.,y+4.)],t);
+        }
+        Photo=>glyph('\u{eb9f}'),
+        Stamp=>{
+            c.stroke(rect(x-3.,y-3.,11.,11.),1.5,1.6,t);
+            line(-8.,-8.,-5.,-8.);
+            line(-2.,-8.,2.,-8.);
+            line(-8.,-8.,-8.,-5.);
+            line(-8.,-2.,-8.,1.);
+            line(-8.,3.,-6.,3.);
+            line(3.,-8.,3.,-6.);
+        }
+        Emoji=>{
+            c.ring((x,y),8.,1.5,t);
+            for dx in [-3.,3.]{c.disc((x+dx,y-2.),1.,t);}
+            line(-3.5,1.5,-1.5,3.5);line(-1.5,3.5,1.5,3.5);line(1.5,3.5,3.5,1.5);
+        }
+        Cursor=>{
+            c.stroke(rect(x-8.,y-8.,15.,15.),2.,1.4,t);
+            c.shape(&[(x-3.,y-4.),(x-2.,y+6.),(x+1.,y+2.),(x+6.,y+2.)],t);
+            line(0.,1.,5.,8.);
+        }
+        Erase=>{
+            line(-8.,2.,2.,-8.);line(2.,-8.,8.,-2.);
+            line(8.,-2.,0.,6.);line(-8.,2.,-4.,6.);line(-4.,6.,8.,6.);
+            line(-4.,-2.,2.,4.);
+        }
         Pen => glyph('\u{e70f}'),
         Highlight => {
             line(-7., 7., 6., 7.);
@@ -86,7 +121,13 @@ fn icon(c: &Canvas, tool: Tool, r: Rect, t: Colour) {
 }
 
 impl Editor {
-    pub(super) fn keys(&mut self, ui: &mut Ui) {
+    pub(super) fn pick_tool(&mut self, tool:Tool){
+        if tool==Photo{self.pick_photo(None);}else{self.choose(tool);}
+    }
+    pub(super) fn keys(&mut self,ui:&mut Ui){
+        self.image_keys(ui,false);
+    }
+    pub(super) fn image_keys(&mut self, ui: &mut Ui,inline:bool) {
         let i = ui.i;
         if i.key(VK_ESCAPE) && self.drag.is_some() {
             self.cancel_drag();
@@ -95,27 +136,27 @@ impl Editor {
         if self.drag.is_some() {
             return;
         }
-        if i.ctrl_key('S') {
+        if !inline && i.ctrl_key('S') {
             self.finish(if i.shift { Action::SaveAs } else { Action::Save });
             return;
         }
         if ui.is_editing() {
             return;
         }
-        if i.ctrl_key('B'){
+        if !inline && i.ctrl_key('B'){
             self.decorate();
             ui.s.again=true;
-        }else if i.key(VK_Q) && !i.ctrl {
+        }else if !inline && i.key(VK_Q) && !i.ctrl {
             self.extract(extract::Mode::Text);
-        } else if i.ctrl_key('C') {
+        } else if !inline && i.ctrl_key('C') {
             self.finish(Action::Copy);
-        } else if i.ctrl_key('P') {
+        } else if !inline && i.ctrl_key('P') {
             self.finish(Action::Pin);
         } else if i.ctrl_key('Z') || i.ctrl_key('Y') {
             self.history(i.shift || i.ctrl_key('Y'));
         } else if i.ctrl_key('D') {
             self.duplicate();
-        } else if i.key(VK_ESCAPE) {
+        } else if !inline && i.key(VK_ESCAPE) {
             if self.selected.take().is_none() {
                 self.waker.close();
             }
@@ -123,12 +164,12 @@ impl Editor {
             self.remove();
         } else if i.key(VK_0) {
             self.reset_view();
-        } else if i.key(VK_RETURN) && !ui.has_key_focus() {
+        } else if !inline && i.key(VK_RETURN) && !ui.has_key_focus() {
             self.finish(Action::Save);
         } else if !i.ctrl
             && let Some((tool, _, _)) = palette().into_iter().find(|(_, key, _)| i.key(VIRTUAL_KEY(*key as u16)))
         {
-            self.choose(tool);
+            self.pick_tool(tool);
         } else if i.ctrl && (i.key(VK_PRIOR) || i.key(VK_NEXT)) {
             self.layer(i.key(VK_PRIOR),i.shift);
             ui.s.again=true;
@@ -232,48 +273,6 @@ impl Editor {
             self.select(self.sheet.marks.len() - 1);
         }
     }
-    pub(super) fn sidebar(&mut self, ui: &mut Ui, r: Rect) -> f32 {
-        let full = r.w >= 855.;
-        let width = if full { 164. } else { 56. };
-        let area = rect(0., 100., width, r.h - 100.);
-        ui.c.fill(area, 0., ui.t.panel);
-        let count=palette().len() as f32;
-        let row = ((area.h - 62.) / count).clamp(30., 39.);
-        let dy = ui.begin_scroll(id("tools scroll", 0), area, row * count + 62.);
-        let mut y = area.y + 10. - dy;
-        for (k, (tool, key, title)) in palette().into_iter().enumerate() {
-            if matches!(tool, Arrow | Cover | Dropper) {
-                ui.c.hair(14., y + 6., width - 28., 0., ui.t.line);
-                y += 14.;
-            }
-            let b = rect(8., y, width - 18., row - 2.);
-            let t = ui.control(id("image tool", k), b);
-            let active = self.tool == tool;
-            if active || t.hot {
-                ui.c.fill(b, 6., if active { ui.t.accent.fade(if ui.t.dark { 0.14 } else { 0.22 }) } else { ui.t.raised });
-            }
-            let ink = if active { ui.t.accent_text } else { ui.t.text };
-            icon(ui.c, tool, rect(b.x, b.y, 38., b.h), ink);
-            if full {
-                ui.text(rect(b.x + 38., b.y, b.w - 64., b.h), title, if active { Style::Strong } else { Style::Body }, ink);
-                ui.c.text(rect(b.right() - 28., b.y, 26., b.h), &key.to_string(), Style::Small, if active { ink } else { ui.t.muted }, Align::Centre);
-            } else {
-                ui.tip(id("image tool", k), t, b, &format!("{title}  {key}"));
-            }
-            if t.focused {
-                ui.c.stroke(b, 6., 1., ui.t.accent);
-            }
-            if t.clicked {
-                self.choose(tool);
-                ui.s.again = true;
-            }
-            y += row;
-        }
-        ui.end_scroll();
-        ui.c.hair(width - 1., 100., 0., area.h, ui.t.line);
-        width
-    }
-
     pub(super) fn toolbar(&mut self, ui: &mut Ui, r: Rect) {
         let row = rect(0., 44., r.w, 56.);
         ui.c.fill(row, 0., ui.t.panel);
@@ -297,8 +296,12 @@ impl Editor {
             self.percent = sizes[n];
         }
         tools.take_right(18.);
+        self.properties(ui,tools);
+    }
+    pub(super) fn properties(&mut self,ui:&mut Ui,mut tools:Rect){
         let tool = self.current();
-        if tool == Text {
+        if matches!(tool,Emoji|Cursor){self.symbols(ui,&mut tools);}
+        if tool.caption() {
             let field = tools.take_left((tools.w * 0.4).min(336.));
             if ui.field(id("caption", 0), field, &mut self.text, tr("Подпись", "Label")) {
                 self.text = self.text.chars().take(256).collect();
@@ -360,8 +363,11 @@ impl Editor {
             }
             tools.take_left(8.);
         }
-        if matches!(tool, Select | Cover | Crop | Dropper) {
+        if matches!(tool, Select | Cover | Crop | Dropper | Photo | Stamp | Erase) {
             let hint = match tool {
+                Photo=>tr("Тяните за угол, чтобы изменить размер. Shift — свободно.","Drag a corner to resize. Hold Shift to stretch."),
+                Stamp=>tr("Обведите фрагмент и перетащите его копию","Draw a box, then drag its copy"),
+                Erase=>tr("Восстановить фон по краям. Для секретов используйте «Скрыть».","Extend nearby colours. Use Redact for secrets."),
                 Dropper => tr("Щёлкните по снимку, чтобы выбрать цвет", "Click the image to sample a colour"),
                 Cover => tr("Закрашивает данные в готовой копии", "Permanently covers data in the saved copy"),
                 Crop => tr("Выделите нужную часть. Ctrl+Z отменяет обрезку.", "Drag a box. Ctrl+Z undoes the crop."),
@@ -449,6 +455,7 @@ impl Editor {
             Dropper => "",
             Select => tr("Колесо — масштаб  ·  Перетаскивание — сдвиг", "Wheel to zoom  ·  Drag to pan"),
             Step => tr("Щелчок добавит следующий номер", "Click to add the next number"),
+            Bubble=>tr("Протяните от подписи к объекту и введите текст","Drag from the caption to its tip, then type"),
             Text => tr("Щёлкните по снимку и введите текст", "Click the image, then type"),
             _ => tr("Колесо — масштаб  ·  Ctrl и перетаскивание — сдвиг", "Scroll to zoom  ·  Ctrl + drag to pan"),
         };

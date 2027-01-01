@@ -9,6 +9,12 @@ pub(super) type Point = (f32, f32);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Tool {
     Select,
+    Bubble,
+    Photo,
+    Stamp,
+    Emoji,
+    Cursor,
+    Erase,
     Arrow,
     Frame,
     Oval,
@@ -29,16 +35,17 @@ pub(super) enum Tool {
 
 impl Tool {
     pub fn filter(self) -> bool {
-        matches!(self, Self::Cover | Self::Pixel | Self::Blur)
+        matches!(self, Self::Cover | Self::Pixel | Self::Blur | Self::Erase)
     }
     pub fn tinted(self) -> bool {
-        !matches!(self, Self::Select | Self::Crop | Self::Dropper | Self::Focus) && !self.filter()
+        !matches!(self, Self::Select | Self::Crop | Self::Dropper | Self::Focus | Self::Stamp | Self::Photo | Self::Emoji | Self::Cursor) && !self.filter()
     }
     pub fn movable_layer(self) -> bool {
         !self.filter() && !matches!(self,Self::Focus | Self::Crop | Self::Dropper | Self::Select)
     }
+    pub fn caption(self)->bool{matches!(self,Self::Text|Self::Bubble)}
     pub fn single(self) -> bool {
-        matches!(self, Self::Step | Self::Text)
+        matches!(self, Self::Step | Self::Text | Self::Emoji | Self::Cursor)
     }
     pub fn resize(self) -> bool {
         !self.single() && self != Self::Pen
@@ -62,11 +69,14 @@ pub(super) struct Mark {
     pub points: Arc<Vec<Point>>,
     pub label: String,
     pub filled: bool,
+    pub photo: Option<super::extras::Photo>,
+    /// The origin is immutable across moves, resizes and duplication.
+    pub sample: Option<Rect>,
 }
 
 impl Mark {
     pub fn new(tool: Tool, a: Point, colour: u32, weight: f32) -> Self {
-        Self { tool, a, b: a, weight, colour, points: Arc::new(vec![(0., 0.)]), label: String::new(), filled:false }
+        Self { tool, a, b: a, weight, colour, points: Arc::new(vec![(0., 0.)]), label: String::new(), filled:false, photo:None, sample:None }
     }
     pub fn area(&self) -> Rect {
         between(self.a, self.b)
@@ -84,7 +94,11 @@ impl Mark {
             if (prev.0 - x).hypot(prev.1 - y) >= 0.75 && points.len() < 100_000 {
                 points.push((x, y));
             }
-        } else if lock {
+        } else if let Some(pic)=&self.photo && !lock {
+            let aspect=pic.width as f32/pic.height as f32;
+            let w=x.abs().max(y.abs()*aspect);
+            to=(self.a.0+w*x.signum(),self.a.1+(w/aspect)*y.signum());
+        } else if lock && self.tool!=Tool::Bubble {
             if matches!(self.tool, Tool::Line | Tool::Arrow | Tool::Measure) {
                 let snap = std::f32::consts::FRAC_PI_4;
                 let angle = (y.atan2(x) / snap).round() * snap;
@@ -100,19 +114,25 @@ impl Mark {
 
     pub fn usable(&self) -> bool {
         match self.tool {
-            Tool::Pen | Tool::Text | Tool::Step => true,
+            Tool::Pen | Tool::Text | Tool::Step | Tool::Bubble | Tool::Emoji | Tool::Cursor => true,
             Tool::Line | Tool::Arrow | Tool::Measure => self.area().w.hypot(self.area().h) > 2.,
             _ => self.area().w >= 2. && self.area().h >= 2.,
         }
     }
-    fn scale(&self) -> f32 {
+    pub(super) fn scale(&self) -> f32 {
         (self.weight + 4.) / 7.
     }
     pub fn bounds(&self, c: &Canvas) -> Rect {
         let (x, y) = self.a;
         let k = self.scale();
         match self.tool {
-            Tool::Text => rect(x, y, (c.measure(&self.label, Style::Heading) + 22.) * k, 34. * k),
+            Tool::Text => self.caption_box(c),
+            Tool::Bubble => {
+                let r=self.caption_box(c);
+                between((r.x.min(self.b.0),r.y.min(self.b.1)),(r.right().max(self.b.0),r.bottom().max(self.b.1)))
+            }
+            Tool::Emoji =>rect(x-26.*k,y-26.*k,52.*k,52.*k),
+            Tool::Cursor=>rect(x-8.*k,y-8.*k,44.*k,52.*k),
             Tool::Step => rect(x - 17. * k, y - 17. * k, 34. * k, 34. * k),
             Tool::Pen => {
                 let mut b = rect(x, y, 0., 0.);
@@ -136,6 +156,7 @@ impl Mark {
             (p.0 - a.0 - x * t).hypot(p.1 - a.1 - y * t) <= epsilon
         };
         match self.tool {
+            Tool::Bubble=>self.caption_box(c).inset(-epsilon).has(p)||near(self.caption_box(c).middle(),self.b),
             Tool::Line | Tool::Arrow | Tool::Measure => near(self.a, self.b),
             Tool::Pen => {
                 let add = |q: Point| (self.a.0 + q.0, self.a.1 + q.1);
@@ -171,13 +192,15 @@ impl Mark {
                 }
             }
             Highlight => c.fill(r, 1., ink.fade(0.38)),
-            Text if !self.label.trim().is_empty() => {
-                let b = self.bounds(c);
+            Text | Bubble if !self.label.trim().is_empty() => {
+                let b = self.caption_box(c);
+                if self.tool==Bubble{self.tail(c,b,ink)}
                 if !self.filled{ c.fill(b, 5. * self.scale(), ink); }
                 c.placed(b.x, b.y, self.scale(), || {
                     c.text(rect(9., 0., b.w / self.scale() - 18., 34.), &self.label, Style::Heading, if self.filled {ink}else{contrast(ink)}, Align::Centre)
                 });
             }
+            Photo|Stamp|Cursor|Emoji=> self.overlay(c,background),
             Step => {
                 c.disc(self.a, 17. * self.scale(), ink);
                 c.ring(self.a, 17. * self.scale(), 1.8 * self.scale(), hex(0xffffff));
@@ -229,7 +252,7 @@ impl Sheet {
             if m.tool == Tool::Step {
                 number += 1;
             }
-            if stale.is_some() && m.tool==Tool::Lens {
+            if stale.is_some() && matches!(m.tool, Tool::Lens|Tool::Stamp) {
                 c.fill(m.area(),6.,hex(0x18191c));
                 c.stroke(m.area(),6.,m.weight,hex(m.colour));
             }else{ m.draw(c, background, number,self.crop); }
@@ -249,6 +272,7 @@ impl Sheet {
         let c = Canvas::new(None, (width, height), 1.)?;
         let filtered = cached.map(std::borrow::Cow::Borrowed).unwrap_or_else(|| filters::apply(source, &self.marks));
         let image = c.load(source.width, source.height, &filtered)?;
+        for photo in self.marks.iter().filter_map(|m|m.photo.as_ref()){photo.texture(&c)?;}
         c.begin(if transparent{hex(0).fade(0.)}else{hex(0xffffff)});
         c.placed(-bounds.x * p, -bounds.y * p, p, || self.composed(&c, &image,None,None));
         c.end()?;

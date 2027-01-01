@@ -12,6 +12,8 @@ use replay_engine::shot::{self, Shot};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use crate::annotate::Inline;
 pub(crate) use video::choose;
 use video::{Choice, Video};
 use windows::Win32::Foundation::*;
@@ -30,11 +32,11 @@ struct Chosen {
 }
 
 pub struct Region {
-    shot: Shot,
+    shot: Arc<Shot>,
     c: Config,
     title: String,
     waker: Waker,
-    picture: Option<(Image, u32)>,
+    art:Inline,
     /// Windows from the front to the back.
     windows: Vec<Area>,
     video: Option<Video>,
@@ -49,8 +51,10 @@ pub struct Region {
 
 impl Region {
     pub fn new(shot: Shot, windows: Vec<Area>, c: Config, title: String, waker: Waker) -> Self {
+        let shot=Arc::new(shot);
+        let art=Inline::new(shot.clone(),c.clone(),waker);
         Region {
-            shot,
+            shot,art,
             mode: if c.shots.annotate { ShotMode::Markup } else { ShotMode::Area },
             origin: (0, 0),
             above: false,
@@ -58,7 +62,6 @@ impl Region {
             c,
             title,
             waker,
-            picture: None,
             windows,
             video: None,
             from: None,
@@ -73,15 +76,25 @@ impl Region {
     }
 
     fn take(&mut self, a: Area) {
+        let mut part=if self.art.unmarked(){
+            let Some(part)=self.shot.part(a)else{self.waker.close();return};
+            part
+        }else{
+            if matches!(self.mode,ShotMode::Scroll|ShotMode::Gif){
+                self.art.fail(tr("Уберите разметку перед записью GIF или прокруткой","Remove the marks before capturing a GIF or scrolling").into());
+                self.from=None;
+                return
+            }
+            match self.art.output(a){
+                Ok(s)=>s,
+                Err(message)=>{self.art.fail(message);self.from=None;return;}
+            }
+        };
         self.done = true;
         unsafe {
             // Gone at once. Saving a large picture takes a moment.
             let _ = ShowWindow(self.waker.handle(), SW_HIDE);
         }
-        let Some(mut part) = self.shot.part(a) else {
-            self.waker.close();
-            return;
-        };
         let selection = Selection { origin: self.origin, size: (self.shot.width, self.shot.height), area: a };
         if !self.waker.handle().is_invalid() && std::env::var_os("REPLAY_TEST_HIDDEN").is_none() {
             let _ = ipc::ask(&Command::Remember { selection });
@@ -112,13 +125,10 @@ impl App for Region {
             return;
         }
         let scale = ui.c.scale;
-        if self.picture.as_ref().is_none_or(|p| p.1 != ui.c.serial) {
-            self.picture = ui.c.load(self.shot.width, self.shot.height, &self.shot.pixels).ok().map(|i| (i, ui.c.serial));
-        }
         let all = rect(0.0, 0.0, self.shot.width as f32 / scale, self.shot.height as f32 / scale);
-        if let Some((i, _)) = &self.picture {
-            ui.c.image(i, all, 0.0, 1.0);
-        }
+        if self.video.is_none(){
+            if self.art.paint(ui,self.origin,self.from.is_some(),&mut self.mode){return}
+        }else{self.art.video(ui,all);}
         ui.s.pointer = Pointer::Cross;
         if ui.i.key(VK_ESCAPE) || ui.i.right {
             self.done = true;
@@ -128,7 +138,7 @@ impl App for Region {
         // Whole pixels, as they will be in the file.
         let most = (self.shot.width as f32, self.shot.height as f32);
         let mouse = ((ui.i.mouse.0 * scale).round().clamp(0.0, most.0), (ui.i.mouse.1 * scale).round().clamp(0.0, most.1));
-        if ui.i.key(VK_TAB) {
+        if self.video.is_some()&&ui.i.key(VK_TAB) {
             self.above = !self.above;
         }
         if let Some(video) = &self.video {
@@ -148,32 +158,10 @@ impl App for Region {
                 return;
             }
         }
-        let actions = [
-            (ShotMode::Area, VK_S, tr("S  Снимок", "S  Capture")),
-            (ShotMode::Markup, VK_E, tr("E  Редактор", "E  Edit")),
-            (ShotMode::Pin, VK_P, tr("P  Закрепить", "P  Pin")),
-            (ShotMode::Text, VK_T, tr("T  Текст", "T  Text")),
-            (ShotMode::Gif, VK_G, "G  GIF"),
-            (ShotMode::Scroll, VK_W, tr("W  Прокрутка", "W  Scroll")),
-        ];
         let w = 754.0f32.min(all.w - 12.);
         let b = rect((all.w - w) / 2., if self.above { 20. } else { all.h - 100. }, w, 78.);
         let toolbar = self.from.is_none() && all.h > 150. && all.w > 480.;
-        let f = (w - 16.) / actions.len() as f32;
-        let slot = |n: usize| rect(b.x + 8. + n as f32 * f, b.y + 36., f - 2., 33.);
-        for (n, (mode, key, _)) in actions.iter().enumerate() {
-            if self.video.is_some() {
-                break;
-            }
-            let t = if toolbar { ui.touch(id("choose mode", n), slot(n)) } else { Touch::default() };
-            if ui.i.key(*key) || t.clicked {
-                self.mode = *mode;
-            }
-            if t.hot {
-                ui.s.pointer = Pointer::Hand;
-            }
-        }
-        if ui.i.pressed && !(toolbar && b.has(ui.i.mouse)) {
+        if ui.i.pressed && !(self.video.is_some()&&toolbar && b.has(ui.i.mouse)) {
             self.from = Some(mouse);
         }
         let mut drawn = self
@@ -222,14 +210,14 @@ impl App for Region {
             let px = (mouse.0 as u32).min(self.shot.width - 1);
             let py = (mouse.1 as u32).min(self.shot.height - 1);
             let i = ((py * self.shot.width + px) * 4) as usize;
-            let [b, g, r, _] = self.shot.pixels[i..i + 4] else { unreachable!() };
+            let [b, g, r, _] = self.art.pixel(i);
             let at = ui.i.mouse;
             let x = if at.0 + 152.0 > all.w { at.0 - 150.0 } else { at.0 + 24.0 };
             let y = if at.1 + 176.0 > all.h { at.1 - 174.0 } else { at.1 + 24.0 };
             let zoom = rect(x, y, 121.0, 121.0);
             ui.c.fill(rect(x - 3., y - 3., 127., 151.), 6., DARK.back);
             ui.c.clip(zoom);
-            if let Some((image, _)) = &self.picture {
+            if let Some(image) = self.art.texture() {
                 ui.c.nearest(image, rect(px as f32 - 5., py as f32 - 5., 11., 11.), zoom);
             }
             ui.c.unclip();
@@ -237,26 +225,18 @@ impl App for Region {
             ui.c.stroke(zoom.inset(55.), 0., 1., hex(0xffffff));
             ui.c.text(rect(x, y + 121., 121., 26.), &format!("#{r:02X}{g:02X}{b:02X}"), Style::SmallStrong, DARK.text, Align::Centre);
         }
-        if toolbar && self.from.is_none() {
+        if self.from.is_none() && (toolbar || self.video.is_none()) {
             if let Some(video) = &self.video {
                 video.help(ui, b);
                 return;
             }
-            let text = tr(
-                "Выделите область или нажмите на окно  ·  Tab — перенести панель  ·  Esc — отмена",
-                "Drag to select or click a window  ·  Tab moves the controls  ·  Esc cancels",
-            );
-            ui.c.fill(b, 10.0, hex(0x0B0C0D).fade(0.94));
-            ui.c.text(rect(b.x + 12., b.y, w - 24., 34.), text, Style::Body, hex(0xFFFFFF), Align::Centre);
-            for (n, (mode, _, label)) in actions.iter().enumerate() {
-                let tag = slot(n);
-                let on = *mode == self.mode;
-                if on || tag.has(ui.i.mouse) {
-                    ui.c.fill(tag, 6., if on { ui.t.accent } else { ui.t.raised });
-                }
-                ui.c.text(tag, label, Style::Strong, if on { ui.t.on_accent } else { ui.t.text }, Align::Centre);
-            }
+            self.art.strip(ui,self.mode);
         }
+    }
+
+    fn desktop_lost(&mut self){
+        self.done=true;
+        self.waker.close();
     }
 
     fn theme(&self) -> Theme {

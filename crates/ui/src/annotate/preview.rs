@@ -13,6 +13,9 @@ pub(super) struct Preview {
 }
 
 impl Preview {
+    pub fn texture(&self,sheet:&Sheet)->Option<&Image>{
+        self.texture.as_ref().filter(|_|self.matches(sheet)).map(|(_,i)|i)
+    }
     pub fn matches(&self, sheet:&Sheet)->bool {
         self.shown.iter().eq(sheet.marks.iter().filter(|m|m.tool.filter()))
     }

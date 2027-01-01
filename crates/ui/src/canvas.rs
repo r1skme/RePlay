@@ -141,6 +141,7 @@ struct Kept {
     used: u32,
 }
 
+type PhotoCache = HashMap<usize, (std::sync::Weak<Vec<u8>>, Image)>;
 type TextKey = (String, Style, u32, bool);
 
 pub struct Canvas {
@@ -152,6 +153,7 @@ pub struct Canvas {
     round: ID2D1StrokeStyle,
     formats: HashMap<Style, IDWriteTextFormat>,
     texts: RefCell<HashMap<TextKey, Kept>>,
+    photos: RefCell<PhotoCache>,
     frame: Cell<u32>,
     swap: Option<IDXGISwapChain1>,
     surface: Option<ID3D11Texture2D>,
@@ -216,6 +218,7 @@ impl Canvas {
                 round,
                 formats,
                 texts: Default::default(),
+                photos: Default::default(),
                 frame: Cell::new(0),
                 swap,
                 surface: None,
@@ -510,6 +513,22 @@ impl Canvas {
         let about = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
         let bitmap = unsafe { self.target.CreateBitmap(D2D_SIZE_U { width, height }, Some(pixels.as_ptr() as _), width * 4, &about)? };
         Ok(Image { bitmap, width, height })
+    }
+
+    /// Imported pictures belong to the document. Keep at most one texture per
+    /// picture on this device. An offscreen export has a different device.
+    pub(crate) fn photo(&self,width:u32,height:u32,pixels:&std::sync::Arc<Vec<u8>>)->Result<Image>{
+        let key=std::sync::Arc::as_ptr(pixels) as usize;
+        let mut cache=self.photos.borrow_mut();
+        if let Some((owner,i))=cache.get(&key)
+            && owner.strong_count()>0 && (i.width,i.height)==(width,height) {
+            return Ok(i.clone())
+        }
+        cache.retain(|_,(owner,_)|owner.strong_count()>0);
+        if cache.len()>=16{cache.clear();}
+        let image=self.load(width,height,pixels)?;
+        cache.insert(key,(std::sync::Arc::downgrade(pixels),image.clone()));
+        Ok(image)
     }
 
     /// Puts other pixels into a picture of the same size.

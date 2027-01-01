@@ -7,7 +7,7 @@ fn drag(stage: &mut Stage, e: &mut Editor, a: Point, b: Point) {
     stage.release(e);
 }
 
-fn snap(stage: &Stage, name: &str) {
+pub(super) fn snap(stage: &Stage, name: &str) {
     if let Some(dir) = std::env::var_os("REPLAY_LOOKS") {
         let (w, h, mut pixels) = stage.read().unwrap();
         let dir = PathBuf::from(dir);
@@ -18,7 +18,7 @@ fn snap(stage: &Stage, name: &str) {
 
 // Deliberately artificial application for an editing exercise and for documentation.
 // No desktop data, names, profile or other local information are used.
-fn fixture() -> Shot {
+pub(super) fn fixture() -> Shot {
     let (width, height) = (848, 512);
     let c = Canvas::new(None, (width, height), 1.).unwrap();
     c.begin(hex(0xf6f5f2));
@@ -77,8 +77,8 @@ fn draw_navigate_crop_redo_and_save_new_copy() {
     let mut app = Editor::new(fixture(), "Orbit".into(), cfg, Waker::NONE);
     let source = app.source.pixels.clone();
     s.frame(&mut app);
-    // Workspace 164..1200 × 100..734. The source starts at 258,161.
-    let p = |x: f32, y: f32| (x + 258., y + 161.);
+    // The dock sits below a 1200 × 572 workspace. Source origin is 176,130.
+    let p = |x: f32, y: f32| (x + 176., y + 130.);
     let click = |s: &mut Stage, e: &mut Editor, x, y| {
         let (x, y) = p(x, y);
         s.click(e, x, y);
@@ -350,7 +350,7 @@ fn spotlight_measure_and_fill_are_editable_in_source_coordinates(){
     if std::env::var_os("REPLAY_RENDER_RU").is_some(){i18n::set(config::Lang::Ru);}
     let mut stage=Stage::new((1200.,780.),1.).unwrap();
     let mut app=Editor::new(fixture(),"Orbit".into(),Config::default(),Waker::NONE);
-    let p=|x:f32,y:f32|(x+258.,y+161.);
+    let p=|x:f32,y:f32|(x+176.,y+130.);
     for (key,a,b) in [
         (VK_F,p(602.,268.),p(795.,453.)),
         (VK_F,p(655.,6.),p(834.,65.)),
@@ -418,7 +418,7 @@ fn fast_filter_changes_never_replace_newer_masks_with_old_content() {
         app.sheet.marks[1].move_by((1.,1.));
         stage.frame(&mut app);
         let (w,_,pixels)=stage.read().unwrap();
-        let n=4*((161+200)*w as usize+258+500);
+        let n=4*((130+200)*w as usize+176+500);
         assert_eq!(&pixels[n..n+4],&[14,14,14,255]);
         if !app.preview.matches(&app.sheet) {
             assert!(app.preview.cached(&app.sheet).is_none());
@@ -471,4 +471,105 @@ fn a_custom_hex_colour_is_one_undo_step_and_escape_keeps_the_selection() {
     assert_eq!(app.sheet,original);
     stage.key(&mut app,VK_Y,true);
     assert_eq!(app.sheet.marks[0].colour,0x249ae9);
+}
+
+#[test]
+fn stamp_obeys_later_redactions_and_stays_put_when_resized() {
+    let mut src=fixture();
+    let mut original=Sheet::new(&src);
+    let mut clone=Mark::new(Tool::Stamp,(50.,300.),0,3.);
+    clone.sample=Some(rect(667.,100.,148.,33.));
+    clone.stretch((420.,415.),false);
+    original.marks.push(clone);
+    let mut cover=Mark::new(Tool::Cover,(667.,100.),0,1.);
+    cover.stretch((815.,133.),false);
+    original.marks.push(cover);
+    let before=original.render(&src,100).unwrap();
+    let ix=4*(343*src.width as usize+210);
+    assert_eq!(&before.pixels[ix..ix+4],&[14,14,14,255]);
+    for y in 100..133{
+        let offset=4*(y*src.width as usize+667);
+        src.pixels[offset..offset+148*4].fill(255);
+    }
+    let after=original.render(&src,100).unwrap();
+    assert!(before.pixels==after.pixels);
+}
+
+#[test]
+fn smart_eraser_uses_only_neighbouring_background_and_preserves_both_gradient_axes(){
+    for vertical in [true,false]{
+        let pixels:Vec<u8>=(0..90).flat_map(|y|(0..160).flat_map(move|x|{
+            let v=if vertical{y}else{x};
+            [v,208-v,10+v,255]
+        })).collect();
+        let mut picture=Shot{width:160,height:90,pixels:pixels.clone()};
+        for y in 16..62{
+            picture.pixels[(160*y+17)*4..(160*y+130)*4].fill(12);
+        }
+        let mut m=Mark::new(Tool::Erase,(17.,16.),0,4.);
+        m.b=(130.,62.);
+        let cleaned=filters::apply(&picture,std::slice::from_ref(&m));
+        assert!(cleaned.as_ref()==pixels);
+        m.a=(0.,0.);
+        m.b=(160.,90.);
+        let clean=filters::apply(&picture,&[m]);
+        assert!(clean.chunks_exact(4).all(|p|p==[24,24,24,255]));
+    }
+}
+
+#[test]
+fn docked_extras_use_real_photos_dragged_balloons_and_emoji(){
+    if std::env::var_os("REPLAY_RENDER_RU").is_some(){i18n::set(config::Lang::Ru);}
+    let mut stage=Stage::new((1200.,780.),1.).unwrap();
+    let mut app=Editor::new(fixture(),"Orbit".into(),Config::default(),Waker::NONE);
+    let p=|x:f32,y:f32|(x+176.,y+130.);
+    stage.key(&mut app,VK_Y,false);
+    drag(&mut stage,&mut app,p(434.,108.),p(671.,44.));
+    stage.input.text="Начните отсюда".into();
+    stage.frame(&mut app);
+    stage.key(&mut app,VK_RETURN,false);
+    assert_eq!(app.sheet.marks[0].label,"Начните отсюда");
+    assert_eq!(app.sheet.marks[0].b,(671.,44.));
+    stage.key(&mut app,VK_J,false);
+    stage.click(&mut app,546.,340.);
+    assert_eq!(app.sheet.marks[1].tool,Tool::Emoji);
+    stage.key(&mut app,VK_W,false);
+    stage.click(&mut app,968.,173.);
+    stage.key(&mut app,VK_K,false);
+    drag(&mut stage,&mut app,p(660.,13.),p(825.,64.));
+    assert_eq!(app.sheet.marks[3].sample,Some(rect(660.,13.,165.,51.)));
+    drag(&mut stage,&mut app,p(750.,59.),p(193.,155.));
+    assert_eq!(app.sheet.marks[3].sample,Some(rect(660.,13.,165.,51.)));
+    stage.key(&mut app,VK_DELETE,false);
+    stage.key(&mut app,VK_E,false);
+    drag(&mut stage,&mut app,p(605.,88.),p(819.,135.));
+    let start=Instant::now();
+    while !app.preview.matches(&app.sheet){
+        assert!(start.elapsed().as_secs()<10);
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        stage.frame(&mut app);
+    }
+    stage.key(&mut app,VK_J,false);
+    stage.point(&mut app,0.,0.);
+    snap(&stage,"annotate-extras");
+    let path=std::env::temp_dir().join(format!("replay-sticker-{}.png",std::process::id()));
+    let mut pixels=[40,197,89,255].repeat(80*40);
+    picture::save(&path,80,40,&mut pixels).unwrap();
+    app.open(vec![path.display().to_string()]);
+    let start=Instant::now();
+    while app.sheet.marks.len()!=5{
+        assert!(start.elapsed().as_secs()<10,"failed import {:?}",app.alert);
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        stage.frame(&mut app);
+    }
+    std::fs::remove_file(path).unwrap();
+    let m=&app.sheet.marks[4];
+    assert_eq!(m.area(),rect(384.,236.,80.,40.));
+    let out=app.sheet.render(&app.source,100).unwrap();
+    let i=(256*848+424)*4;
+    assert_eq!(&out.pixels[i..i+4],&[40,197,89,255]);
+    stage.key(&mut app,VK_Z,true);
+    assert_eq!(app.sheet.marks.len(),4);
+    stage.key(&mut app,VK_Y,true);
+    assert!(app.sheet.render(&app.source,100).unwrap().pixels==out.pixels);
 }

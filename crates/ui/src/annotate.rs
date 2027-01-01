@@ -3,6 +3,9 @@
 mod callouts;
 mod design;
 mod extract;
+mod extras;
+mod dock;
+pub(crate) use dock::Inline;
 mod filters;
 mod pin;
 mod preview;
@@ -66,6 +69,8 @@ struct Editor {
     before: Vec<Sheet>,
     after: Vec<Sheet>,
     preview: preview::Preview,
+    extra: extras::Extras,
+    dock: dock::Dock,
     tool: Tool,
     selected: Option<usize>,
     drag: Option<Drag>,
@@ -88,13 +93,17 @@ struct Editor {
 
 impl Editor {
     fn new(source: Shot, title: String, config: Config, waker: Waker) -> Self {
+        let alpha=source.pixels.chunks_exact(4).any(|p|p[3]!=255);
+        Self::shared(Arc::new(source),title,config,waker,alpha)
+    }
+    fn shared(source:Arc<Shot>,title:String,config:Config,waker:Waker,has_alpha:bool)->Self{
         let sheet = Sheet::new(&source);
         let weight = (source.width.max(source.height) as f32 / 480.).round().clamp(3., 8.);
         Self {
             panel: None,
             design:None,
-            has_alpha:source.pixels.chunks_exact(4).any(|p|p[3]!=255),
-            source: Arc::new(source),
+            has_alpha,
+            source,
             title,
             config,
             waker,
@@ -103,6 +112,7 @@ impl Editor {
             before: vec![],
             after: vec![],
             preview: Default::default(),
+            extra:Default::default(),dock:Default::default(),
             tool: Tool::Arrow,
             selected: None,
             drag: None,
@@ -157,7 +167,9 @@ impl Editor {
         self.weight = mark.weight;
         self.filled = mark.filled;
         self.colour = mark.colour;
-        self.text.clone_from(&mark.label);
+        if mark.tool.caption(){self.text.clone_from(&mark.label);}
+        if mark.tool==Tool::Emoji{self.extra.emoji.clone_from(&mark.label);}
+        if mark.tool==Tool::Cursor{self.extra.cursor.clone_from(&mark.label);}
         self.editing = false;
     }
     fn current(&self) -> Tool {
@@ -188,7 +200,7 @@ impl Editor {
         if self.busy.is_some() {
             return;
         }
-        if self.sheet.marks.iter().any(|m| m.tool == Tool::Text && m.label.trim().is_empty()) {
+        if self.sheet.marks.iter().any(|m| m.tool.caption() && m.label.trim().is_empty()) {
             self.say(tr("Введите подпись или удалите пустое поле", "Enter a label or remove the empty field"), true);
             return;
         }
@@ -284,6 +296,7 @@ impl Editor {
 impl App for Editor {
     fn frame(&mut self, ui: &mut Ui) {
         self.poll();
+        self.poll_photo();
         let r = ui.c.area();
         if self.design.is_some(){self.design_panel(ui,r);return;}
         let was = ui.enabled;
@@ -292,11 +305,12 @@ impl App for Editor {
             self.keys(ui);
         }
         self.header(ui, r);
-        let left = self.sidebar(ui, r);
         self.toolbar(ui, r);
-        let area = rect(left, 100., r.w - left, (r.h - 146.).max(1.));
+        let zone=rect(0., r.h-62.,r.w,62.);
+        let area = rect(0., 100., r.w, (r.h - 208.).max(1.));
         self.workspace(ui, area);
         self.footer(ui, area);
+        self.docked_tools(ui,zone);
         ui.enabled = was;
         if self.ask_close {
             self.confirm(ui, r);
@@ -310,7 +324,7 @@ impl App for Editor {
             && when.elapsed().as_secs_f32() < 3.5
         {
             let w = (ui.c.measure(msg, Style::Strong) + 38.).min(r.w - 32.);
-            let row = rect((r.w - w) / 2., r.h - 104., w, 40.);
+            let row = rect((r.w - w) / 2., r.h - 162., w, 40.);
             ui.c.shadow(row, 9., 0.3);
             ui.c.fill(row, 9., ui.t.raised);
             ui.c.stroke(row, 9., 1., if *bad { ui.t.red } else { ui.t.line });
@@ -324,6 +338,11 @@ impl App for Editor {
             config::Theme::Light => LIGHT,
             config::Theme::System if window::system_is_dark() => DARK,
             _ => LIGHT,
+        }
+    }
+    fn open(&mut self, words:Vec<String>){
+        if !self.ask_close && self.design.is_none() && self.panel.is_none() && let Some(p)=words.first(){
+            self.pick_photo(Some(PathBuf::from(p)));
         }
     }
     fn closing(&mut self) -> bool {

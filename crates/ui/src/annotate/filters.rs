@@ -13,7 +13,7 @@ pub(super) fn solid_bounds(r: Rect) -> Rect {
 pub(super) fn apply<'a>(s: &'a Shot, marks: &[Mark]) -> Cow<'a, [u8]> {
     let frame = rect(0., 0., s.width as f32, s.height as f32);
     let mut out = Cow::Borrowed(s.pixels.as_slice());
-    for m in marks.iter().filter(|m| m.tool == Tool::Cover).chain(marks.iter().filter(|m| matches!(m.tool, Tool::Pixel | Tool::Blur))) {
+    for m in marks.iter().filter(|m| m.tool == Tool::Cover).chain(marks.iter().filter(|m| matches!(m.tool, Tool::Pixel | Tool::Blur | Tool::Erase))) {
         let r = solid_bounds(m.area()).common(frame);
         let (x, y, w, h) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
         if w == 0 || h == 0 {
@@ -31,6 +31,7 @@ pub(super) fn apply<'a>(s: &'a Shot, marks: &[Mark]) -> Cow<'a, [u8]> {
                     }
                 }
             }
+            Tool::Erase=>mend(pixels,stride,x,y,w,h),
             Tool::Pixel => {
                 for v in (y..y + h).step_by(tile) {
                     for u in (x..x + w).step_by(tile) {
@@ -61,6 +62,44 @@ pub(super) fn apply<'a>(s: &'a Shot, marks: &[Mark]) -> Cow<'a, [u8]> {
         }
     }
     out
+}
+
+// Infer background along the axis whose opposite borders are most alike.
+// Only exterior samples can contribute. A smooth ramp is preserved on UI
+// gradients even when no two border pixels are exactly equal.
+fn mend(data:&mut [u8],stride:usize,x:usize,y:usize,w:usize,h:usize){
+    let height=data.len()/4/stride;
+    let get=|a:usize,b:usize|-> [u8;4]{
+        let p=4*(a+b*stride);
+        data[p..p+4].try_into().unwrap()
+    };
+    let borders=|start:usize,len:usize,max:usize|{
+        let lo=start.checked_sub(1);
+        let hi=(start+len<max).then_some(start+len);
+        lo.or(hi).zip(hi.or(lo))
+    };
+    let cols=borders(x,w,stride);
+    let rows=borders(y,h,height);
+    let cost=|pairs:&[([u8;4],[u8;4])],one:bool|{
+        if pairs.is_empty(){return f32::INFINITY}
+        let delta:u64=pairs.iter().map(|(a,b)|a.iter().zip(b).map(|(v,u)|v.abs_diff(*u) as u64).sum::<u64>()).sum();
+        delta as f32/pairs.len() as f32+if one{54.}else{0.}
+    };
+    let across=cols.map(|(a,b)|(y..y+h).map(|j|(get(a,j),get(b,j))).collect::<Vec<_>>()).unwrap_or_default();
+    let down=rows.map(|(a,b)|(x..x+w).map(|i|(get(i,a),get(i,b))).collect::<Vec<_>>()).unwrap_or_default();
+    let horizontal=cost(&across,cols.is_some_and(|(a,b)|a==b))<=cost(&down,rows.is_some_and(|(a,b)|a==b));
+    let mix=|(a,b):([u8;4],[u8;4]),n:usize,total:usize|-> [u8;4]{
+        std::array::from_fn(|k|((a[k] as usize*(total-n)+b[k] as usize*n+total/2)/total) as u8)
+    };
+    for j in 0..h{
+        let at=4*((j+y)*stride+x);
+        for (i,p) in data[at..at+4*w].chunks_exact_mut(4).enumerate(){
+            let fill=if horizontal{
+                across.get(j).map_or([24,24,24,255],|pair|mix(*pair,i+1,w+1))
+            }else{mix(down[i],j+1,h+1)};
+            p.copy_from_slice(&fill);
+        }
+    }
 }
 
 // Keep a rolling sum over packed 8-bit channels. The largest supported

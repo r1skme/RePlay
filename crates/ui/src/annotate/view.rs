@@ -41,10 +41,16 @@ impl Editor {
         self.pan.1 += at.1 - now.1;
     }
 
-    pub(super) fn workspace(&mut self, ui: &mut Ui, r: Rect) {
+    pub(super) fn workspace(&mut self,ui:&mut Ui,r:Rect){
+        self.surface(ui,r,false)
+    }
+    pub(super) fn fixed_workspace(&mut self,ui:&mut Ui,r:Rect){
+        self.surface(ui,r,true)
+    }
+    fn surface(&mut self, ui: &mut Ui, r: Rect, fixed:bool) {
         let t = ui.touch(id("art board", 0), r);
         let dpi = ui.c.scale;
-        if t.hot && ui.i.wheel != 0. && self.drag.is_none() {
+        if !fixed && t.hot && ui.i.wheel != 0. && self.drag.is_none() {
             self.magnify(r, dpi, ui.i.mouse, 1.18f32.powf(ui.i.wheel));
         }
         let crop = self.sheet.crop;
@@ -53,7 +59,7 @@ impl Editor {
         let limit = |outer: f32, inner: f32| ((outer + inner * k) * 0.5 - 50.).max(0.);
         self.pan.0 = self.pan.0.clamp(-limit(r.w, w), limit(r.w, w));
         self.pan.1 = self.pan.1.clamp(-limit(r.h, h), limit(r.h, h));
-        let map = self.view(r, dpi);
+        let map = if fixed{View{at:(0.,0.),k:1./dpi}}else{self.view(r, dpi)};
         let image = map.rect(crop);
         let on = t.hot && image.has(ui.i.mouse);
         let (x, y) = map.point(ui.i.mouse);
@@ -68,7 +74,7 @@ impl Editor {
         if t.hot {
             ui.s.pointer = if !on || ui.i.ctrl || (hit.is_some() && self.tool == Tool::Select) || handle.is_some() {
                 Pointer::Hand
-            } else if self.tool == Tool::Text {
+            } else if self.tool.caption() {
                 Pointer::Text
             } else if self.tool == Tool::Select {
                 Pointer::Arrow
@@ -80,21 +86,21 @@ impl Editor {
             self.cancel_drag();
             self.choose(Tool::Select);
         }
-        if t.pressed {
+        if t.pressed && (!fixed || !ui.i.ctrl) {
             let selected = self.selected.filter(|_| handle.is_some()).or_else(|| hit.filter(|n| self.tool == Tool::Select || self.selected == Some(*n)));
             if ui.i.ctrl || !on && handle.is_none() {
                 self.drag = Some(Drag::Pan(self.pan));
             } else if let Some(n) = selected {
                 self.select(n);
                 let original = self.sheet.marks[n].clone();
-                if original.tool == Tool::Text && t.double {
+                if original.tool.caption() && t.double {
                     ui.focus_text(id("caption", 0), &self.text);
                 } else {
                     self.drag = Some(Drag::Move { start: p, original, end: handle });
                 }
             } else if self.tool == Tool::Select {
                 self.selected = None;
-                self.drag = Some(Drag::Pan(self.pan));
+                if !fixed{self.drag = Some(Drag::Pan(self.pan));}
             } else if self.tool == Tool::Dropper {
                 let (x, y) = ((p.0 as u32).min(self.source.width - 1), (p.1 as u32).min(self.source.height - 1));
                 let idx = ((y * self.source.width + x) * 4) as usize;
@@ -109,7 +115,9 @@ impl Editor {
                 self.selected = None;
                 let mut m = Mark::new(self.tool, p, self.colour, self.weight);
                 m.filled=self.filled;
-                if self.tool == Tool::Text {
+                if self.tool==Tool::Cursor{m.label.clone_from(&self.extra.cursor);}
+                if self.tool==Tool::Emoji{m.label.clone_from(&self.extra.emoji);}
+                if self.tool.caption() {
                     m.label.clone_from(&self.text);
                 }
                 self.drag = Some(Drag::Draw(m));
@@ -159,12 +167,12 @@ impl Editor {
 
         ui.c.fill(r, 0., if ui.t.dark { hex(0x101113) } else { hex(0xe4e5e7) });
         ui.push_clip(r);
-        let map = self.view(r, dpi);
+        let map = if fixed{View{at:(0.,0.),k:1./dpi}}else{self.view(r, dpi)};
         let image = map.rect(self.sheet.crop);
         let dragging=self.drag.is_some() || self.adjusting;
         if let Some((texture,stale)) = self.preview.sync(ui.c,&self.source,&self.sheet,self.waker,dragging) {
             let outer=map.rect(self.sheet.bounds());
-            ui.c.shadow(outer, 1., 0.35);
+            if !fixed{ui.c.shadow(outer, 1., 0.35);}
             ui.c.clip(outer);
             if self.sheet.transparent(self.has_alpha) && self.config.shots.format==ShotFormat::Png{
                 crate::images::checker(ui.c,outer.common(r),10.);
@@ -183,7 +191,9 @@ impl Editor {
             };
             if let Some(m) = preview {
                 let patch = map.rect(m.area());
-                if m.tool == Tool::Crop {
+                if m.tool==Tool::Stamp && m.sample.is_none() {
+                    ui.c.stroke(patch,0.,1.,ui.t.accent);
+                }else if m.tool == Tool::Crop {
                     let shade = hex(0).fade(0.52);
                     for bar in [
                         rect(image.x, image.y, image.w, patch.y - image.y),
@@ -249,7 +259,16 @@ impl Editor {
                     self.sheet.marks[n] = current;
                 }
             }
-            Some(Drag::Draw(m)) if m.usable() => {
+            Some(Drag::Draw(mut m)) if m.usable() => {
+                if m.tool==Tool::Stamp {
+                    let r=m.area();
+                    m.sample=Some(r);
+                    let offset=|pos:f32,end:f32,limit:f32|if end+18.<=limit{18.}else if pos>=18.{-18.}else{0.};
+                    m.move_by((offset(r.x,r.right(),self.sheet.crop.right()),offset(r.y,r.bottom(),self.sheet.crop.bottom())));
+                }
+                if m.tool==Tool::Bubble && (m.b.0-m.a.0).hypot(m.b.1-m.a.1)<12. {
+                    m.b=(m.a.0+16.,(m.a.1+65.*m.scale()).min(self.sheet.crop.bottom()));
+                }
                 self.remember();
                 if m.tool == Tool::Crop {
                     self.sheet.crop = m.area().common(self.sheet.crop);
@@ -258,7 +277,7 @@ impl Editor {
                 } else {
                     self.sheet.marks.push(m);
                     self.select(self.sheet.marks.len() - 1);
-                    if self.tool == Tool::Text {
+                    if self.tool.caption() {
                         ui.focus_text(id("caption", 0), &self.text);
                     }
                 }
