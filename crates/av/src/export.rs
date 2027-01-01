@@ -4,6 +4,9 @@
 mod soundtrack;
 use soundtrack::{AudioBus, AudioPlan, Segment};
 
+#[path = "splice.rs"]
+mod splice;
+
 #[path = "remix.rs"]
 mod remix;
 use crate::encode::RATE;
@@ -421,6 +424,19 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
         return Err(Error::new(replay_core::tr("Клип слишком длинный для такого размера файла", "The clip is too long for a file of this size")));
     }
     let mut processor = create();
+    if let Some(gpu) = processor.as_deref_mut() {
+        match splice::prepare(r, gpu, progress) {
+            Ok(Some(prefix)) => {
+                let size = remix::with_prefix(r, &plan, &mut |fraction|progress(0.15+0.85*fraction), Some(&prefix))?;
+                replay_core::log!("Encoded {} leading frames, copied the rest",prefix.iter().map(|h| h.samples.len()).sum::<usize>());
+                output.publish()?;
+                return Ok(size);
+            }
+            Ok(None) => {}
+            Err(e) if e.code == END => return Err(e),
+            Err(e) => replay_core::log!("Partial encoding unavailable: {e}. Rendering the full edit."),
+        }
+    }
     for attempt in 0..4 {
         if let Err(e) = render_once(r, &plan, bits, progress, processor.as_deref_mut()) {
             if e.code != PROCESSOR_FAILURE || processor.is_none() {

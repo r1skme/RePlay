@@ -897,7 +897,11 @@ impl Editor {
         let copy = !gif
             && most == 0
             && effects.is_empty()
-            && copy_tracks.is_some()
+            // A packet that crosses the end of a cut contains audible samples
+            // outside the edit. Remix trimmed sound at exact sample boundaries.
+            && copy_tracks.as_ref().is_some_and(|tracks| {
+                tracks.is_empty() || (parts.len()==1 && parts[0].from==0. && (parts[0].to-first.seconds).abs()<0.0001)
+            })
             && (effects.audio == AudioMode::Silent || (effects.mixes.is_empty() && fade == 0.))
             && shape == Shape::Bars
             && (first.width, first.height) == size

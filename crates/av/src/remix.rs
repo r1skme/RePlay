@@ -22,13 +22,13 @@ pub fn can_copy(parts: &[Part], _container: Container) -> Result<bool> {
         if unsafe { (*input.stream(video).codecpar).video_delay } > 0 && part.to < input.info().seconds - 0.001 {
             return Ok(false);
         }
-        if part.from > 0.0005 {
-            input.select(&[video]);
-            input.seek(part.from)?;
-            let Some(packet) = input.read()? else { return Ok(false) };
-            if !packet.key || (packet.time - part.from).abs() > 0.001 {
-                return Ok(false);
-            }
+        // Legacy edit lists may contain hidden images even at time zero.
+        input.select(&[video]);
+        input.seek(part.from)?;
+        let Some(packet) = input.read()? else { return Ok(false) };
+        let flags = unsafe { (*packet.packet.0).flags };
+        if !packet.key || (packet.time - part.from).abs() > 0.0005 || flags & (AV_PKT_FLAG_DISCARD | AV_PKT_FLAG_CORRUPT) as i32 != 0 {
+            return Ok(false);
         }
     }
     Ok(true)
@@ -39,7 +39,7 @@ pub(super) fn audio_only(r: &Render) -> Result<bool> {
         || r.quality != Quality::High
         || r.most_bytes != 0
         || r.shape != Shape::Bars
-        || (r.gains.is_empty() && r.effects.mixes.is_empty() && r.fade == 0.0 && r.effects.audio == effects::AudioMode::Mix)
+        || (r.codec != CodecWish::Auto && r.gains.is_empty() && r.effects.mixes.is_empty() && r.fade == 0.0 && r.effects.audio == effects::AudioMode::Mix)
         || r.fps.1 == 0
     {
         return Ok(false);
@@ -54,13 +54,17 @@ pub(super) fn audio_only(r: &Render) -> Result<bool> {
         CodecWish::Av1 => "AV1",
         CodecWish::Auto => &i.codec,
     };
-    if (i.width, i.height) != r.size || (fps - i.rate()).abs() > 0.01 || codec != i.codec || i.sound.is_empty() {
+    if (i.width, i.height) != r.size || (fps - i.rate()).abs() > 0.01 || codec != i.codec {
         return Ok(false);
     }
     can_copy(&r.parts, r.container)
 }
 
 pub(super) fn remix(r: &Render, plan: &AudioPlan, progress: Progress) -> Result<u64> {
+    with_prefix(r, plan, progress, None)
+}
+
+pub(super) fn with_prefix(r: &Render, plan: &AudioPlan, progress: Progress, prefixes: Option<&[splice::Prefix]>) -> Result<u64> {
     let mut sound = AudioBus::open(plan, r.kbps)?;
     let first = Reader::open(&r.parts[0].path)?;
     let mut mux = Muxer::begin(&r.to, extension(r.container).replace("mkv", "matroska").as_str(), 0)?;
@@ -74,13 +78,21 @@ pub(super) fn remix(r: &Render, plan: &AudioPlan, progress: Progress) -> Result<
     let total = r.seconds();
     let mut offset = 0.0;
     let mut tick = 0;
-    for part in &r.parts {
+    for (index, part) in r.parts.iter().enumerate() {
+        let prefix = prefixes.map(|list| &list[index]);
         let mut input = Reader::open(&part.path)?;
         let video = input.video.ok_or_else(|| Error::new("no video"))?;
         let frame = 1.0 / input.info().rate().max(1.0);
         input.select(&[video]);
         input.seek(part.from)?;
         let mut audio = Segment::open(plan, part, offset, r.fade, total, &r.effects.joins)?;
+        if let Some(head) = prefix {
+            for (i, sample) in head.samples.iter().enumerate() {
+                let at = offset + i as f64 * head.step;
+                mux.prefix(at, head.step, i == 0, sample)?;
+                audio.advance(((at + head.step) * RATE as f64).round() as i64, &mut sound, |track, p| audio_packet(&mut mux, track, p))?;
+            }
+        }
         let mut found = false;
         while let Some(p) = input.read()? {
             if p.stream != video {
@@ -91,6 +103,14 @@ pub(super) fn remix(r: &Render, plan: &AudioPlan, progress: Progress) -> Result<
                     break;
                 }
                 continue;
+            }
+            if !found && let Some(head) = prefix {
+                if p.time < head.join - 0.0001 {
+                    continue;
+                }
+                if !head.accepts(&p) {
+                    return Err(Error::new("source changed during export"));
+                }
             }
             if !found && !p.key {
                 return Err(Error::new("missing video keyframe"));

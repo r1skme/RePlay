@@ -224,6 +224,19 @@ impl Muxer {
 
     pub fn write(&mut self, p: &Packet) -> Result<()> {
         let Some(place) = self.places.get(p.stream as usize).copied().flatten() else { return Ok(()) };
+        self.write_at(place, p, 1)
+    }
+
+    /// A short freshly encoded section using the time base of the original track.
+    pub(crate) fn prefix(&mut self, at: f64, duration: f64, key: bool, data: &[u8]) -> Result<()> {
+        let tick = self.ticks[0];
+        let ticks = |time: f64| (time * tick.den as f64 / tick.num as f64).round() as i64;
+        let pts = ticks(at);
+        let packet = Packet { stream: 0, key, pts, dts: pts, data, pointer: None };
+        self.write_at(0, &packet, (ticks(at + duration) - pts).max(1))
+    }
+
+    fn write_at(&mut self, place: usize, p: &Packet, duration: i64) -> Result<()> {
         unsafe {
             let st = &**(*self.ctx).streams.add(place);
             let tick = self.ticks[place];
@@ -240,10 +253,10 @@ impl Muxer {
             let out = &mut *self.packet.0;
             std::ptr::copy_nonoverlapping(p.data.as_ptr(), out.data, p.data.len());
             (out.pts, out.dts, out.stream_index) = (pts, dts, place as i32);
-            out.duration = if (*st.codecpar).codec_type == AVMEDIA_TYPE_VIDEO { 1 } else { (*st.codecpar).frame_size as i64 };
+            out.duration = if (*st.codecpar).codec_type == AVMEDIA_TYPE_VIDEO { duration } else { (*st.codecpar).frame_size as i64 };
             out.flags = if p.key { AV_PKT_FLAG_KEY as i32 } else { 0 };
+            self.end = self.end.max((a().av_rescale_q)(pts + out.duration, tick, micro));
             (a().av_packet_rescale_ts)(self.packet.0, tick, st.time_base);
-            self.end = self.end.max((a().av_rescale_q)(pts + 1, tick, micro));
             self.bytes += p.data.len() as u64;
             check((a().av_interleaved_write_frame)(self.ctx, self.packet.0), "writing the file")?;
         }
@@ -303,7 +316,7 @@ impl Muxer {
     pub(crate) fn copy(&mut self, p: &Piece, place: usize, shift: f64) -> Result<()> {
         unsafe {
             let tick = self.ticks[place];
-            let (from, to) = (&*p.packet.0, &mut *self.packet.0);
+            let from = &*p.packet.0;
             let second = tick.den as f64 / tick.num as f64;
             let pts = ((p.time + shift) * second).round() as i64;
             let behind = if from.dts == i64::MIN || from.pts == i64::MIN { 0 } else { from.pts - from.dts };
@@ -312,9 +325,12 @@ impl Muxer {
                 dts = self.last[place] + 1;
             }
             self.last[place] = dts;
-            check((a().av_new_packet)(self.packet.0, from.size), "packet")?;
-            std::ptr::copy_nonoverlapping(from.data, to.data, from.size as usize);
-            (to.pts, to.dts, to.duration, to.flags, to.stream_index) = (pts.max(dts), dts, from.duration, from.flags, place as i32);
+            // Keep reference-counted packet data and skip-sample side data.
+            // The demuxer remains free to reuse its packet on the next read.
+            (a().av_packet_unref)(self.packet.0);
+            check((a().av_packet_ref)(self.packet.0, p.packet.0), "packet")?;
+            let to = &mut *self.packet.0;
+            (to.pts, to.dts, to.stream_index, to.pos) = (pts.max(dts), dts, place as i32, -1);
             self.end = self.end.max(((p.time + shift) * 1e6) as i64);
             self.bytes += from.size as u64;
             (a().av_packet_rescale_ts)(self.packet.0, tick, (**(*self.ctx).streams.add(place)).time_base);

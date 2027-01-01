@@ -155,6 +155,7 @@ library! { Av:
         fn avcodec_get_hw_config(c: *const AVCodec, index: c_int) -> *const AVCodecHWConfig;
         fn av_packet_alloc() -> *mut AVPacket;
         fn av_packet_free(p: *mut *mut AVPacket);
+        fn av_packet_ref(dst: *mut AVPacket, src: *const AVPacket) -> c_int;
         fn av_packet_unref(p: *mut AVPacket);
         fn av_new_packet(p: *mut AVPacket, size: c_int) -> c_int;
         fn av_packet_rescale_ts(p: *mut AVPacket, from: AVRational, to: AVRational);
