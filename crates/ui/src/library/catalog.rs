@@ -98,6 +98,10 @@ impl Catalog {
         this
     }
 
+    pub fn has_labels(&self) -> bool {
+        !self.data.labels.is_empty()
+    }
+
     pub fn get(&self, c: &Clip) -> Option<&Label> {
         self.data.labels.get(&c.path).filter(|v| v.stamp == Stamp::from(c))
     }
@@ -201,30 +205,30 @@ impl Catalog {
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
 
     #[test]
-    fn corrupted_catalog_is_preserved_and_replaced_media_loses_old_notes(){
-        let root=std::env::temp_dir().join(format!("replay-notes-{}-{}",std::process::id(),files::unix_ms()));
+    fn corrupted_catalog_is_preserved_and_replaced_media_loses_old_notes() {
+        let root = std::env::temp_dir().join(format!("replay-notes-{}-{}", std::process::id(), files::unix_ms()));
         std::fs::create_dir(&root).unwrap();
-        let path=root.join("library.json");
-        let video=root.join("video.mp4");
-        std::fs::write(&video,b"sample").unwrap();
-        let clip=super::super::read_clip(&video,"").unwrap();
-        std::fs::write(&path,b"unreadable").unwrap();
-        assert!(Catalog::open(path.clone()).star(&[&clip],true).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(),b"unreadable");
+        let path = root.join("library.json");
+        let video = root.join("video.mp4");
+        std::fs::write(&video, b"sample").unwrap();
+        let clip = super::super::read_clip(&video, "").unwrap();
+        std::fs::write(&path, b"unreadable").unwrap();
+        assert!(Catalog::open(path.clone()).star(&[&clip], true).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"unreadable");
         std::fs::remove_file(&path).unwrap();
-        let mut catalog=Catalog::open(path.clone());
-        catalog.star(&[&clip],true).unwrap();
-        catalog.label(&clip,"#Тест, тест, один","пример").unwrap();
-        let loaded=Catalog::open(path.clone());
+        let mut catalog = Catalog::open(path.clone());
+        catalog.star(&[&clip], true).unwrap();
+        catalog.label(&clip, "#Тест, тест, один", "пример").unwrap();
+        let loaded = Catalog::open(path.clone());
         assert!(loaded.favorite(&clip));
-        assert_eq!(loaded.get(&clip).unwrap().tags,["Тест","один"]);
-        assert!(catalog.label(&clip,"",&"Я".repeat(301)).is_err());
-        std::fs::write(&video,b"different").unwrap();
-        assert!(catalog.get(&super::super::read_clip(&video,"").unwrap()).is_none());
+        assert_eq!(loaded.get(&clip).unwrap().tags, ["Тест", "один"]);
+        assert!(catalog.label(&clip, "", &"Я".repeat(301)).is_err());
+        std::fs::write(&video, b"different").unwrap();
+        assert!(catalog.get(&super::super::read_clip(&video, "").unwrap()).is_none());
         std::fs::remove_file(video).unwrap();
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(root).unwrap();

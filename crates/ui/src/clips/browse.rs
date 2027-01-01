@@ -18,8 +18,8 @@ pub(super) struct Index {
     revision: u64,
     filter: Option<Filter>,
     pub games: Vec<String>,
-    pub matches: Vec<usize>,
-    pub visible: HashMap<PathBuf, usize>,
+    pub matches: Arc<Vec<usize>>,
+    labels: HashMap<usize, (bool, String)>,
 }
 
 impl Index {
@@ -40,11 +40,21 @@ impl Index {
         if self.filter.as_ref() == Some(filter) && self.revision == catalog.revision {
             return false;
         }
-        self.matches.clear();
-        self.visible.clear();
+        let matches = Arc::make_mut(&mut self.matches);
+        matches.clear();
         let Some(all) = self.clips.as_ref() else {
             return false;
         };
+        if self.filter.is_none() || self.revision != catalog.revision {
+            self.labels.clear();
+            if catalog.has_labels() {
+                for (i, c) in all.iter().enumerate() {
+                    if let Some(label) = catalog.get(c) {
+                        self.labels.insert(i, (label.favorite, details(label).to_lowercase()));
+                    }
+                }
+            }
+        }
         self.filter = Some(filter.clone());
         self.revision = catalog.revision;
         let query = filter.search.to_lowercase();
@@ -52,37 +62,18 @@ impl Index {
         for (n, c) in all.iter().enumerate() {
             if filter.game.as_ref().is_some_and(|g| *g != c.game)
                 || (filter.kind != 0 && (filter.kind == 1) != (c.kind == File::Video))
-                || (filter.stars && !catalog.favorite(c))
+                || (filter.stars && !self.labels.get(&n).is_some_and(|v| v.0))
             {
                 continue;
             }
-            if !words.is_empty() {
-                let when = c.when;
-                let name = c.path.file_name().unwrap_or_default().to_string_lossy();
-                let mut haystack = format!(
-                    "{} {} {} {:04}-{:02}-{:02} {:02}.{:02}.{:04}",
-                    c.title, c.game, name, when.year, when.month, when.day, when.day, when.month, when.year
-                );
-                if let Some(label) = catalog.get(c) {
-                    for tag in &label.tags {
-                        haystack.push_str(" #");
-                        haystack.push_str(tag);
-                    }
-                    haystack.push(' ');
-                    haystack.push_str(&label.note);
-                }
-                let lower = haystack.to_lowercase();
-                if !words.iter().all(|word| lower.contains(word)) {
-                    continue;
-                }
+            if words.iter().all(|word| c.search.contains(word) || self.labels.get(&n).is_some_and(|v| v.1.contains(word))) {
+                matches.push(n);
             }
-            self.matches.push(n);
-            self.visible.insert(c.path.clone(), n);
         }
         match filter.order {
-            1 => self.matches.reverse(),
-            2 => self.matches.sort_by_key(|&i| std::cmp::Reverse(all[i].bytes)),
-            3 => self.matches.sort_by_cached_key(|&i| all[i].title.to_lowercase()),
+            1 => matches.reverse(),
+            2 => matches.sort_by_key(|&i| std::cmp::Reverse(all[i].bytes)),
+            3 => matches.sort_by_cached_key(|&i| all[i].title.to_lowercase()),
             _ => {}
         }
         true
@@ -107,13 +98,13 @@ pub(super) fn details(label: &Label) -> String {
 }
 
 impl Clips {
-    pub(super) fn rows_page(&mut self, ui: &mut Ui, s: &mut Shared, area: Rect, list: &[&Clip]) {
+    pub(super) fn rows_page(&mut self, ui: &mut Ui, s: &mut Shared, area: Rect, list: &View<'_>) {
         const ROW: f32 = 76.;
         let wide = rect(area.x - 8., area.y, area.w + 32., area.h);
         let y = ui.begin_scroll(id("clips", 0), wide, ROW * list.len() as f32 + 12.);
         let first = (y / ROW).floor() as usize;
         for (index, c) in list.iter().enumerate().skip(first).take((area.h / ROW).ceil() as usize + 1) {
-            let on = self.chosen.contains(&c.path);
+            let on = self.chosen.contains(&c.key);
             let mut row = rect(area.x, area.y + ROW * index as f32 - y, area.w, ROW);
             let all = row;
             let tick = row.take_left(34.).centred(26., 26.);

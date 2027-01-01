@@ -1,9 +1,9 @@
 //! The clips on the disk and their small pictures.
 
 mod catalog;
-pub use catalog::{Catalog,Label};
 use crate::canvas::{Canvas, Image};
 use crate::window::Waker;
+pub use catalog::{Catalog, Label};
 use replay_core::files::{self, Moment};
 use replay_core::{log, paths};
 use serde_json::json;
@@ -30,6 +30,20 @@ pub struct Clip {
     pub kind: Kind,
     /// Stays the same as long as the file does.
     pub key: u64,
+    pub(crate) search: String,
+}
+
+impl Clip {
+    /// Compute once on the directory worker, never in the input loop.
+    pub fn index_search(&mut self) {
+        let when = self.when;
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        self.search = format!(
+            "{} {} {} {:04}-{:02}-{:02} {:02}.{:02}.{:04}",
+            self.title, self.game, name, when.year, when.month, when.day, when.day, when.month, when.year
+        )
+        .to_lowercase();
+    }
 }
 
 pub fn kind_of(path: &Path) -> Option<Kind> {
@@ -56,14 +70,22 @@ pub(crate) fn without_date(name: &str) -> &str {
 }
 
 pub fn read_clip(path: &Path, game: &str) -> Option<Clip> {
+    describe(path, game, std::fs::metadata(path).ok()?)
+}
+
+fn describe(path: &Path, game: &str, about: std::fs::Metadata) -> Option<Clip> {
     let kind = kind_of(path)?;
-    let about = std::fs::metadata(path).ok()?;
-    if !about.is_file() {return None;}
+    if !about.is_file() {
+        return None;
+    }
     let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
     let name = path.file_stem()?.to_string_lossy().into_owned();
     let title = without_date(&name).to_string();
     let key = crate::ui::id(&path.to_string_lossy(), (changed as usize).wrapping_mul(31).wrapping_add(about.len() as usize));
-    Some(Clip { path: path.into(), title, game: game.into(), changed, when: files::local(changed), bytes: about.len(), kind, key })
+    let mut c =
+        Clip { path: path.into(), title, game: game.into(), changed, when: files::local(changed), bytes: about.len(), kind, key, search: String::new() };
+    c.index_search();
+    Some(c)
 }
 
 pub fn scan(folder: &Path) -> Vec<Clip> {
@@ -73,10 +95,14 @@ pub fn scan(folder: &Path) -> Vec<Clip> {
         if e.file_type().is_ok_and(|t| t.is_dir()) {
             let game = e.file_name().to_string_lossy().into_owned();
             for e in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-                list.extend(read_clip(&e.path(), &game));
+                // Windows already returned the file attributes with this
+                // directory entry. Avoid opening every clip a second time.
+                if let Ok(meta) = e.metadata() {
+                    list.extend(describe(&e.path(), &game, meta));
+                }
             }
-        } else {
-            list.extend(read_clip(&path, ""));
+        } else if let Ok(meta) = e.metadata() {
+            list.extend(describe(&path, "", meta));
         }
     }
     list.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
@@ -84,7 +110,7 @@ pub fn scan(folder: &Path) -> Vec<Clip> {
 }
 
 pub struct Library {
-    pub catalog:Catalog,
+    pub catalog: Catalog,
     send: Option<Sender<PathBuf>>,
     pub clips: Arc<Mutex<Arc<Vec<Clip>>>>,
     pub ready: Arc<std::sync::atomic::AtomicBool>,
@@ -112,11 +138,11 @@ impl Library {
                 waker.wake();
             }
         });
-        Library { catalog:Catalog::open(paths::data().join("library.json")),send: Some(send), clips, ready }
+        Library { catalog: Catalog::open(paths::data().join("library.json")), send: Some(send), clips, ready }
     }
 
     pub fn fixed(list: Vec<Clip>) -> Self {
-        Library { catalog:Catalog::default(),send: None, clips: Arc::new(Mutex::new(Arc::new(list))), ready: Arc::new(true.into()) }
+        Library { catalog: Catalog::default(), send: None, clips: Arc::new(Mutex::new(Arc::new(list))), ready: Arc::new(true.into()) }
     }
 
     pub fn look(&self, folder: &Path) {
@@ -136,6 +162,7 @@ impl Library {
     /// Takes them out at once. The next look at the disk confirms it.
     pub fn forget(&self, gone: &[PathBuf]) {
         let mut l = self.clips.lock().unwrap();
+        let gone: HashSet<_> = gone.iter().collect();
         *l = Arc::new(l.iter().filter(|c| !gone.contains(&c.path)).cloned().collect());
     }
 }
@@ -296,9 +323,9 @@ impl Thumbs {
 
     /// The source stamp participates in the key so replacing a file
     /// cannot display stale preview frames in the library.
-    pub fn scrub(&mut self,clip:&Clip,seconds:f64)->Option<&Image>{
-        let key=crate::ui::id("silent card",(clip.key^seconds.to_bits()) as usize);
-        self.ask(Want{key,path:clip.path.clone(),kind:Kind::Video,at:Some((seconds,false)),width:320})?.0
+    pub fn scrub(&mut self, clip: &Clip, seconds: f64) -> Option<&Image> {
+        let key = crate::ui::id("silent card", (clip.key ^ seconds.to_bits()) as usize);
+        self.ask(Want { key, path: clip.path.clone(), kind: Kind::Video, at: Some((seconds, false)), width: 320 })?.0
     }
 
     /// For the timeline of the editor.
@@ -346,7 +373,7 @@ fn make(w: &Want, alive: &mut dyn FnMut() -> bool) -> Result<((u32, u32, Vec<u8>
         return Ok((replay_av::thumbnail(&w.path, at, w.width).map_err(text)?, Inside::default()));
     }
     let (jpg, about) = (paths::thumbs().join(format!("{:016x}.jpg", w.key)), paths::thumbs().join(format!("{:016x}.json", w.key)));
-    if let (Ok(p), Ok(a)) = (replay_engine::picture::load_bounded(&jpg,(w.width,1024)).map(|(data,_)|data), std::fs::read(&about))
+    if let (Ok(p), Ok(a)) = (replay_engine::picture::load_bounded(&jpg, (w.width, 1024)).map(|(data, _)| data), std::fs::read(&about))
         && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&a)
     {
         let n = |k: &str| v[k].as_f64().unwrap_or(0.0);
@@ -362,8 +389,8 @@ fn make(w: &Want, alive: &mut dyn FnMut() -> bool) -> Result<((u32, u32, Vec<u8>
             (picture, Inside { seconds: info.seconds, width: info.width, height: info.height, fps: info.rate(), markers })
         }
         Kind::Picture => {
-            let (picture,(width,height))=replay_engine::picture::load_bounded(&w.path,(w.width,720)).map_err(|e|e.message())?;
-            (picture,Inside{width,height,..Default::default()})
+            let (picture, (width, height)) = replay_engine::picture::load_bounded(&w.path, (w.width, 720)).map_err(|e| e.message())?;
+            (picture, Inside { width, height, ..Default::default() })
         }
     };
     let _ = std::fs::create_dir_all(paths::thumbs());
@@ -405,11 +432,11 @@ mod tests {
     #[test]
     fn large_pictures_are_averaged() {
         let mut pixels: Vec<u8> = (0..16 * 8).flat_map(|n| [if n % 2 == 0 { 0 } else { 200 }, 10, 20, 255]).collect();
-        let file=std::env::temp_dir().join(format!("replay-scale-{}.png",std::process::id()));
-        replay_engine::picture::save(&file,16,8,&mut pixels).unwrap();
-        let ((w,h,p),original)=replay_engine::picture::load_bounded(&file,(8,8)).unwrap();
+        let file = std::env::temp_dir().join(format!("replay-scale-{}.png", std::process::id()));
+        replay_engine::picture::save(&file, 16, 8, &mut pixels).unwrap();
+        let ((w, h, p), original) = replay_engine::picture::load_bounded(&file, (8, 8)).unwrap();
         std::fs::remove_file(file).unwrap();
-        assert_eq!(original,(16,8));
+        assert_eq!(original, (16, 8));
         assert_eq!((w, h, &p[..4]), (8, 4, &[100u8, 10, 20, 255][..]));
     }
 }

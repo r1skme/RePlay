@@ -702,3 +702,57 @@ fn moved_sources_can_be_relinked_without_replacing_the_open_edit_or_overwriting_
     assert_eq!(m.editor.parts()[0].path,a2);
     assert_eq!(m.editor.parts()[1].path,b2);
 }
+
+#[test]
+#[ignore = "local benchmark with a synthetic 50,000 item directory index"]
+fn large_library_costs(){
+    use replay_ui::library::{Library,scan};
+    use std::time::Instant;
+    let p=clips("scaling");
+    let disk=p.root.join("scan");
+    std::fs::create_dir(&disk).unwrap();
+    for n in 0..3000 {
+        std::fs::File::create_new(disk.join(format!("Sample {n:04}.mp4"))).unwrap();
+    }
+    let run=|label:&str,n:usize,mut f:Box<dyn FnMut()+'_>|{
+        f();
+        let mut values:Vec<_>=(0..n).map(|_|{
+            let t=Instant::now();f();t.elapsed().as_secs_f64()*1000.
+        }).collect();
+        values.sort_by(f64::total_cmp);
+        println!("{label} median {:.3} ms, p95 {:.3} ms",values[n/2],values[(n*95/100).min(n-1)]);
+    };
+    run("scan 3000 files",7,Box::new(||assert_eq!(scan(&disk).len(),3000)));
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let clips=m.s.library.list();
+    let mut all=Vec::new();
+    for n in 0..50_000usize{
+        let mut c=clips[n%4].clone();
+        if n>=4{
+            c.title=format!("Sample {n:05}");
+            c.path=p.folder.join(format!("{}.mp4",c.title));
+            c.game=format!("Game {:02}",n%45);
+            c.key=replay_ui::ui::id("synthetic",n);
+            c.when=clips[3].when;
+            c.index_search();
+        }
+        all.push(c);
+    }
+    m.s.library=Library::fixed(all);
+    let at=Instant::now();
+    m.s.go=Some(replay_ui::app::Go::Page(Page::Clips));
+    stage.frame(&mut m);stage.frame(&mut m);
+    println!("50000 first two frames: {:.3} ms",at.elapsed().as_secs_f64()*1000.);
+    until(&mut stage,&mut m,"ready",|m|m.s.thumbs.are_quiet());
+    run("grid 50000",40,Box::new(||stage.frame(&mut m)));
+    stage.key(&mut m,VK_A,true);
+    run("all selected 50000",35,Box::new(||stage.frame(&mut m)));
+    stage.key(&mut m,VK_ESCAPE,false);
+    stage.key(&mut m,VK_F,true);
+    let mut n=0;
+    run("search 50000",10,Box::new(||{
+        n+=1;
+        stage.input.text=format!("{}",n%10);
+        stage.frame(&mut m);
+    }));
+}
