@@ -555,6 +555,7 @@ impl Control {
     fn end_session(&mut self) {
         if let Some(mut s) = self.session.take() {
             s.stop();
+            self.live.clear_meters();
             if self.easier==0 { self.slow_told=false; }
             crate::full_speed(false);
         }
@@ -965,6 +966,7 @@ impl Control {
             mic_on: self.mic_available() && !self.live.mic_muted.load(Relaxed),
             mic_level: self.live.mic_level.load(Relaxed) as f32 / 1000.0,
             sound_level: self.live.level.load(Relaxed) as f32 / 1000.0,
+            inputs:if self.session.is_some() && self.pending.is_none(){self.live.readings()}else{Vec::new()},
             markers: st.markers.load(Relaxed) as u32,
             recoverable: self.recoverable,
             busy_keys: self.busy_keys.clone(),

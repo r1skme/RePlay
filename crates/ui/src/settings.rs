@@ -1,5 +1,6 @@
 //! Every setting, with what it means in gigabytes and megabits right next to it.
 
+mod audio;
 mod navigation;
 mod profiles;
 
@@ -37,6 +38,7 @@ pub struct Settings {
     query: String,
     seek: Option<Id>,
     previous_profile: Option<Video>,
+    previous_sound: Option<Vec<Track>>,
     free: Option<(PathBuf, std::time::Instant, Option<u64>)>,
     waiting: Option<Action>,
     /// Programs that could get a sound track.
@@ -599,134 +601,6 @@ impl Settings {
                 .map(|n| (n, if n == 0 { tr("Без ограничения", "No limit").into() } else { i18n::bytes((n as u64) << 30) }))
                 .collect();
             f.pick(id("limit", 0), tr("Лимит на диске", "Disk limit"), "", &limits, &mut p.limit_gb);
-        }
-    }
-
-    fn sound(&mut self, f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
-        let status = s.status.clone().unwrap_or_default();
-        f.heading(tr("Источники звука", "Audio sources"));
-        let label=if s.scanning_devices {tr("Обновление…","Refreshing…")}else{tr("Обновить устройства","Refresh devices")};
-        let bw=f.ui.button_width(label,None);
-        if f.ui.button_on(id("sound list",0),rect(f.x+f.w-bw,f.y-45.,bw,32.),label,None,Kind::Ghost,!s.scanning_devices){
-            s.devices(false);
-        }
-        let several = s.c.audio.tracks.iter().filter(|t| t.on).count() > 1;
-        let mut gone = None;
-        for (n, track) in s.c.audio.tracks.iter_mut().enumerate() {
-            let (name, note) = match track.source {
-                Source::System => (tr("Весь звук компьютера", "Everything the PC plays").to_string(), String::new()),
-                Source::Mic => (tr("Микрофон", "Microphone").into(), String::new()),
-                Source::Game => (tr("Только игра", "Only the game").into(), tr("Отдельно от музыки и чата.", "Apart from music and chats.").into()),
-                Source::Chat => (tr("Голосовой чат", "Voice chat").into(), "Discord, TeamSpeak, Telegram".into()),
-                Source::App => (track.app.clone(), String::new()),
-            };
-            f.mark(id("track on", n));
-            let b = f.row(&name, &note, 320.0);
-            let mut line = b;
-            f.ui.toggle(id("track on", n), line.take_right(44.0), &mut track.on);
-            if track.source == Source::App {
-                if f.ui.icon_button(id("track gone", n), line.take_right(34.0), '\u{E711}', tr("Убрать", "Remove")) {
-                    gone = Some(n);
-                }
-            } else {
-                line.take_right(34.0);
-            }
-            if track.on {
-                let text = format!("{} %", track.volume);
-                f.ui.c.text(line.take_right(48.0), &text, Style::Small, f.ui.t.muted, Align::Right);
-                let mut v = track.volume as f32;
-                let slider = (line.w - 40.).clamp(62., 150.);
-                if f.ui.slider(id("volume", n), line.take_right(slider), &mut v, 0.0, 200.0) {
-                    track.volume = (v / 5.0).round() as u32 * 5;
-                }
-                let level = match track.source {
-                    Source::System => status.sound_level,
-                    Source::Mic => status.mic_level,
-                    _ => 0.0,
-                };
-                if matches!(track.source, Source::System | Source::Mic) {
-                    let m = rect(b.x, b.y + b.h / 2.0 - 2.0, 34.0, 4.0);
-                    f.ui.c.fill(m, 2.0, f.ui.t.hover);
-                    let p = f.ui.ease(id("level", n), level.min(1.0).sqrt());
-                    f.ui.c.fill(rect(m.x, m.y, m.w * p, m.h), 2.0, if level > 0.98 { f.ui.t.red } else { f.ui.t.green });
-                }
-                let list = match track.source {
-                    Source::Mic => devices.map(|d| &d.microphones),
-                    Source::System => devices.map(|d| &d.outputs),
-                    _ => None,
-                };
-                if let Some(list) = list
-                    && (list.len() > 1 || !track.device.is_empty())
-                {
-                    let mut options = vec![(String::new(), tr("Как в Windows", "As in Windows").to_string())];
-                    options.extend(list.iter().cloned());
-                    if !options.iter().any(|o| o.0 == track.device) {
-                        options.push((track.device.clone(), tr("Отключённое устройство", "Not connected").into()));
-                    }
-                    let first = f.first;
-                    f.first = true;
-                    f.pick(id("device", n), tr("    Устройство", "    Device"), "", &options, &mut track.device);
-                    f.first = first;
-                }
-            }
-        }
-        if let Some(n) = gone {
-            s.c.audio.tracks.remove(n);
-        }
-        let b = f.row(
-            tr("Звук отдельной программы", "Sound of one program"),
-            tr("Например, музыка из Spotify своей дорожкой.", "Music from Spotify on a track of its own, for example."),
-            150.0,
-        );
-        if f.ui.button_on(id("add app", 0), b, tr("Добавить", "Add"), Some('\u{E710}'), Kind::Plain, s.c.audio.tracks.len() < 8) {
-            self.programs = programs();
-            f.ui.open_menu(id("apps", 0), b, self.programs.clone(), usize::MAX);
-        }
-        if let Some(n) = f.ui.chosen(id("apps", 0))
-            && let Some(name) = self.programs.get(n)
-            && !s.c.audio.tracks.iter().any(|t| t.app == *name)
-        {
-            s.c.audio.tracks.push(Track { source: Source::App, app: name.clone(), ..Default::default() });
-        }
-
-        f.heading(tr("Дорожки", "Tracks"));
-        let a = &mut s.c.audio;
-        f.toggle(
-            id("separate", 0),
-            tr("Раздельные дорожки", "Separate tracks"),
-            tr(
-                "Первой идёт общая дорожка, затем каждый источник отдельно. Громкость можно изменить при монтаже.",
-                "The mix plays first. Each source also gets its own track for editing.",
-            ),
-            &mut a.separate,
-        );
-        f.toggle(
-            id("gate", 0),
-            tr("Убирать тихий шум микрофона", "Leave out quiet microphone noise"),
-            tr("Клавиатура и вентилятор не слышны, пока вы молчите.", "Keyboard and fan are not heard while you are silent."),
-            &mut a.mic_gate,
-        );
-        if !f.more(Section::Sound, tr("Кодек, битрейт и отдельные аудиофайлы", "Codec, bitrate and audio files"), &mut self.details)
-        {
-            return;
-        }
-        if a.separate && several {
-            f.toggle(
-                id("sound files", 0),
-                tr("Сохранять аудиофайлы", "Save extra audio files"),
-                tr("Дополнительная копия каждой дорожки рядом с видео.", "Write each track to a separate file next to the video."),
-                &mut a.files,
-            );
-        }
-        let codecs = named(&[
-            (SoundCodec::Aac, "AAC"),
-            (SoundCodec::Flac, tr("FLAC, без потерь", "FLAC, lossless")),
-            (SoundCodec::Pcm, tr("WAV, без сжатия", "WAV, not compressed")),
-        ]);
-        f.pick(id("sound codec", 0), tr("Формат звука", "Sound format"), "", &codecs, &mut a.codec);
-        if a.codec == SoundCodec::Aac {
-            let rates: Vec<(u32, String)> = [96, 128, 160, 192, 256, 320].into_iter().map(|n| (n, format!("{n} {}", tr("кбит/с", "kbit/s")))).collect();
-            f.pick(id("kbps", 0), tr("Качество звука", "Sound quality"), "", &rates, &mut a.kbps);
         }
     }
 

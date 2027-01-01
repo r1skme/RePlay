@@ -223,8 +223,9 @@ impl Session {
         })?);
         if !sounds.is_empty() {
             let (s, audio) = (stop.clone(), c.audio.clone());
+            let selected=match c.video.target {replay_core::config::Target::Window(id)=>Some(id),_=>None};
             threads.push(spawn("sound", move || {
-                sound::run(&audio, sounds, start, &s, &live, |n, p| {
+                sound::run(&audio, selected,sounds, start, &s, &live, |n, p| {
                     let _ = store.send(Msg::Packet(Owned { pointer: None, stream: n as u8 + 1, key: true, pts: p.pts, dts: p.dts, data: p.data.to_vec() }));
                 });
             })?);

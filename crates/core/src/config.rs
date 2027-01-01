@@ -79,7 +79,7 @@ choices!(SoundCodec { Aac, Flac, Pcm });
 choices!(ShotFormat { Png, Jpg });
 choices!(
     /// What one sound track holds.
-    Source { System, Game, Chat, Mic, App }
+    Source { System, Game, Chat, Mic, App, Window }
 );
 choices!(Corner { TopRight, TopLeft, BottomRight, BottomLeft });
 

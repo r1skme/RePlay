@@ -70,6 +70,7 @@ fn matches(query: &str) -> Vec<Hit> {
         "Audio sources and levels",
         "микрофон голос чат программы игра звук системы discord mic volume devices устройство наушники",
     );
+    entry(Sound, "sound mode", false, "Звук игры или окна", "Game or window audio", "только приложение вкладка звук игры режим process loopback game audio window app");
     entry(Sound, "separate", false, "Звуковые дорожки", "Audio tracks", "раздельные микс separate tracks дорожка голос");
     entry(Sound, "gate", false, "Шум микрофона", "Microphone noise", "фильтр шумоподавление mic noise gate");
     entry(Sound, "sound codec", true, "Аудиокодек и качество", "Audio codec and quality", "звук аудио битрейт aac wav lossless flac pcm кбит");

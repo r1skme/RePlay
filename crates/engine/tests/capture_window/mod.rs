@@ -67,11 +67,15 @@ pub fn exercise(c: &mut Config, home: &std::path::Path) {
     c.video.size = Size::Native;
     c.video.fps = 30;
     c.video.cursor = false;
+    c.audio.tracks = vec![Track { source: Source::Window, ..Default::default() }, Track { source: Source::Game, volume: 0, ..Default::default() }];
     c.save().unwrap();
     assert_eq!(ask(&Command::Reload).unwrap(), Answer::Done);
     let running = until("window frames", 6, |s| s.total >= 12 && s.width == 480 && s.height == 270);
     assert_eq!(running.source_size, (480, 270));
     assert_eq!(running.source, "WGC");
+    assert_eq!(running.inputs.len(), 2);
+    assert_eq!(running.inputs[0].state, replay_core::ipc::InputState::Waiting);
+    assert_eq!(running.inputs[1].state, replay_core::ipc::InputState::Muted);
     assert_eq!(ask(&Command::Shot { region: false }).unwrap(), Answer::Done);
     until("one-window picture", 5, |s| s.clips > first);
     assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
@@ -94,5 +98,7 @@ pub fn exercise(c: &mut Config, home: &std::path::Path) {
     let movie = paths.iter().find(|n| n.ends_with(".mp4")).unwrap();
     let info = replay_av::Reader::open(&c.output.folder.join(movie)).unwrap().info().clone();
     assert_eq!((info.width, info.height), (480, 270));
+    assert_eq!(info.sound.len(), 3);
+    assert!(matches!(info.sound[1].title.as_str(), "Window app" | "Приложение окна"));
     assert!((1.4..3.5).contains(&info.seconds), "{:.2}", info.seconds);
 }

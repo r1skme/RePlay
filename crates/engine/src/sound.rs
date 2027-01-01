@@ -4,13 +4,12 @@ use crate::capture::Signal;
 use crate::game;
 use crate::gpu::now;
 use replay_av::SoundEncoder;
-use replay_core::config::{Audio, Source, Track};
+use replay_core::config::{Audio, Source, Track, WindowId};
+use replay_core::ipc::{InputReading,InputState};
 use replay_core::{SECOND, log, tr};
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
 use windows::Win32::Foundation::{ERROR_TIMEOUT, PROPERTYKEY};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -28,6 +27,7 @@ pub struct Live {
     /// The loudest sample of the last moments in thousandths, for the meters.
     pub level: AtomicU32,
     pub mic_level: AtomicU32,
+    meters: std::sync::Mutex<Vec<InputReading>>,
     /// Counts shouts and laughter.
     pub reactions: AtomicU32,
     /// The process whose sound is "the game", 0 for none.
@@ -38,6 +38,16 @@ pub struct Live {
 }
 
 impl Live {
+    pub fn clear_meters(&self){
+        self.level.store(0,Ordering::Relaxed);
+        self.mic_level.store(0,Ordering::Relaxed);
+        self.meters.lock().unwrap_or_else(|e|e.into_inner()).clear();
+    }
+
+    pub fn readings(&self)->Vec<InputReading>{
+        self.meters.lock().unwrap_or_else(|e|e.into_inner()).clone()
+    }
+
     pub fn adjust(&self, audio: &Audio) {
         *self.requested.write().unwrap_or_else(|e| e.into_inner()) = Some(audio.clone());
     }
@@ -158,6 +168,9 @@ struct Input {
     /// Samples that are not mixed yet.
     ready: Vec<f32>,
     device: Option<Device>,
+    opening:Option<Activation>,
+    process:u32,
+    window:Option<WindowId>,
     next_look: i64,
     last_error: String,
     gate: Gate,
@@ -233,6 +246,7 @@ pub fn title(t: &Track) -> String {
         Source::Chat => tr("Голосовой чат", "Voice chat").into(),
         Source::Mic => tr("Микрофон", "Microphone").into(),
         Source::App => t.app.trim_end_matches(".exe").to_string(),
+        Source::Window=>tr("Приложение окна","Window app").into(),
     }
 }
 
@@ -261,15 +275,19 @@ pub fn soften(x: f32) -> f32 {
 }
 
 /// Runs until `stop`. `out` gets the number of the track and its packets.
-pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Signal, live: &Arc<Live>, mut out: impl FnMut(usize, replay_av::Out)) {
+pub fn run(audio: &Audio, window:Option<WindowId>,mut encoders: Vec<SoundEncoder>, start: i64, stop: &Signal, live: &Arc<Live>, mut out: impl FnMut(usize, replay_av::Out)) {
     let _com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let _class = crate::task_class("Capture");
     let tracks: Vec<Track> = audio.tracks.iter().filter(|t| t.on).cloned().collect();
     let mut levels = vec![None;tracks.len()];
     let mut mixed = vec![false;tracks.len()];
+    let separate=encoders.len()>1;
+    let mut meters=vec![InputReading::default();tracks.len()];
+    let mut used=Vec::with_capacity(tracks.len());
+    let mut last_publish=0;
     let mut inputs: Vec<Input> = tracks
         .into_iter()
-        .map(|track| Input { track, timeline: Timeline::new(start), ready: Vec::new(), device: None, next_look: 0, last_error: String::new(), gate: Gate::default() })
+        .map(|track| Input { track, timeline: Timeline::new(start), ready: Vec::new(), device: None, opening:None,process:0,window, next_look: 0, last_error: String::new(), gate: Gate::default() })
         .collect();
     let mut mix: Vec<f32> = Vec::new();
     let mut failed = false;
@@ -281,7 +299,7 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
     let mut first=true;
     loop {
         wait.truncate(1);
-        wait.extend(inputs.iter().filter_map(|i| i.device.as_ref()?.event.as_ref().map(|e| e.0)));
+        wait.extend(inputs.iter().filter_map(|i|i.opening.as_ref().map(|a|a.signal.0).or_else(||i.device.as_ref()?.event.as_ref().map(|e|e.0))));
         // Ordinary devices keep a second of sound, so ten looks a second are plenty.
         let timeout=if std::mem::take(&mut first){0}else{100};
         let stopped = unsafe { WaitForMultipleObjects(&wait, false, timeout) }.0 == 0;
@@ -300,23 +318,25 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
             selected.mic_gate
         };
         let processes=std::cell::OnceCell::new();
+        used.clear();
         for (n,i) in inputs.iter_mut().enumerate() {
-            if levels[n].is_some() {
+            let skip=skip_input(levels[n],mixed[n],separate);
+            if let Some(state)=skip {
+                // Do not open a silent, muted or redundant endpoint. Keep
+                // time, but never reintroduce buffered samples on unmute.
+                i.silence(t);
+                meters[n]=InputReading{state,..Default::default()};
+            }else{
                 i.listen(t, live,&processes,stopped);
-            } else {
-                // Release muted endpoints too. No queued speech may reappear
-                // after unmuting or be written into the isolated track.
-                i.device=None;
-                i.next_look=0;
-                i.ready.fill(0.);
-                i.timeline.through(t,&mut i.ready);
+                mixed[n]=include_once(mixed[n],i.process,&mut used);
+                meters[n].state=i.state();
+                meters[n].in_mix=mixed[n];
             }
         }
         let common = inputs.iter().map(|i| i.ready.len()).min().unwrap_or(0);
         if common >= RATE as usize / 100 * 2 || stopped {
             mix.clear();
             mix.resize(common, 0.0);
-            let separate = encoders.len() > 1;
             let (mut loudest, mut loudest_mic) = (0f32, 0f32);
             for (n, i) in inputs.iter_mut().enumerate() {
                 let mic = i.track.source == Source::Mic;
@@ -336,7 +356,8 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
                     live.reactions.fetch_add(1, Ordering::Relaxed);
                 }
                 let peak = sound.iter().fold(0f32, |a, b| a.max(b.abs()));
-                if mic { loudest_mic = loudest_mic.max(peak) } else { loudest = loudest.max(peak) }
+                meters[n].peak=peak.max(meters[n].peak*0.8);
+                if mic { loudest_mic = loudest_mic.max(peak) } else if mixed[n] { loudest = loudest.max(peak) }
                 if mixed[n] {
                     for (m, s) in mix.iter_mut().zip(sound.iter()) {
                         *m += s;
@@ -368,6 +389,10 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
                 meter.store((peak * 1000.0).max(old) as u32, Ordering::Relaxed);
             }
         }
+        if t-last_publish>=SECOND/20 && let Ok(mut readings)=live.meters.try_lock(){
+            readings.clone_from(&meters);
+            last_publish=t;
+        }
         if stopped {
             for (n, e) in encoders.iter_mut().enumerate() {
                 let _ = e.finish(|p| out(n, p));
@@ -377,70 +402,108 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
     }
 }
 
+fn skip_input(volume:Option<u32>,mix:bool,separate:bool)->Option<InputState>{
+    if volume.is_none_or(|v|v==0) {Some(InputState::Muted)}
+    else if !mix && !separate {Some(InputState::IncludedInSystem)}
+    else {None}
+}
+
+/// A selected window, game capture and a manually added app can all
+/// resolve to the same PID. Keep isolated tracks, mix the process once.
+fn include_once(mix:bool,process:u32,used:&mut Vec<u32>)->bool{
+    if !mix || process==0{return mix;}
+    if used.contains(&process){return false;}
+    used.push(process);
+    true
+}
+
 type Processes=std::cell::OnceCell<Vec<(u32,u32,String)>>;
 impl Input {
-    fn listen(&mut self, t: i64, live: &Live, processes:&Processes,stopped:bool) {
-        if !stopped && t >= self.next_look {
-            // Follows the user to another headset, and a program to its next start.
-            self.next_look = t + 2 * SECOND;
-            if let Err(e) = self.find(live,processes) {
-                self.device = None;
-                let text = if e.message().is_empty() { format!("{:#010x}", e.code().0) } else { e.message() };
-                if text != self.last_error {
-                    log!("{}: {text}", title(&self.track));
-                    self.last_error = text;
+    fn state(&self)->InputState{
+        if self.device.is_some(){InputState::Listening}
+        else if self.opening.is_some(){InputState::Opening}
+        else if self.last_error.is_empty(){InputState::Waiting}
+        else{InputState::Unavailable}
+    }
+
+    fn silence(&mut self,t:i64){
+        self.device=None;
+        self.opening=None;
+        self.process=0;
+        self.next_look=0;
+        self.gate=Gate::default();
+        self.ready.fill(0.);
+        self.timeline.through(t,&mut self.ready);
+    }
+
+    fn listen(&mut self, t:i64,live:&Live,processes:&Processes,stopped:bool){
+        if !stopped {
+            let switched=self.track.source==Source::Game && live.game.load(Ordering::Relaxed)!=self.process;
+            if switched {self.silence(t);}
+            if let Err(e)=self.refresh(t,live,processes){
+                self.device=None;
+                self.opening=None;
+                self.next_look=t+2*SECOND;
+                let text=if e.message().is_empty(){format!("{:#010x}",e.code().0)}else{e.message()};
+                if text!=self.last_error{
+                    log!("{}: {text}",title(&self.track));
+                    self.last_error=text;
                 }
             }
         }
-        if let Some(d) = &self.device
-            && let Err(e) = d.read(&mut self.timeline, &mut self.ready)
-        {
-            log!("{}: {} ({:#010x})", title(&self.track), e.message(), e.code().0);
-            self.device = None;
-            self.next_look = t + SECOND / 2;
+        if let Some(d)=&self.device && let Err(e)=d.read(&mut self.timeline,&mut self.ready){
+            log!("{}: {} ({:#010x})",title(&self.track),e.message(),e.code().0);
+            self.last_error=format!("{:#010x}",e.code().0);
+            self.device=None;
+            self.next_look=t+SECOND/2;
         }
-        if stopped || self.device.is_none() {
-            self.timeline.through(t,&mut self.ready);
-        } else {
-            self.timeline.idle(t, &mut self.ready);
-        }
+        if stopped || self.device.is_none(){self.timeline.through(t,&mut self.ready);}
+        else{self.timeline.idle(t,&mut self.ready);}
     }
 
-    fn find(&mut self, live: &Live,processes:&Processes) -> Result<()> {
-        if std::env::var_os("REPLAY_TEST_SILENT").is_some() {
-            // Feed silence using the regular timeline. Do not activate a capture endpoint.
+    fn refresh(&mut self,t:i64,live:&Live,processes:&Processes)->Result<()>{
+        if let Some(a)=&self.opening {
+            if a.signal.is_set(){
+                let pending=self.opening.take().unwrap();
+                self.device=Some(pending.finish()?);
+                self.last_error.clear();
+            }else if t-a.start>=2*SECOND{
+                return Err(ERROR_TIMEOUT.into());
+            }
             return Ok(());
         }
-        let process = match self.track.source {
-            Source::Game => Some(live.game.load(Ordering::Relaxed)),
-            Source::Chat => Some(game::root_process(processes.get_or_init(game::programs),game::CHATS)),
-            Source::App => Some(game::root_process(processes.get_or_init(game::programs),&[self.track.app.to_lowercase().as_str()])),
-            _ => None,
+        if t<self.next_look{return Ok(());}
+        self.next_look=t+2*SECOND;
+        if std::env::var_os("REPLAY_TEST_SILENT").is_some(){
+            self.process=if self.track.source==Source::Game {live.game.load(Ordering::Relaxed)}else{0};
+            return Ok(());
+        }
+        let process=match self.track.source{
+            Source::Window=>Some(self.window.filter(|w|crate::capture::window::resolve(*w).is_some()).map_or(0,|w|w.process)),
+            Source::Game=>Some(live.game.load(Ordering::Relaxed)),
+            Source::Chat=>Some(game::root_process(processes.get_or_init(game::programs),game::CHATS)),
+            Source::App=>Some(game::root_process(processes.get_or_init(game::programs),&[self.track.app.to_lowercase().as_str()])),
+            _=>None,
         };
-        if let Some(process) = process {
-            let id = format!("process {process}");
-            if self.device.as_ref().is_some_and(|d| d.id == id) {
-                return Ok(());
-            }
-            self.device = None;
-            if process != 0 {
-                self.device = Some(Device::of_process(process, id)?);
-                log!("{}: process {process}", title(&self.track));
-            }
+        if let Some(pid)=process{
+            if pid==self.process && self.device.is_some(){return Ok(());}
+            self.device=None;
+            self.process=pid;
+            if pid!=0{self.opening=Some(Activation::begin(pid)?);}
+            self.last_error.clear();
             return Ok(());
         }
-        let kind = if self.track.source == Source::Mic { eCapture } else { eRender };
-        let (device, id) = endpoint(kind, &self.track.device)?;
-        if self.device.as_ref().is_none_or(|d| d.id != id) {
-            self.device = None;
-            self.device = Some(Device::start(unsafe { device.Activate(CLSCTX_ALL, None)? }, id, kind == eRender, false)?);
+        let kind=if self.track.source==Source::Mic{eCapture}else{eRender};
+        let (device,id)=endpoint(kind,&self.track.device)?;
+        if self.device.as_ref().is_none_or(|d|d.id!=id){
+            self.device=None;
+            self.device=Some(Device::start(unsafe{device.Activate(CLSCTX_ALL,None)?},id,kind==eRender,false)?);
             self.last_error.clear();
         }
         Ok(())
     }
 }
 
-/// The wanted device, or the default one while that is not plugged in.
 fn endpoint(kind: EDataFlow, wanted: &str) -> Result<(IMMDevice, String)> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -487,18 +550,26 @@ pub fn devices(microphones: bool) -> Vec<(String, String)> {
 
 /// Tells the waiting thread that Windows is done.
 #[implement(IActivateAudioInterfaceCompletionHandler)]
-struct Activated(mpsc::Sender<()>);
+struct Activated(Arc<Signal>);
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
     fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
-        let _ = self.0.send(());
+        self.0.set();
         Ok(())
     }
 }
 
-impl Device {
-    /// The sound of one program and everything it started. Windows does this, the program is not touched.
-    fn of_process(process: u32, id: String) -> Result<Self> {
+/// Do not block the entire 48 kHz mixer while Windows activates a single
+/// process. The completion event and stop event share the same wait set.
+struct Activation {
+    work:IActivateAudioInterfaceAsyncOperation,
+    signal:Arc<Signal>,
+    start:i64,
+    process:u32,
+}
+
+impl Activation {
+    fn begin(process:u32)->Result<Self>{
         let mut wanted = AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -507,23 +578,26 @@ impl Device {
         };
         // Never dropped, because that would try to free `wanted`.
         let mut blob = ManuallyDrop::new(PROPVARIANT::default());
-        let (done, answer) = mpsc::channel();
+        let signal=Arc::new(Signal::new(true)?);
         unsafe {
             let inner = &mut *blob.Anonymous.Anonymous;
             inner.vt = VT_BLOB;
             inner.Anonymous.blob = BLOB { cbSize: size_of_val(&wanted) as u32, pBlobData: &raw mut wanted as _ };
-            let handler: IActivateAudioInterfaceCompletionHandler = Activated(done).into();
+            let handler: IActivateAudioInterfaceCompletionHandler = Activated(signal.clone()).into();
             let work = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*blob), &handler)?;
-            if answer.recv_timeout(Duration::from_secs(2)).is_err() {
-                return Err(ERROR_TIMEOUT.into());
-            }
-            let (mut result, mut client) = (HRESULT(0), None);
-            work.GetActivateResult(&mut result, &mut client)?;
-            result.ok()?;
-            Self::start(client.ok_or(ERROR_TIMEOUT)?.cast()?, id, true, true)
+            Ok(Self{work,signal,process,start:now()})
         }
     }
 
+    fn finish(self)->Result<Device>{
+        let (mut result,mut client)=(HRESULT(0),None);
+        unsafe{self.work.GetActivateResult(&mut result,&mut client)?;}
+        result.ok()?;
+        Device::start(client.ok_or(ERROR_TIMEOUT)?.cast()?,format!("process {}",self.process),true,true)
+    }
+}
+
+impl Device {
     fn start(client: IAudioClient, id: String, loopback: bool, wake: bool) -> Result<Self> {
         unsafe {
             let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE as u32, nAvgBytesPerSec: RATE as u32 * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
@@ -550,13 +624,18 @@ impl Device {
 
     fn read(&self, timeline: &mut Timeline, out: &mut Vec<f32>) -> Result<()> {
         unsafe {
-            while self.capture.GetNextPacketSize()? > 0 {
+            // Bound draining if a driver reports a never-ending queue.
+            for _ in 0..128 {
+                if self.capture.GetNextPacketSize()?==0{break;}
                 let (mut data, mut count, mut flags, mut time) = (std::ptr::null_mut(), 0, 0, 0);
                 self.capture.GetBuffer(&mut data, &mut count, &mut flags, None, Some(&mut time))?;
                 let t = now();
                 let begin = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 { t - count as i64 * SECOND / RATE } else { time as i64 };
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                    timeline.push(begin, t, &vec![0.0; count as usize * 2], out);
+                    static EMPTY:[f32;4096]=[0.;4096];
+                    let samples=count as usize*2;
+                    if samples<=EMPTY.len(){timeline.push(begin,t,&EMPTY[..samples],out);}
+                    else{timeline.push(begin,t,&vec![0.;samples],out);}
                 } else {
                     timeline.push(begin, t, std::slice::from_raw_parts(data as *const f32, count as usize * 2), out);
                 }
@@ -714,6 +793,43 @@ mod tests {
         let shout: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.05).sin() * 0.6).collect();
         let heard: i32 = (0..8).map(|_| ear.hears(&shout) as i32).sum();
         assert_eq!(heard, 1);
+    }
+
+    #[test]
+    fn redundant_endpoints_stay_idle_and_shared_processes_mix_once(){
+        assert_eq!(skip_input(None,true,true),Some(InputState::Muted));
+        assert_eq!(skip_input(Some(0),true,true),Some(InputState::Muted));
+        assert_eq!(skip_input(Some(100),false,false),Some(InputState::IncludedInSystem));
+        assert_eq!(skip_input(Some(100),false,true),None);
+        assert_eq!(skip_input(Some(100),true,false),None);
+        let mut used=Vec::new();
+        assert!(!include_once(false,21,&mut used));
+        assert!(include_once(true,21,&mut used));
+        assert!(include_once(true,0,&mut used));
+        assert!(!include_once(true,21,&mut used));
+        assert!(include_once(true,31,&mut used));
+        assert!(include_once(true,0,&mut used));
+        assert_eq!(used,[21,31]);
+    }
+
+    #[test]
+    #[ignore="Requires Windows process loopback. Targets only this silent test process. No microphone or endpoint capture."]
+    fn loopback_of_our_own_silent_test_process_can_be_opened_and_abandoned(){
+        crate::keep_com();
+        let _com=unsafe{CoInitializeEx(None,COINIT_MULTITHREADED)};
+        let pid=std::process::id();
+        for _ in 0..3 {drop(Activation::begin(pid).unwrap());}
+        let opening=Activation::begin(pid).unwrap();
+        let stop=Signal::new(true).unwrap();
+        let wait=[stop.0,opening.signal.0];
+        assert_eq!(unsafe{WaitForMultipleObjects(&wait,false,3000)}.0,1);
+        assert!(opening.signal.is_set());
+        let d=opening.finish().unwrap();
+        assert!(d.event.is_some());
+        drop(d);
+        let opening=Activation::begin(pid).unwrap();
+        stop.set();
+        assert_eq!(unsafe{WaitForMultipleObjects(&[stop.0,opening.signal.0],false,0)}.0,0);
     }
 
     #[test]

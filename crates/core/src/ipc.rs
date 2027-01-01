@@ -121,6 +121,8 @@ pub struct Status {
     pub mic_on: bool,
     pub mic_level: f32,
     pub sound_level: f32,
+    /// In enabled track order. Empty when the sound worker is idle.
+    pub inputs:Vec<InputReading>,
     pub markers: u32,
     /// Seconds that a crash left behind.
     pub recoverable: f64,
@@ -134,6 +136,26 @@ pub struct Status {
     pub checkpoint: Option<(i64, Option<String>)>,
     pub can_repeat: bool,
     pub capture_in_ms: u32,
+}
+
+#[derive(Serialize,Deserialize,Clone,Copy,Default,PartialEq,Eq,Debug)]
+#[serde(rename_all="snake_case")]
+pub enum InputState{
+    #[default]
+    Waiting,
+    Opening,
+    Listening,
+    Muted,
+    IncludedInSystem,
+    Unavailable,
+}
+
+#[derive(Serialize,Deserialize,Clone,Copy,Default,PartialEq,Debug)]
+#[serde(default)]
+pub struct InputReading{
+    pub state:InputState,
+    pub peak:f32,
+    pub in_mix:bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
