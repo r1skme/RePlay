@@ -74,8 +74,10 @@ pub enum Answer {
 #[serde(default)]
 pub struct Status {
     pub replay: bool,
-    /// Replay is on but waits for a game.
+    /// Replay is on but waits for its source.
     pub waiting: bool,
+    /// A requested target is unavailable, e.g. a disconnected monitor.
+    pub unavailable: String,
     pub recording: bool,
     /// Changes to the stream layout wait until the current file is closed.
     pub pending_settings: bool,

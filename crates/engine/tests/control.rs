@@ -53,6 +53,8 @@ fn a_whole_evening() {
     }
     let mut c = Config::default();
     c.output.folder = home.join("clips");
+    let monitor=replay_engine::gpu::screens().into_iter().find(|(_,s)|s.main).unwrap().1;
+    c.video.target=Target::Screen(monitor.id.clone());
     c.video.size = Size::Height(360);
     c.video.fps = 30;
     c.video.quality = Quality::Light;
@@ -172,6 +174,25 @@ fn a_whole_evening() {
     assert!(status().can_repeat);
     assert_eq!(ask(&Command::Capture{mode:ShotMode::Again,delay_ms:120}).unwrap(),Answer::Done);
     until("the delayed selection",8,|s|s.clips==6);
+    // Lock is simulated. No actual power or desktop session changes.
+    assert_eq!(ask(&Command::Capture{mode:ShotMode::Again,delay_ms:3000}).unwrap(),Answer::Done);
+    handle.tell(Act::Sleep(true));
+    let paused=until("capture suspended",5,|s|s.waiting && s.width==0);
+    assert!(!paused.can_repeat && paused.capture_in_ms==0);
+    assert!(matches!(ask(&Command::Capture{mode:ShotMode::Screen,delay_ms:0}).unwrap(),Answer::Failed{..}));
+    assert!(matches!(ask(&Command::Record).unwrap(),Answer::Failed{..}));
+    c.video.target=Target::Screen("replay-fake-absent-monitor".into());
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    handle.tell(Act::Sleep(false));
+    let missing=until("disconnected display",3,|s|!s.unavailable.is_empty());
+    assert!(missing.waiting && missing.width==0 && !missing.recording);
+    assert!(matches!(ask(&Command::Record).unwrap(),Answer::Failed{..}));
+    assert!(matches!(ask(&Command::Shot{region:false}).unwrap(),Answer::Failed{..}));
+    c.video.target=Target::Screen(monitor.id);
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    until("waiting monitor restored",6,|s|s.unavailable.is_empty() && s.fps==15 && s.total>4);
     ask(&Command::Quit).unwrap();
     engine.join().unwrap();
     // Highlights have names of their own, but the folder is that of the game.

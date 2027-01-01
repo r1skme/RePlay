@@ -170,7 +170,7 @@ fn engine(again: bool) -> Result<(), String> {
         quit: Box::new(move || shell.quit()),
     };
     let control = std::thread::Builder::new().name("control".into()).spawn(move || {
-        let run = std::panic::AssertUnwindSafe(|| Control::new(c, handle, outside).run(acts));
+        let run = std::panic::AssertUnwindSafe(|| Control::new(c, handle, outside).suspended(shell.initially_suspended).run(acts));
         if std::panic::catch_unwind(run).is_err() {
             // A replay on the disk survives this, and the next one offers to save it.
             if begin.elapsed() > Duration::from_secs(60) {

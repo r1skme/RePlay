@@ -1,6 +1,7 @@
 //! The part of the recorder that Windows talks to: the icon next to the clock, hotkeys, and news about windows,
 //! screens and sleep.
 
+mod desktop;
 use crate::control::{Act, Handle, Light};
 use replay_core::config::{Action, Config, Key};
 use replay_core::ipc::Command;
@@ -30,6 +31,7 @@ struct State {
     shown: bool,
     registered: Vec<(i32, Action)>,
     taskbar: u32,
+    desktop:desktop::Desktop,
 }
 
 thread_local! {
@@ -38,11 +40,11 @@ thread_local! {
 
 /// Reaches the window from every thread.
 #[derive(Clone, Copy)]
-pub struct Shell(isize);
+pub struct Shell { window:isize, pub initially_suspended:bool }
 
 impl Shell {
     fn post(&self, message: u32, l: isize) {
-        let _ = unsafe { PostMessageW(Some(HWND(self.0 as _)), message, WPARAM(0), LPARAM(l)) };
+        let _ = unsafe { PostMessageW(Some(HWND(self.window as _)), message, WPARAM(0), LPARAM(l)) };
     }
 
     pub fn light(&self, light: Light, text: &str) {
@@ -68,7 +70,11 @@ pub fn create(handle: Handle, open: fn(&[String])) -> Result<Shell> {
         RegisterClassW(&class);
         // A real window and not a message-only one, because only those hear about screens and the taskbar.
         let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RePlayEngine"), w!("RePlay"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(instance), None)?;
+        let mut desktop=desktop::Desktop::default();
+        desktop.watch(window);
+        let blocked=desktop.blocked();
         let state = State {
+            desktop,
             handle,
             open,
             light: Light::Off,
@@ -80,7 +86,7 @@ pub fn create(handle: Handle, open: fn(&[String])) -> Result<Shell> {
         };
         STATE.set(Some(state));
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        Ok(Shell(window.0 as isize))
+        Ok(Shell { window:window.0 as isize,initially_suspended:blocked })
     }
 }
 
@@ -147,11 +153,21 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 _ => {}
             },
             WM_DISPLAYCHANGE => tell(Act::Screens),
-            WM_POWERBROADCAST => match w.0 as u32 {
-                PBT_APMSUSPEND => tell(Act::Sleep(true)),
-                PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => tell(Act::Sleep(false)),
-                _ => {}
-            },
+            WM_WTSSESSION_CHANGE | WM_POWERBROADCAST | WM_TIMER => {
+                let changed=STATE.with_borrow_mut(|s|{
+                    let d=&mut s.as_mut()?.desktop;
+                    let before=d.blocked();
+                    match message{
+                        WM_WTSSESSION_CHANGE=>d.session(w.0 as u32),
+                        WM_POWERBROADCAST=>d.power(w.0 as u32),
+                        WM_TIMER if w.0==1=>d.watch(window),
+                        _=>{}
+                    }
+                    (d.blocked()!=before).then(||d.blocked())
+                });
+                if let Some(on)=changed{tell(Act::Sleep(on));}
+                if message==WM_POWERBROADCAST{return LRESULT(1);}
+            }
             // Windows shuts down and waits for an answer: files have to be finished now.
             WM_ENDSESSION if w.0 != 0 => {
                 let handle = STATE.with_borrow(|s| s.as_ref().map(|s| s.handle.clone()));
@@ -167,6 +183,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             DONE => {
                 STATE.with_borrow_mut(|s| {
                     if let Some(s) = s {
+                        s.desktop.close(window);
                         let _ = Shell_NotifyIconW(NIM_DELETE, &about(window, s));
                         register(window, s, &[]);
                     }

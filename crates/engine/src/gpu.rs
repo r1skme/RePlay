@@ -212,8 +212,8 @@ fn paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {
 }
 
 /// The display path that shows a device such as `\\.\DISPLAY1`.
-fn path_of(device: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
-    paths().into_iter().find(|p| unsafe {
+fn path_of(paths: &[DISPLAYCONFIG_PATH_INFO], device: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
+    paths.iter().copied().find(|p| unsafe {
         let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
         name.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of_val(&name) as u32, adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id };
         DisplayConfigGetDeviceInfo(&mut name.header) == 0 && text(&name.viewGdiDeviceName) == device
@@ -221,7 +221,7 @@ fn path_of(device: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
 }
 
 fn white_level(monitor: HMONITOR) -> Option<f32> {
-    let p = path_of(&info(monitor)?.1)?;
+    let p = path_of(&paths(), &info(monitor)?.1)?;
     unsafe {
         let mut level = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
         level.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size: size_of_val(&level) as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
@@ -252,29 +252,44 @@ pub fn main_monitor() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) }
 }
 
+/// Resolve persistent display identifiers separately from HDR/adapter
+/// diagnostics. Building a DXGI factory for every heartbeat can serialize
+/// with the driver on the same desktop as the capture session.
+fn identity(active: &[DISPLAYCONFIG_PATH_INFO], device: &str) -> (String, String) {
+    let (mut id, mut name) = (device.to_owned(), String::new());
+    if let Some(p) = path_of(active,device) {
+        unsafe {
+            let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            t.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: size_of_val(&t) as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
+            if DisplayConfigGetDeviceInfo(&mut t.header) == 0 {
+                name = text(&t.monitorFriendlyDeviceName);
+                let path = text(&t.monitorDevicePath);
+                if !path.is_empty() { id = path; }
+            }
+        }
+    }
+    if name.is_empty() {
+        name = device.trim_start_matches(r"\\.\").into();
+    }
+    (id,name)
+}
+
+pub fn find_screen(id:&str) -> Option<HMONITOR> {
+    let active=paths();
+    monitors().into_iter().find(|m| {
+        let Some((_, device, _)) = info(*m) else {return false};
+        device.eq_ignore_ascii_case(id) || identity(&active,&device).0.eq_ignore_ascii_case(id)
+    })
+}
+
 /// Screens with a name that stays the same when another one is plugged in.
 pub fn screens() -> Vec<(HMONITOR, Screen)> {
+    let active=paths();
     monitors()
         .into_iter()
         .filter_map(|m| {
             let (r, device, main) = info(m)?;
-            let (mut id, mut name) = (device.clone(), String::new());
-            if let Some(p) = path_of(&device) {
-                unsafe {
-                    let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-                    t.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: size_of_val(&t) as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
-                    if DisplayConfigGetDeviceInfo(&mut t.header) == 0 {
-                        name = text(&t.monitorFriendlyDeviceName);
-                        let path = text(&t.monitorDevicePath);
-                        if !path.is_empty() {
-                            id = path;
-                        }
-                    }
-                }
-            }
-            if name.is_empty() {
-                name = device.trim_start_matches(r"\\.\").into();
-            }
+            let (id,name) = identity(&active,&device);
             Some((m, Screen { id, name, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, hz: refresh_of(&device), main, hdr: hdr_of(m).0 }))
         })
         .collect()

@@ -310,7 +310,9 @@ fn studio(ui: &mut Ui, s: &mut Shared, status: Option<&Status>, mut area: Rect) 
     if ui.button(id("video prefs", 0), prefs, tr("Видео и FPS", "Video & FPS"), Some('\u{e713}'), Kind::Plain) {
         s.go = Some(Go::Settings(Section::Video));
     }
-    let title = if !st.game.is_empty() {
+    let title = if !st.unavailable.is_empty(){
+        st.unavailable.as_str()
+    } else if !st.game.is_empty() {
         st.game.as_str()
     } else if st.waiting {
         tr("Ожидание игры", "Waiting for game")
@@ -333,6 +335,8 @@ fn studio(ui: &mut Ui, s: &mut Shared, status: Option<&Status>, mut area: Rect) 
         };
         let bitrate = if st.mbps > 0. { format!("  ·  {:.0} {}", st.mbps, tr("Мбит/с", "Mbit/s")) } else { String::new() };
         format!("{} × {}  ·  {} FPS  ·  {codec} {device}{bitrate}", st.width, st.height, st.fps)
+    } else if !st.unavailable.is_empty() {
+        tr("Подключите его или выберите другой источник в настройках видео", "Reconnect it or select another source in Video").into()
     } else if st.waiting {
         tr("Буфер начнёт заполняться при запуске игры", "The buffer starts filling when a game opens").to_owned()
     } else if status.is_none() {

@@ -1,5 +1,6 @@
 //! Decides what is filmed and when. Everything that happens comes here as an `Act`, one after the other.
 
+mod resources;
 use crate::capture::Wanted;
 use crate::game::{self, Game};
 use crate::gpu::{self, now};
@@ -100,6 +101,9 @@ pub struct Control {
     recording: bool,
     paused: bool,
     asleep: bool,
+    unavailable: &'static str,
+    display: resources::Display,
+    free: resources::FreeSpace,
     game: Option<Game>,
     /// The name of the last game and when it ended, because people save a clip after they left.
     left: Option<(String, i64)>,
@@ -153,6 +157,9 @@ impl Control {
             recording: false,
             paused: false,
             asleep: false,
+            unavailable:"",
+            display: resources::Display::default(),
+            free: resources::FreeSpace::default(),
             game: None,
             left: None,
             ring: None,
@@ -177,6 +184,11 @@ impl Control {
             shot_timer:None,
             shot_workers:Arc::new(()),
         }
+    }
+
+    pub fn suspended(mut self,blocked:bool)->Self{
+        self.asleep=blocked;
+        self
     }
 
     pub fn run(mut self, acts: Receiver<Act>) {
@@ -278,16 +290,19 @@ impl Control {
                 self.update();
             }
             Act::Screens => {
+                self.display.invalidate();
                 self.last_region=None;
                 self.shot_timer=None;
                 self.alert_until = now() + 6 * SECOND;
                 self.update();
             }
             Act::Sleep(on) => {
+                self.display.invalidate();
                 self.shot_timer=None;
                 if on {self.last_region=None;}
                 self.asleep = on;
-                self.next_try = now() + 2 * SECOND;
+                self.next_try = if on {0} else {now() + SECOND/5};
+                self.alert_until=now()+3*SECOND;
                 self.update();
             }
             Act::BusyKeys(k) => self.busy_keys = k,
@@ -298,6 +313,7 @@ impl Control {
 
     /// Looks for a game that began or ended.
     fn look(&mut self) {
+        if self.asleep {return;}
         if let Some(g) = &self.game
             && !g.is_running()
         {
@@ -306,6 +322,7 @@ impl Control {
             self.game = None;
             self.live.game.store(0, Relaxed);
         }
+        if self.game.as_ref().is_some_and(|g|g.is_in_front()) {return;}
         if let Some(g) = game::in_front()
             && self.game.as_ref().is_none_or(|old| old.window != g.window)
         {
@@ -320,14 +337,19 @@ impl Control {
     }
 
     /// What should be filmed right now, if anything.
-    fn wanted(&self) -> Option<Wanted> {
+    fn wanted(&mut self) -> Option<Wanted> {
+        self.unavailable="";
         let on = self.recording || (self.replay && (self.c.replay.run != Run::InGame || self.game.is_some()));
         if self.asleep || !on {
             return None;
         }
         match &self.c.video.target {
             Target::Game => self.game.as_ref().map(|g| Wanted::Window(g.window)),
-            Target::Screen(id) => Some(Wanted::Screen(gpu::screens().into_iter().find(|s| s.1.id == *id).map_or_else(gpu::main_monitor, |s| s.0))),
+            Target::Screen(id) => {
+                let monitor=self.display.get(id);
+                if monitor.is_none() { self.unavailable = disconnected(); }
+                monitor
+            }
             Target::Auto => {
                 let current = self.session.as_ref().map(|s| s.wanted.monitor()).filter(|m| gpu::info(*m).is_some());
                 let game = self.game.as_ref().filter(|g| g.is_in_front()).map(|g| Wanted::Window(g.window).monitor());
@@ -388,8 +410,8 @@ impl Control {
     fn bits(&self) -> i64 {
         let video = match &self.session {
             Some(s) => s.about.bits,
-            None => match gpu::screens().iter().find(|s| s.1.main) {
-                Some((_, s)) => crate::session::preview(&self.c, (s.width, s.height)).1,
+            None => match gpu::info(gpu::main_monitor()) {
+                Some((r,_,_)) => crate::session::preview(&self.c, ((r.right-r.left) as u32,(r.bottom-r.top) as u32)).1,
                 None => 30_000_000,
             },
         };
@@ -531,6 +553,10 @@ impl Control {
                 } else {
                     if self.c.video.target == Target::Game && self.game.is_none() {
                         return failed(tr("Игра не найдена, а записывать можно только её окно", "No game was found, and only its window may be recorded"));
+                    }
+                    if self.asleep{return failed(tr("Экран недоступен","Screen is unavailable"));}
+                    if let Target::Screen(id)=&self.c.video.target && self.display.get(id).is_none(){
+                        return failed(disconnected());
                     }
                     self.recording = true;
                     self.next_try = 0;
@@ -697,8 +723,7 @@ impl Control {
                 Some(Wanted::Window(g.window))
             }
             (Target::Screen(id),ShotMode::Default)=>{
-                let m=gpu::screens().into_iter().find(|s|s.1.id==*id).ok_or_else(||tr("Выбранный монитор отключён","Selected monitor is disconnected").to_owned())?;
-                Some(Wanted::Screen(m.0))
+                Some(self.display.get(id).ok_or_else(||disconnected().to_owned())?)
             }
             _=>None
         };
@@ -827,7 +852,11 @@ impl Control {
     }
 
     fn show_light(&mut self) {
-        let (light, text) = if self.recording {
+        let (light, text) = if !self.unavailable.is_empty() {
+            (Light::Waiting,self.unavailable)
+        } else if self.asleep {
+            (Light::Waiting,tr("захват приостановлен","capture suspended"))
+        } else if self.recording {
             (Light::Recording, if self.paused { tr("запись на паузе", "recording paused") } else { tr("идёт запись", "recording") })
         } else if self.failures >= 3 {
             (Light::Trouble, tr("запись не работает", "recording does not work"))
@@ -850,6 +879,7 @@ impl Control {
         let mut s = Status {
             replay: self.replay,
             waiting: self.replay && self.session.is_none(),
+            unavailable:self.unavailable.to_owned(),
             recording: self.recording,
             pending_settings: self.pending.is_some(),
             paused: self.paused,
@@ -870,7 +900,7 @@ impl Control {
             clips: self.clips,
             can_repeat:self.last_region.is_some(),
             capture_in_ms:self.shot_timer.map_or(0,|(at,_)|((at-now()).max(0) as u64).div_ceil(10_000) as u32),
-            disk_free: crate::free_space(&self.c.output.folder).unwrap_or(0),
+            disk_free: self.free.latest(&self.c.output.folder),
             ..Default::default()
         };
         if let Some(x) = &self.session {
@@ -901,6 +931,10 @@ impl Control {
         let (card, encoders) = diag::encoders(main);
         Devices { screens: screens.into_iter().map(|s| s.1).collect(), microphones: sound::devices(true), outputs: sound::devices(false), encoders, card }
     }
+}
+
+fn disconnected()->&'static str{
+    tr("Выбранный монитор отключён","Selected monitor is disconnected")
 }
 
 static OPEN: std::sync::Mutex<Option<fn(&[String])>> = std::sync::Mutex::new(None);
