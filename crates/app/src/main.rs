@@ -159,7 +159,14 @@ fn engine(again: bool) -> Result<(), String> {
     let bridge = handle.clone();
     let _ = std::thread::Builder::new().name("integrations".into()).stack_size(1 << 19).spawn(move || {
         let mut hub = Hub::new(Box::new(Bridge(bridge)));
-        while let Ok(c) = changed.recv() {
+        loop{
+            let c=if hub.watching(){
+                match changed.recv_timeout(Duration::from_secs(8)){
+                    Ok(c)=>c,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{hub.expire();continue;}
+                    Err(_)=>break,
+                }
+            }else if let Ok(c)=changed.recv(){c}else{break};
             let c = changed.try_iter().last().unwrap_or(c);
             autostart(c.autostart);
             hub.apply(&c);

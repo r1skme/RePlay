@@ -491,6 +491,7 @@ impl Config {
             h.before = h.before.clamp(2, 60);
             h.after = h.after.clamp(1, 30);
         }
+        if self.integrations.api.port==0{self.integrations.api.port=Api::default().port;}
         self.share.limit_mb = self.share.limit_mb.clamp(4, 4000);
         self.notices.sound = self.notices.sound.min(100);
     }

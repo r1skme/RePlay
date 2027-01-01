@@ -26,11 +26,12 @@ pub trait Recorder: Send + Sync {
 
 struct Shared {
     settings: Mutex<Integrations>,
+    game_keys: Mutex<[String; 2]>,
     recorder: Box<dyn Recorder>,
     games: Mutex<Games>,
     begin: Instant,
     /// Notes about the files in the games, and when the games wrote last.
-    notes: Mutex<[String; 3]>,
+    notes: Mutex<[String; 4]>,
     heard: Mutex<[Option<Instant>; 3]>,
 }
 
@@ -46,6 +47,8 @@ pub struct Hub {
     server: Option<Server>,
     league: Option<Arc<AtomicBool>>,
     was_on: [bool; 2],
+    port: u16,
+    language: Option<replay_core::config::Lang>,
 }
 
 /// 32 letters that nobody can guess.
@@ -67,20 +70,40 @@ impl Hub {
     pub fn new(recorder: Box<dyn Recorder>) -> Self {
         let shared = Shared {
             settings: Default::default(),
+            game_keys: Default::default(),
             recorder,
             games: Default::default(),
             begin: Instant::now(),
             notes: Default::default(),
             heard: Default::default(),
         };
-        Hub { shared: Arc::new(shared), server: None, league: None, was_on: [false; 2] }
+        Hub { shared: Arc::new(shared), server: None, league: None, was_on: [false; 2], port: 0, language: None }
     }
 
     /// Starts what is on and ends what is off.
     pub fn apply(&mut self, c: &Config) {
         let i = c.integrations.clone();
-        *self.shared.settings.lock().unwrap() = i.clone();
-        let wants_server = (i.cs2.on || i.dota2.on || i.api.on) && !i.api.token.is_empty();
+        let previous = std::mem::replace(&mut *self.shared.settings.lock().unwrap(), i.clone());
+        let wants_server = i.cs2.on || i.dota2.on || (i.api.on && !i.api.token.is_empty());
+        let refresh = self.port != i.api.port || previous.api.token != i.api.token || self.language != Some(c.lang) || self.server.is_none();
+        self.port = i.api.port;
+        self.language = Some(c.lang);
+        if self.was_on[0] != i.cs2.on || self.was_on[1] != i.dota2.on || previous.lol.on != i.lol.on {
+            let mut games = self.shared.games.lock().unwrap();
+            let mut heard = self.shared.heard.lock().unwrap();
+            if self.was_on[0] != i.cs2.on {
+                games.cs2 = Default::default();
+                heard[0] = None;
+            }
+            if self.was_on[1] != i.dota2.on {
+                games.dota2 = Default::default();
+                heard[1] = None;
+            }
+            if previous.lol.on != i.lol.on {
+                games.league = Default::default();
+                heard[2] = None;
+            }
+        }
         if !wants_server || self.server.as_ref().is_some_and(|s| s.port != i.api.port) {
             self.server = None;
         }
@@ -95,22 +118,43 @@ impl Hub {
                 }
             }
         }
+        self.shared.notes.lock().unwrap()[3] = if !i.api.on {
+            String::new()
+        } else if i.api.token.is_empty() {
+            tr("Задайте ключ управления", "Set a control key").into()
+        } else {
+            trouble.clone().unwrap_or_else(|| format!("{} · 127.0.0.1:{}", tr("Доступно", "Listening"), i.api.port))
+        };
         for (n, (title, on)) in [(Title::Cs2, i.cs2.on), (Title::Dota2, i.dota2.on)].into_iter().enumerate() {
-            let note = match on {
-                true => match steam::install(title, i.api.port, &i.api.token) {
-                    _ if trouble.is_some() => trouble.clone().unwrap(),
-                    Ok(Put::NotFound) => tr("Игра не найдена в Steam", "The game was not found in Steam").into(),
-                    Ok(Put::Written) => tr("Готово. Если игра открыта, перезапустите её", "Ready. Restart the game if it is running").into(),
-                    Ok(Put::Already) => tr("Готово, жду игру", "Ready, waiting for the game").into(),
-                    Err(e) => e.to_string(),
-                },
-                false => {
-                    if self.was_on[n] {
-                        steam::remove(title);
+            if on == self.was_on[n] && (!on || !refresh) {
+                continue;
+            }
+            let mut key = String::new();
+            let note = if !on {
+                if self.was_on[n] {
+                    steam::remove(title);
+                }
+                String::new()
+            } else if let Some(why) = &trouble {
+                // Do not point a game at a port owned by another application.
+                why.clone()
+            } else {
+                match steam::install(title, i.api.port, &i.api.token) {
+                    Ok((state, token)) => {
+                        key = token;
+                        match state {
+                            Put::NotFound => tr("Игра не найдена в Steam", "The game was not found in Steam").into(),
+                            Put::Written => tr("Файл GSI готов. Перезапустите игру.", "GSI file ready. Restart the game.").into(),
+                            Put::Already => tr("Файл GSI готов. Ждём игру.", "GSI file ready. Waiting for the game.").into(),
+                        }
                     }
-                    String::new()
+                    Err(e) => e.to_string(),
                 }
             };
+            let changed = std::mem::replace(&mut self.shared.game_keys.lock().unwrap()[n], key.clone()) != key;
+            if changed || previous.api.port != i.api.port {
+                self.shared.heard.lock().unwrap()[n] = None;
+            }
             self.was_on[n] = on;
             self.shared.notes.lock().unwrap()[n] = note;
         }
@@ -118,9 +162,13 @@ impl Hub {
             (true, None) => {
                 let stop = Arc::new(AtomicBool::new(false));
                 let (shared, s) = (self.shared.clone(), stop.clone());
-                let _ = std::thread::Builder::new().name("league".into()).stack_size(1 << 18).spawn(move || shared.watch_league(&s));
-                self.league = Some(stop);
-                self.shared.notes.lock().unwrap()[2] = tr("Готово, жду игру", "Ready, waiting for the game").into();
+                match std::thread::Builder::new().name("league".into()).stack_size(1 << 18).spawn(move || shared.watch_league(&s)) {
+                    Ok(_) => {
+                        self.league = Some(stop);
+                        self.shared.notes.lock().unwrap()[2] = tr("Ждём начало матча", "Waiting for a match").into();
+                    }
+                    Err(e) => self.shared.notes.lock().unwrap()[2] = e.to_string(),
+                }
             }
             (false, Some(stop)) => {
                 stop.store(true, Ordering::Relaxed);
@@ -130,6 +178,25 @@ impl Hub {
             _ => {}
         }
         self.shared.report();
+    }
+    pub fn watching(&self) -> bool {
+        self.was_on.iter().any(|&on| on) || self.league.is_some()
+    }
+    /// The existing integration worker does this only while a game is enabled.
+    pub fn expire(&self) {
+        let mut changed = false;
+        {
+            let mut heard = self.shared.heard.lock().unwrap();
+            for t in heard.iter_mut() {
+                if t.is_some_and(|t| t.elapsed() >= Duration::from_secs(70)) {
+                    *t = None;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.shared.report();
+        }
     }
 }
 
@@ -141,15 +208,15 @@ impl Drop for Hub {
     }
 }
 
-const KEYS: [&str; 3] = ["cs2", "dota2", "lol"];
+const KEYS: [&str; 4] = ["cs2", "dota2", "lol", "api"];
 
 impl Shared {
     fn report(&self) {
         let (notes, heard) = (self.notes.lock().unwrap(), self.heard.lock().unwrap());
-        let list = (0..3)
+        let list = (0..KEYS.len())
             .filter(|n| !notes[*n].is_empty())
             .map(|n| {
-                let fresh = heard[n].is_some_and(|t| t.elapsed() < Duration::from_secs(70));
+                let fresh = heard.get(n).is_some_and(|v| v.is_some_and(|t| t.elapsed() < Duration::from_secs(70)));
                 (KEYS[n].to_string(), if fresh { tr("Игра на связи", "The game is connected").to_string() } else { notes[n].clone() })
             })
             .collect();
@@ -172,9 +239,20 @@ impl Shared {
         let i = self.settings.lock().unwrap().clone();
         let token = &i.api.token;
         if let Some(game) = c.path.strip_prefix("/gsi/") {
+            let n = match game {
+                "cs2" if i.cs2.on => 0,
+                "dota2" if i.dota2.on => 1,
+                _ => return (404, "{}".into()),
+            };
+            if c.method != "POST" || !c.origin.is_empty() {
+                return (403, "{}".into());
+            }
             let Ok(v) = serde_json::from_slice::<serde_json::Value>(&c.body) else { return (400, "{}".into()) };
-            if token.is_empty() || v["auth"]["token"].as_str() != Some(token) {
-                return (401, "{}".into());
+            {
+                let keys = self.game_keys.lock().unwrap();
+                if keys[n].is_empty() || v["auth"]["token"].as_str() != Some(&keys[n]) {
+                    return (401, "{}".into());
+                }
             }
             let t = self.now();
             let moments = {
@@ -185,7 +263,7 @@ impl Shared {
                     _ => return (404, "{}".into()),
                 }
             };
-            self.hear(if game == "cs2" { 0 } else { 1 });
+            self.hear(n);
             for m in moments {
                 self.recorder.moment(m);
             }
@@ -229,13 +307,20 @@ impl Shared {
                 if name.is_empty() {
                     name = league("/liveclientdata/activeplayername").and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
                 }
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 self.hear(2);
                 let h = self.settings.lock().unwrap().lol.clone();
+                if !h.on {
+                    return;
+                }
                 let moments = self.games.lock().unwrap().league.read(events, &name, self.now(), &h);
                 for m in moments {
                     self.recorder.moment(m);
                 }
-            } else if !name.is_empty() {
+            } else if !name.is_empty() && !stop.load(Ordering::Relaxed) {
+                self.heard.lock().unwrap()[2] = None;
                 name.clear();
                 self.games.lock().unwrap().league = Default::default();
                 self.report();
@@ -307,12 +392,20 @@ mod tests {
         assert!(send(port, &format!("POST /v1/record HTTP/1.1\r\nAuthorization: Bearer {token}"), "").starts_with("HTTP/1.1 409"));
 
         // The game is off: its news are refused. Turned on without Steam, they are taken.
-        let news = |kills: i32, token: &str| format!(r#"{{"provider":{{"steamid":"1"}},"auth":{{"token":"{token}"}},"map":{{"name":"de_nuke","mode":"competitive","phase":"live","round":1}},"player":{{"steamid":"1","match_stats":{{"kills":{kills}}}}}}}"#);
+        let news = |kills: i32, token: &str| {
+            format!(
+                r#"{{"provider":{{"steamid":"1"}},"auth":{{"token":"{token}"}},"map":{{"name":"de_nuke","mode":"competitive","phase":"live","round":1}},"player":{{"steamid":"1","match_stats":{{"kills":{kills}}}}}}}"#
+            )
+        };
         assert!(send(port, "POST /gsi/cs2 HTTP/1.1", &news(0, &token)).starts_with("HTTP/1.1 404"));
         hub.shared.settings.lock().unwrap().cs2.on = true;
+        let game_key = new_token();
+        hub.shared.game_keys.lock().unwrap()[0] = game_key.clone();
+        assert!(send(port, "POST /gsi/cs2 HTTP/1.1", &news(0, &token)).starts_with("HTTP/1.1 401"));
+        assert!(send(port, &format!("POST /v1/record HTTP/1.1\r\nAuthorization: Bearer {game_key}"), "").starts_with("HTTP/1.1 401"));
         assert!(send(port, "POST /gsi/cs2 HTTP/1.1", &news(0, "wrong")).starts_with("HTTP/1.1 401"));
         for kills in 0..=3 {
-            assert!(send(port, "POST /gsi/cs2 HTTP/1.1", &news(kills, &token)).starts_with("HTTP/1.1 200"));
+            assert!(send(port, "POST /gsi/cs2 HTTP/1.1", &news(kills, &game_key)).starts_with("HTTP/1.1 200"));
         }
         let all: Vec<Moment> = moments.try_iter().collect();
         assert_eq!(all.iter().map(|m| m.save).collect::<Vec<_>>(), [false, false, true]);
@@ -321,5 +414,29 @@ mod tests {
         hub.apply(&c);
         std::thread::sleep(Duration::from_millis(100));
         assert!(TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_err(), "the port is closed");
+    }
+
+    #[test]
+    fn occupied_port_has_no_game_key_and_stale_connections_expire() {
+        let (tell, _) = channel();
+        let mut hub = Hub::new(Box::new(Fake(tell)));
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = Config::default();
+        config.integrations.api.port = taken.local_addr().unwrap().port();
+        config.integrations.cs2.on = true;
+        hub.apply(&config);
+        assert!(hub.watching());
+        assert!(hub.server.is_none());
+        assert!(hub.shared.game_keys.lock().unwrap()[0].is_empty());
+        assert!(hub.shared.notes.lock().unwrap()[0].contains(&config.integrations.api.port.to_string()));
+        drop(taken);
+        hub.apply(&config);
+        assert!(hub.server.is_some());
+        hub.shared.heard.lock().unwrap()[0] = Some(Instant::now() - Duration::from_secs(71));
+        hub.expire();
+        assert!(hub.shared.heard.lock().unwrap()[0].is_none());
+        config.integrations.cs2.on = false;
+        hub.apply(&config);
+        assert!(!hub.watching() && hub.server.is_none());
     }
 }
