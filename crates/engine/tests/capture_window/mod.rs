@@ -101,4 +101,30 @@ pub fn exercise(c: &mut Config, home: &std::path::Path) {
     assert_eq!(info.sound.len(), 3);
     assert!(matches!(info.sound[1].title.as_str(), "Window app" | "Приложение окна"));
     assert!((1.4..3.5).contains(&info.seconds), "{:.2}", info.seconds);
+    // The window has disappeared, so a future packet will never arrive.
+    // Queued saves must keep the outstanding replay across an immediate stop.
+    assert!(end.held_secs>0.5);
+    assert_eq!(ask(&Command::Save{seconds:Some(1),title:Some("Last window".into())}).unwrap(),Answer::Done);
+    assert_eq!(ask(&Command::Replay).unwrap(),Answer::Done);
+    until("pending save before replay stops",5,|s|!s.replay && s.clips==first+3);
+    let sealed=clips(&c.output.folder).into_iter().find(|n|n.contains("Last window")).unwrap();
+    let clip=replay_av::Reader::open(&c.output.folder.join(sealed)).unwrap().info().clone();
+    assert!(clip.seconds>=0.5 && clip.width==480 && clip.height==270);
+}
+
+pub fn at_exit(c:&mut Config,home:&std::path::Path)->impl FnOnce()+use<>{
+    let (send,receive)=mpsc::channel();
+    let (control,rx)=mpsc::channel();
+    let worker=std::thread::spawn(move||pattern(send,rx));
+    let key=receive.recv_timeout(Duration::from_secs(4)).unwrap();
+    c.output.folder=home.join("on-exit");
+    c.video.target=Target::Window(key);
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    if !status().replay{assert_eq!(ask(&Command::Replay).unwrap(),Answer::Done);}
+    until("on exit replay",6,|s|s.width==480 && s.held_secs>1.2);
+    move||{
+        let _=control.send(Action::Finish);
+        worker.join().unwrap();
+    }
 }

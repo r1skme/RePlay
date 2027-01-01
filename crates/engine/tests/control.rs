@@ -238,6 +238,11 @@ fn a_whole_evening() {
     assert_eq!(failed.clips,10);
     assert!(failed.held_secs>=kept.held_secs);
     assert_eq!(std::fs::read(&blocked).unwrap(),b"untouched");
+    let autosaved=home.join("last-highlight");
+    c.output.folder=autosaved.clone();
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    handle.tell(Act::Moment(Moment{text:"Late ace".into(),began:0.25,before:2,after:25,save:true}));
     c.video.target=Target::Region{screen:monitor.id,crop:Crop{display:(monitor.width+100,monitor.height),..crop}};
     c.save().unwrap();
     assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
@@ -249,7 +254,14 @@ fn a_whole_evening() {
     assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
     assert!(matches!(ask(&Command::Record).unwrap(),Answer::Failed{..}));
     assert!(matches!(ask(&Command::Shot{region:false}).unwrap(),Answer::Failed{..}));
+    until("incomplete highlight before switch",6,|s|s.clips==11);
+    let late=clips(&autosaved).into_iter().find(|n|n.contains("Late ace")).unwrap();
+    let info=replay_av::Reader::open(&autosaved.join(late)).unwrap().info().clone();
+    assert_eq!((info.width,info.height),(320,180));
+    assert!(info.seconds>1.);
     capture_window::exercise(&mut c,&home);
+    let close=capture_window::at_exit(&mut c,&home);
+    handle.tell(Act::Moment(Moment{text:"Exit marker".into(),began:0.2,before:1,after:25,save:true}));
     ask(&Command::Quit).unwrap();
     c.output.folder=original;
     let focused_list=clips(&focused);
@@ -267,6 +279,11 @@ fn a_whole_evening() {
         }
     }
     engine.join().unwrap();
+    close();
+    let folder=home.join("on-exit");
+    let name=clips(&folder).into_iter().find(|n|n.contains("Exit marker")).unwrap();
+    let saved=replay_av::Reader::open(&folder.join(name)).unwrap().info().clone();
+    assert!(saved.seconds>0.8 && saved.width==480 && saved.height==270);
     // Highlights have names of their own, but the folder is that of the game.
     assert_eq!(clips(&c.output.folder), ["Desktop"]);
     c.output.folder.push("Desktop");

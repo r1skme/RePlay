@@ -210,7 +210,8 @@ impl Control {
             } else {
                 4000
             };
-            let rest=self.shot_timer.map_or(rest, |(at,_)|rest.min(((at-now()).max(0) as u64).div_ceil(10_000)));
+            let deadline=self.shot_timer.map(|(at,_)|at).into_iter().chain(self.highlight.as_ref().map(|h|h.until)).min();
+            let rest=deadline.map_or(rest, |at|rest.min(((at-now()).max(0) as u64).div_ceil(10_000)));
             match acts.recv_timeout(Duration::from_millis(rest)) {
                 Ok(Act::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(a) => self.act(a),
@@ -223,6 +224,7 @@ impl Control {
                     self.trouble(&why,"");
                 }
             }
+            if self.highlight.as_ref().is_some_and(|h|now()>=h.until){self.finish_highlight();}
             if now() - ticked >= SECOND * 4 / 10 {
                 ticked = now();
                 self.look();
@@ -234,6 +236,7 @@ impl Control {
 
     fn stop(&mut self) {
         self.session = None;
+        self.finish_highlight();
         if self.recording {
             self.store(Msg::StopRecord);
         }
@@ -424,12 +427,7 @@ impl Control {
             self.ring = None;
             self.plan_ring();
         }
-        if self.highlight.as_ref().is_some_and(|h| t >= h.until) {
-            let h = self.highlight.take().unwrap();
-            let seconds = (t - h.from) as f64 / SECOND as f64;
-            let title = format!("{} - {}", self.title(), h.text);
-            self.save(Some(seconds), title,None);
-        }
+        if self.highlight.as_ref().is_some_and(|h| t >= h.until) {self.finish_highlight();}
         let reactions = self.live.reactions.load(Relaxed);
         if reactions != std::mem::replace(&mut self.reactions, reactions) && self.c.integrations.reactions {
             self.moment(Moment { text: tr("Реакция", "Reaction").into(), began: 0.0, before: 0, after: 0, save: false });
@@ -438,6 +436,7 @@ impl Control {
     }
 
     fn plan_ring(&mut self) {
+        if !self.replay{self.finish_highlight();}
         let wanted = self.replay.then(|| store::plan(&self.c, self.bits()));
         let key = |s: &Option<Settings>| s.as_ref().map(|s| (s.keep_secs, s.place.clone(), s.max_bytes));
         // With Auto the place depends on the bit rate, which is only known once something is filmed.
@@ -557,6 +556,7 @@ impl Control {
     fn end_session(&mut self) {
         if let Some(mut s) = self.session.take() {
             s.stop();
+            self.finish_highlight();
             self.live.clear_meters();
             if self.easier==0 { self.slow_told=false; }
             crate::full_speed(false);
@@ -877,6 +877,13 @@ impl Control {
         self.show_light();
     }
 
+    fn finish_highlight(&mut self){
+        if let Some(h)=self.highlight.take(){
+            let seconds=(now()-h.from) as f64/SECOND as f64;
+            self.save(Some(seconds),h.text,None);
+        }
+    }
+
     fn moment(&mut self, m: Moment) {
         if self.session.is_none() {
             return;
@@ -888,14 +895,16 @@ impl Control {
         let t = now();
         let from = t - ((m.began + m.before as f64) * SECOND as f64) as i64;
         let until = t + m.after as i64 * SECOND;
+        let text=format!("{} - {}",self.title(),m.text);
+        if self.highlight.as_ref().is_some_and(|h|t>h.until){self.finish_highlight();}
         match &mut self.highlight {
             // A better moment follows at once: both go into one clip, and the last one gives the name.
             Some(h) => {
                 h.from = h.from.min(from);
-                h.until = until;
-                h.text = m.text;
+                h.until = h.until.max(until);
+                h.text = text;
             }
-            None => self.highlight = Some(Highlight { from, until, text: m.text }),
+            None => self.highlight = Some(Highlight { from, until, text }),
         }
     }
 

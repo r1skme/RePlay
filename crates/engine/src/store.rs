@@ -182,9 +182,7 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
                 self.make_room();
             }
         }
-        for s in std::mem::take(&mut self.waiting) {
-            self.save(s);
-        }
+        self.finish_requests();
         self.stop_recording();
         self.ring = None;
         if let Some((send, thread)) = self.savers.take() {
@@ -193,12 +191,18 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
         }
     }
 
+    /// No future packet can help once the old ring is detached or trimmed.
+    /// Acquire snapshots while its packet references are still valid.
+    fn finish_requests(&mut self){
+        for save in std::mem::take(&mut self.waiting){self.save(save);}
+    }
+
     fn take(&mut self, m: Msg) {
         match m {
             Msg::SourceChanged=>{
                 // Complete earlier hotkeys before dropping references to the
                 // previous target. Existing saved clips are never modified.
-                for s in std::mem::take(&mut self.waiting){self.save(s);}
+                self.finish_requests();
                 self.markers.clear();
                 self.stats.markers.store(0,Ordering::Relaxed);
                 self.ring=None;
@@ -208,6 +212,7 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
                 self.count();
             }
             Msg::Start => {
+                self.finish_requests();
                 self.format = None;
                 self.early.clear();
             }
@@ -229,10 +234,12 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
             }
             Msg::Packet(p) => self.packet(p),
             Msg::Ring(None) => {
+                self.finish_requests();
                 self.ring = None;
                 self.count();
             }
             Msg::Ring(Some(s)) => {
+                if self.ring.is_some(){self.finish_requests();}
                 let place=s.place.clone();
                 if let Some(r)=&mut self.ring {
                     if let Err(e)=r.reconfigure(s){
