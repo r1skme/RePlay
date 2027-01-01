@@ -18,6 +18,7 @@ struct SystemTime {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetLocalTime(t: *mut SystemTime);
+    fn MoveFileW(from: *const u16, to: *const u16) -> i32;
     fn FileTimeToSystemTime(file: *const [u32; 2], t: *mut SystemTime) -> i32;
     fn SystemTimeToTzSpecificLocalTime(zone: *const core::ffi::c_void, utc: *const SystemTime, local: *mut SystemTime) -> i32;
 }
@@ -108,4 +109,70 @@ mod tests {
         assert_eq!(clean(" ... "), "_");
         assert_eq!(clean("Ведьмак 3: Дикая Охота"), "Ведьмак 3 Дикая Охота");
     }
+}
+
+
+/// Stage a new file next to its destination. A cancelled or failed job can
+/// remove only its own temporary file, never a clip owned by another job.
+pub struct Pending {
+    path: PathBuf,
+    to: PathBuf,
+    published: bool,
+}
+
+impl Pending {
+    pub fn new(to: &Path) -> std::io::Result<Self> {
+        use std::io::{Error, ErrorKind};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static ID: AtomicU64 = AtomicU64::new(0);
+        if to.try_exists()? {
+            return Err(Error::from(ErrorKind::AlreadyExists));
+        }
+        for _ in 0..128 {
+            let id = ID.fetch_add(1, Ordering::Relaxed);
+            let path = to.with_file_name(format!(".replay-{}-{}-{id}.partial", std::process::id(), unix_ms()));
+            match std::fs::File::create_new(&path) {
+                Ok(_) => return Ok(Self { path, to: to.to_owned(), published: false }),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(Error::from(ErrorKind::AlreadyExists))
+    }
+
+    pub fn path(&self) -> &Path { &self.path }
+
+    pub fn publish(mut self) -> std::io::Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        // MoveFileW refuses to replace an existing destination, even if
+        // another process created it between new() and publish().
+        let from = wide(&self.path);
+        let to = wide(&self.to);
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 { return Err(std::io::Error::last_os_error()); }
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.published { let _ = std::fs::remove_file(&self.path); }
+    }
+}
+
+#[test]
+fn concurrent_exports_never_replace_a_finished_file() {
+    let to = std::env::temp_dir().join(format!("replay-экспорт-{}-{}.mp4", std::process::id(), unix_ms()));
+    let first = Pending::new(&to).unwrap();
+    let second = Pending::new(&to).unwrap();
+    let staging = second.path().to_owned();
+    std::fs::write(first.path(), b"first").unwrap();
+    std::fs::write(second.path(), b"second").unwrap();
+    first.publish().unwrap();
+    assert!(second.publish().is_err());
+    assert!(!staging.exists());
+    assert!(Pending::new(&to).is_err());
+    assert_eq!(std::fs::read(&to).unwrap(), b"first");
+    std::fs::remove_file(to).unwrap();
 }

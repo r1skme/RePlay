@@ -5,6 +5,7 @@ mod remix;
 pub use remix::can_copy;
 use remix::{audio_only, remix};
 use crate::encode::RATE;
+use replay_core::files::Pending;
 use crate::sys::*;
 use crate::*;
 use replay_core::config::{CodecWish, Container, Quality, SoundCodec};
@@ -27,13 +28,15 @@ pub fn extract_sound(clip: &Path, track: usize, title: &str) -> Result<PathBuf> 
     let aac = unsafe { (*r.stream(stream).codecpar).codec_id } == AV_CODEC_ID_AAC;
     let name = format!("{} - {title}", clip.file_stem().unwrap_or_default().to_string_lossy());
     let to = replay_core::files::free(clip.parent().unwrap_or(Path::new("")), &name, if aac { "m4a" } else { "mka" });
-    let mut m = Muxer::begin(&to, if aac { "ipod" } else { "matroska" }, 0)?;
+    let output = Pending::new(&to)?;
+    let mut m = Muxer::begin(output.path(), if aac { "ipod" } else { "matroska" }, 0)?;
     m.copy_stream(&r, stream)?;
     m.start(if aac { &[("movflags", "+faststart")] } else { &[] })?;
     while let Some(p) = r.read()? {
         m.copy(&p, 0, 0.0)?;
     }
     m.finish()?;
+    output.publish()?;
     Ok(to)
 }
 
@@ -73,8 +76,9 @@ pub fn cut(parts: &[Part], to: &Path, container: Container, progress: Progress) 
         Container::Mkv => "matroska",
         Container::Mov => "mov",
     };
+    let output = Pending::new(to)?;
     let work = || -> Result<()> {
-        let mut m = Muxer::begin(to, name, 0)?;
+        let mut m = Muxer::begin(output.path(), name, 0)?;
         let streams: Vec<usize> = r.video.into_iter().chain(r.sound.iter().copied()).collect();
         for s in &streams {
             m.copy_stream(&r, *s)?;
@@ -132,11 +136,9 @@ pub fn cut(parts: &[Part], to: &Path, container: Container, progress: Progress) 
         }
         m.finish()
     };
-    let result = work();
-    if result.is_err() {
-        let _ = std::fs::remove_file(to);
-    }
-    result
+    work()?;
+    output.publish()?;
+    Ok(())
 }
 
 fn same_streams(a: &Reader, b: &Reader) -> bool {
@@ -305,10 +307,13 @@ pub fn render(r: &Render, progress: Progress) -> Result<u64> {
         return Err(Error::new("nothing to save"));
     }
     if r.parts.iter().any(|p| p.path == r.to) { return Err(Error::new("source and destination are the same")); }
+    let output = Pending::new(&r.to)?;
+    let staged = Render { to: output.path().to_owned(), ..r.clone() };
+    let r = &staged;
     if audio_only(r)? {
-        let result = remix(r, progress);
-        if result.is_err() { let _ = std::fs::remove_file(&r.to); }
-        return result;
+        let size = remix(r, progress)?;
+        output.publish()?;
+        return Ok(size);
     }
     let mut bits = if r.most_bytes > 0 {
         let total = r.most_bytes as f64 * 8.0 * 0.96 / seconds;
@@ -320,19 +325,15 @@ pub fn render(r: &Render, progress: Progress) -> Result<u64> {
         return Err(Error::new(replay_core::tr("Клип слишком длинный для такого размера файла", "The clip is too long for a file of this size")));
     }
     for attempt in 0..4 {
-        let result = render_once(r, bits, progress);
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&r.to);
-            return Err(e);
-        }
+        render_once(r, bits, progress)?;
         let size = std::fs::metadata(&r.to)?.len();
         if r.most_bytes == 0 || size <= r.most_bytes {
+            output.publish()?;
             return Ok(size);
         }
         replay_core::log!("Attempt {attempt}: {size} bytes instead of {}", r.most_bytes);
         bits = (bits as f64 * r.most_bytes as f64 / size as f64 * 0.94) as i64;
     }
-    let _ = std::fs::remove_file(&r.to);
     Err(Error::new(replay_core::tr("Не получилось уложиться в размер", "The file could not be made small enough")))
 }
 
@@ -754,6 +755,8 @@ pub fn gif(parts: &[Part], to: &Path, width: u32, fps: u32, progress: Progress) 
     let info = Reader::open(&parts.first().ok_or(Error::new("nothing to save"))?.path)?.info().clone();
     let width = width.min(info.width) & !1;
     let height = (width as u64 * info.height as u64 / info.width.max(1) as u64) as u32 & !1;
+    let output = Pending::new(to)?;
+    let to = output.path();
     let about = format!("video_size={width}x{height}:pix_fmt=nv12:time_base=1/{fps}:pixel_aspect=1/1:colorspace=bt709:range=tv");
     unsafe {
         // Every moment shares one good palette, and only what moves is stored.
@@ -816,10 +819,9 @@ pub fn gif(parts: &[Part], to: &Path, width: u32, fps: u32, progress: Progress) 
         };
         let result = work();
         (f.avfilter_graph_free)(&mut g);
-        if result.is_err() {
-            let _ = std::fs::remove_file(to);
-        }
-        result
+        let size = result?;
+        output.publish()?;
+        Ok(size)
     }
 }
 

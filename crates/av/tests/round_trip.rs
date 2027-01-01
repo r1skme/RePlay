@@ -159,11 +159,13 @@ fn montages() {
     assert!(list[0].abs() < 0.02 && (58..=62).contains(&list.len()), "{} from {}", list.len(), list[0]);
     assert_eq!(info.sound.len(), 2);
 
+    std::fs::remove_file(&out).unwrap();
     // Two parts joined.
     cut(&[part(0.0, 1.0, 1.0), part(2.0, 3.0, 1.0)], &out, Container::Mp4, &mut |_| true).unwrap();
     let info = Reader::open(&out).unwrap().info().clone();
     assert!((1.95..=2.05).contains(&info.seconds), "{}", info.seconds);
     assert_eq!(times(&out).len(), 120);
+    std::fs::remove_file(&out).unwrap();
 
     // Encoded again: standing, slow motion, another rate, and not larger than allowed.
     for (shape, speed, fps, most) in [(Shape::Fill(0.5), 0.5, 30, 0u64), (Shape::Blur, 2.0, 60, 0), (Shape::Bars, 1.0, 60, 200_000)] {
@@ -200,6 +202,8 @@ fn montages() {
         let mut sound = Vec::new();
         s.next(4800, &mut sound).unwrap();
         assert!(sound.iter().any(|x| x.abs() > 0.3), "silence");
+        drop(s);
+        std::fs::remove_file(&out).unwrap();
     }
     // Cancelling leaves no file.
     assert!(cut(&[part(0.0, 3.0, 1.0)], &out, Container::Mp4, &mut |_| false).is_err());
@@ -321,6 +325,11 @@ fn volume_edit_preserves_each_encoded_picture_and_marker() {
     source.next(4800, &mut samples).unwrap();
     let max = samples.into_iter().map(f32::abs).fold(0., f32::max);
     assert!((0.15..0.27).contains(&max), "peak {max}");
+    drop(source);
+    let original_bytes = std::fs::read(&out).unwrap();
+    assert!(render(&job, &mut |_| true).is_err());
+    assert_eq!(std::fs::read(&out).unwrap(), original_bytes);
+    std::fs::remove_file(&out).unwrap();
     assert!(render(&job, &mut |_| false).is_err());
     assert!(!out.exists());
     let same = Render { to: path.clone(), ..job };
