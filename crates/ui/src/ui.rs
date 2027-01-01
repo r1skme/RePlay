@@ -1,6 +1,7 @@
 //! Buttons, switches, lists and text fields. A page is a function that draws them every time something changes, and asks
 //! each one on the spot whether it was used. Between changes nothing runs.
 
+mod typing;
 use crate::canvas::*;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -643,7 +644,7 @@ impl<'a> Ui<'a> {
     }
 
     fn input(&mut self,id:Id,r:Rect,text:&mut String,hint:&str,secret:bool)->bool{
-        let visible=|value:&str|if secret{"•".repeat(value.encode_utf16().count())}else{String::new()};
+        let visible=|value:&str|if secret{"•".repeat(typing::units(value,true))}else{String::new()};
         let t = self.touch(id, r);
         if self.enabled {
             self.s.order.push(id);
@@ -652,119 +653,38 @@ impl<'a> Ui<'a> {
             self.s.pointer = Pointer::Text;
         }
         let inner = r.pad(11.0, 0.0);
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        let mut wide = wide;
         let editing = self.enabled && (self.s.edit.id == id || (self.s.focus == id && self.s.by_keyboard));
         if editing && self.s.edit.id != id {
-            self.s.edit = Edit { id, caret: wide.len(), anchor: 0, shift: 0.0 };
+            self.s.edit = Edit { id, caret: text.len(), anchor: 0, shift: 0.0 };
         }
         if t.pressed {
             let shift = if self.s.edit.id == id { self.s.edit.shift } else { 0.0 };
             let mask=visible(text);
             let n = self.c.letter_at(if secret{&mask}else{text}, Style::Body, self.i.mouse.0 - inner.x + shift);
             self.s.focus = id;
+            let n = typing::from_hit(text,n,secret);
             self.s.edit = Edit { id, caret: n, anchor: n, shift };
             if t.double {
-                (self.s.edit.anchor, self.s.edit.caret) = (0, wide.len());
+                (self.s.edit.anchor, self.s.edit.caret) = (0, text.len());
             }
         } else if t.held && self.s.edit.id == id && !self.i.double {
             let d = self.dragged();
             if d.0.abs() > 2.0 {
                 let mask=visible(text);
-                self.s.edit.caret = self.c.letter_at(if secret{&mask}else{text}, Style::Body, self.i.mouse.0 - inner.x + self.s.edit.shift);
+                self.s.edit.caret = typing::from_hit(text,self.c.letter_at(if secret{&mask}else{text}, Style::Body, self.i.mouse.0 - inner.x + self.s.edit.shift),secret);
             }
         }
         let editing = self.enabled && self.s.edit.id == id;
         let mut changed = false;
         if editing {
             self.s.text_wanted = true;
-            let e = &mut self.s.edit;
-            (e.caret, e.anchor) = (e.caret.min(wide.len()), e.anchor.min(wide.len()));
-            let mut replace = |e: &mut Edit, wide: &mut Vec<u16>, with: &[u16]| {
-                let (a, b) = (e.caret.min(e.anchor), e.caret.max(e.anchor));
-                wide.splice(a..b, with.iter().copied());
-                (e.caret, e.anchor) = (a + with.len(), a + with.len());
-                changed = true;
-            };
-            for (k, shift, ctrl) in &self.i.keys {
-                let word = |wide: &[u16], mut n: usize, forward: bool| {
-                    let space = |u: u16| u == 32;
-                    if forward {
-                        while n < wide.len() && !space(wide[n]) {
-                            n += 1;
-                        }
-                        while n < wide.len() && space(wide[n]) {
-                            n += 1;
-                        }
-                    } else {
-                        while n > 0 && space(wide[n - 1]) {
-                            n -= 1;
-                        }
-                        while n > 0 && !space(wide[n - 1]) {
-                            n -= 1;
-                        }
-                    }
-                    n
-                };
-                let chosen = (e.caret.min(e.anchor), e.caret.max(e.anchor));
-                match VIRTUAL_KEY(*k) {
-                    VK_LEFT | VK_RIGHT | VK_HOME | VK_END => {
-                        let n = match VIRTUAL_KEY(*k) {
-                            VK_LEFT if *ctrl => word(&wide, e.caret, false),
-                            VK_RIGHT if *ctrl => word(&wide, e.caret, true),
-                            VK_LEFT if chosen.0 != chosen.1 && !shift => chosen.0,
-                            VK_RIGHT if chosen.0 != chosen.1 && !shift => chosen.1,
-                            VK_LEFT => e.caret.saturating_sub(1),
-                            VK_RIGHT => (e.caret + 1).min(wide.len()),
-                            VK_HOME => 0,
-                            _ => wide.len(),
-                        };
-                        e.caret = n;
-                        if !shift {
-                            e.anchor = n;
-                        }
-                    }
-                    VK_BACK | VK_DELETE => {
-                        if chosen.0 == chosen.1 {
-                            e.anchor = match (VIRTUAL_KEY(*k) == VK_BACK, *ctrl) {
-                                (true, true) => word(&wide, e.caret, false),
-                                (true, false) => e.caret.saturating_sub(1),
-                                (false, true) => word(&wide, e.caret, true),
-                                (false, false) => (e.caret + 1).min(wide.len()),
-                            };
-                        }
-                        if e.caret != e.anchor {
-                            replace(e, &mut wide, &[]);
-                        }
-                    }
-                    VIRTUAL_KEY(0x41) if *ctrl => (e.anchor, e.caret) = (0, wide.len()),
-                    VIRTUAL_KEY(c @ (0x43 | 0x58)) if *ctrl && !secret && chosen.0 != chosen.1 => {
-                        let _ = replay_engine::picture::copy_text(&String::from_utf16_lossy(&wide[chosen.0..chosen.1]));
-                        if c == 0x58 {
-                            replace(e, &mut wide, &[]);
-                        }
-                    }
-                    VIRTUAL_KEY(0x56) if *ctrl => {
-                        if let Some(t) = crate::window::pasted() {
-                            let clean: Vec<u16> = t.chars().filter(|c| !c.is_control()).take(2000).collect::<String>().encode_utf16().collect();
-                            replace(e, &mut wide, &clean);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if !self.i.text.is_empty() {
-                let typed: Vec<u16> = self.i.text.encode_utf16().collect();
-                replace(e, &mut wide, &typed);
-            }
-            if changed {
-                *text = String::from_utf16_lossy(&wide);
-            }
+            changed = self.s.edit.update(text,self.i,secret);
             if self.i.key(VK_RETURN) || self.i.key(VK_ESCAPE) {
                 (self.s.edit.id, self.s.focus) = (0, 0);
             }
         }
         let mask=visible(text);
+        let column = |at:usize|typing::units(&text[..at],secret);
         let text=if secret{&mask}else{&*text};
         self.c.fill(r, 6.0, if self.t.dark { self.t.back } else { self.t.panel });
         self.c.stroke(r, 6.0, 1.0, if editing { self.t.accent } else { self.t.line.mix(self.t.muted, if t.hot { 0.4 } else { 0.0 }) });
@@ -774,13 +694,13 @@ impl<'a> Ui<'a> {
         }
         let mut shift = 0.0;
         if editing {
-            let caret = self.c.place_of(text, Style::Body, self.s.edit.caret);
+            let caret = self.c.place_of(text, Style::Body, column(self.s.edit.caret));
             let e = &mut self.s.edit;
             e.shift = e.shift.min(caret).max(caret - inner.w + 2.0).max(0.0);
             shift = e.shift;
             let (a, b) = (e.caret.min(e.anchor), e.caret.max(e.anchor));
             if a != b {
-                let (x1, x2) = (self.c.place_of(text, Style::Body, a), self.c.place_of(text, Style::Body, b));
+                let (x1, x2) = (self.c.place_of(text, Style::Body, column(a)), self.c.place_of(text, Style::Body, column(b)));
                 self.c.fill(rect(inner.x + x1 - shift, r.y + 7.0, x2 - x1, r.h - 14.0), 2.0, self.t.accent.fade(0.35));
             }
             self.c.fill(rect(inner.x + caret - shift, r.y + 8.0, 1.3, r.h - 16.0), 0.0, self.t.text);
@@ -797,7 +717,7 @@ impl<'a> Ui<'a> {
     pub fn focus_text(&mut self, id: Id, text: &str) {
         self.s.focus = id;
         self.s.by_keyboard = false;
-        self.s.edit = Edit { id, caret: text.encode_utf16().count(), anchor: 0, shift: 0.0 };
+        self.s.edit = Edit { id, caret: text.len(), anchor: 0, shift: 0.0 };
         self.s.again = true;
     }
 
