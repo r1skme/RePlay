@@ -9,7 +9,7 @@ use crate::sound::{self, Live};
 use crate::store::{self, Event, Msg, Record, Save, Store};
 use crate::{diag, picture, shot};
 use replay_core::config::{Action, Config, Method, Run, Size, Source, Target};
-use replay_core::ipc::{Answer, Command, Devices, Status};
+use replay_core::ipc::{Answer, Command, Devices, Status, Selection, ShotMode};
 use replay_core::moment::Moment;
 use replay_core::ring::{Place, Settings};
 use replay_core::{SECOND, files, i18n, log, paths, tr};
@@ -120,6 +120,9 @@ pub struct Control {
     alert_until: i64,
     usage: (i64, i64, f32),
     reactions: u32,
+    last_region: Option<Selection>,
+    shot_timer: Option<(i64,ShotMode)>,
+    shot_workers: Arc<()>,
 }
 
 impl Control {
@@ -164,6 +167,9 @@ impl Control {
             alert_until: 0,
             usage: (0, 0, 0.0),
             reactions: 0,
+            last_region:None,
+            shot_timer:None,
+            shot_workers:Arc::new(()),
         }
     }
 
@@ -181,10 +187,18 @@ impl Control {
             } else {
                 4000
             };
+            let rest=self.shot_timer.map_or(rest, |(at,_)|rest.min(((at-now()).max(0) as u64).div_ceil(10_000)));
             match acts.recv_timeout(Duration::from_millis(rest)) {
                 Ok(Act::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Ok(a) => self.act(a),
                 Err(RecvTimeoutError::Timeout) => {}
+            }
+            if let Some((at,mode))=self.shot_timer && now()>=at {
+                self.shot_timer=None;
+                // Never fire a stale timer after a suspended or locked session.
+                if !self.asleep && now()-at<SECOND*2 && let Err(why)=self.shot(mode){
+                    self.trouble(&why,"");
+                }
             }
             if now() - ticked >= SECOND * 4 / 10 {
                 ticked = now();
@@ -227,6 +241,14 @@ impl Control {
                     Action::Marker => Command::Marker { text: None },
                     Action::Shot => Command::Shot { region: false },
                     Action::ShotRegion => Command::Shot { region: true },
+                    Action::ShotWindow=>Command::Capture{mode:ShotMode::Window,delay_ms:0},
+                    Action::ShotAll=>Command::Capture{mode:ShotMode::All,delay_ms:0},
+                    Action::ShotRepeat=>Command::Capture{mode:ShotMode::Again,delay_ms:0},
+                    Action::ShotMarkup=>Command::Capture{mode:ShotMode::Markup,delay_ms:0},
+                    Action::ShotPin=>Command::Capture{mode:ShotMode::Pin,delay_ms:0},
+                    Action::ShotText=>Command::Capture{mode:ShotMode::Text,delay_ms:0},
+                    Action::ShotScroll=>Command::Capture{mode:ShotMode::Scroll,delay_ms:0},
+                    Action::ShotTimer=>if self.shot_timer.is_some(){Command::CancelCapture}else{Command::Capture{mode:ShotMode::Default,delay_ms:3000}},
                     Action::Mic => Command::Mic,
                     Action::Share => Command::Share { path: None },
                     Action::Open => {
@@ -247,10 +269,14 @@ impl Control {
                 self.update();
             }
             Act::Screens => {
+                self.last_region=None;
+                self.shot_timer=None;
                 self.alert_until = now() + 6 * SECOND;
                 self.update();
             }
             Act::Sleep(on) => {
+                self.shot_timer=None;
+                if on {self.last_region=None;}
                 self.asleep = on;
                 self.next_try = now() + 2 * SECOND;
                 self.update();
@@ -538,7 +564,23 @@ impl Control {
                 self.tone(Tone::Mark);
                 self.notice(Mark::Info, tr("Метка поставлена", "Marker set"), "", None);
             }
-            Command::Shot { region } => self.shot(region),
+            Command::Shot { region } => {
+                if let Err(why)=self.shot(if region{ShotMode::Area}else{ShotMode::Default}){return failed(&why);}
+            }
+            Command::Capture{mode,delay_ms}=>{
+                if self.asleep {return failed(tr("Экран недоступен","Screen is unavailable"));}
+                if mode==ShotMode::Again && self.last_region.is_none(){return failed(tr("Сначала выделите область","Select a region first"));}
+                if delay_ms==0 {
+                    if let Err(why)=self.shot(mode){return failed(&why);}
+                }else{
+                    self.shot_timer=Some((now()+i64::from(delay_ms.min(30_000))*10_000,mode));
+                }
+            }
+            Command::CancelCapture=>self.shot_timer=None,
+            Command::Remember{selection}=>{
+                if !selection.valid(){return failed(tr("Неверная область","Invalid region"));}
+                self.last_region=Some(selection);
+            }
             Command::Mic => {
                 let mic = self.c.audio.tracks.iter().any(|t| t.source == Source::Mic && t.on);
                 if !mic {
@@ -605,48 +647,55 @@ impl Control {
         self.update();
     }
 
-    fn shot(&mut self, region: bool) {
-        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-        let monitor = if region {
-            // The part is chosen with the mouse, so its screen counts.
-            unsafe {
-                let mut p = Default::default();
-                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
-                windows::Win32::Graphics::Gdi::MonitorFromPoint(p, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY)
+    fn shot(&mut self,mode:ShotMode)->Result<(),String>{
+        if self.asleep {return Err(tr("Экран недоступен","Screen is unavailable").into());}
+        if Arc::strong_count(&self.shot_workers)>=3 {
+            return Err(tr("Предыдущий снимок ещё обрабатывается","Previous screenshot is still processing").into());
+        }
+        let target=match (&self.c.video.target,mode){
+            (Target::Game,ShotMode::Default)=>{
+                let g=self.game.as_ref().ok_or_else(||tr("Игра не найдена. Выбран режим «Только игра».","No game found in Game only mode.").to_owned())?;
+                Some(Wanted::Window(g.window))
             }
-        } else if front.is_invalid() {
-            gpu::main_monitor()
-        } else {
-            Wanted::Window(front).monitor()
+            (Target::Screen(id),ShotMode::Default)=>{
+                let m=gpu::screens().into_iter().find(|s|s.1.id==*id).ok_or_else(||tr("Выбранный монитор отключён","Selected monitor is disconnected").to_owned())?;
+                Some(Wanted::Screen(m.0))
+            }
+            _=>None
         };
-        // Only the game may be seen: then this is true for pictures as well.
-        let wanted = match (&self.c.video.target, &self.game) {
-            (Target::Game, Some(g)) if !region => Wanted::Window(g.window),
-            _ => Wanted::Screen(monitor),
-        };
-        let (c, title, frame, handle) = (self.c.clone(), self.title(), self.outside.frame, self.handle.clone());
-        let wanted = SendWanted(wanted);
-        let _ = std::thread::Builder::new().name("shot".into()).spawn(move || {
-            let wanted = wanted;
-            let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-            let fail = |why: String| handle.tell(Act::Store(Event::Failed { what: tr("Скриншот не получился", "No screenshot"), why }));
-            let mut s = match shot::take(wanted.0, c.shots.cursor && !region) {
-                Ok(s) => s,
-                Err(e) => return fail(e.message()),
+        let (c,title,frame,handle)=(self.c.clone(),self.title(),self.outside.frame,self.handle.clone());
+        let previous=self.last_region;
+        let guard=self.shot_workers.clone();
+        std::thread::Builder::new().name("shot".into()).spawn(move||{
+            let _limit=guard;
+            crate::keep_com();
+            let fail=|why:String| handle.tell(Act::Store(Event::Failed{what:tr("Скриншот не получился","No screenshot"),why}));
+            let (mut s,origin)=match shot::capture(mode,target,previous,c.shots.cursor){
+                Ok(answer)=>answer,
+                Err(why)=>return fail(why),
             };
-            if region || c.shots.annotate {
-                let origin = gpu::info(wanted.0.monitor()).map_or((0,0),|i| (i.0.left,i.0.top));
-                if let Err(e) = frame(if region { "--region" } else { "--markup" }, &title, &s, origin) {
-                    fail(e.to_string());
-                }
+            let window=match mode {
+                ShotMode::Area=>Some("--region"),
+                ShotMode::Markup=>Some("--region-edit"),
+                ShotMode::Pin=>Some("--region-pin"),
+                ShotMode::Text=>Some("--region-text"),
+                ShotMode::Scroll=>Some("--region-scroll"),
+                _ if c.shots.annotate=>Some("--markup"),
+                _=>None
+            };
+            if let Some(window)=window{
+                if let Err(e)=frame(window,&title,&s,origin){fail(e.to_string());}
                 return;
             }
-            notice::play(Tone::Shot, c.notices.sound);
-            match shot::keep(&mut s, &c, &title) {
-                Ok(path) => handle.tell(Act::Store(Event::Shot { path, copied: c.shots.clipboard })),
-                Err(e) => fail(e.to_string()),
+            match shot::keep(&mut s,&c,&title){
+                Ok(path)=>{
+                    notice::play(Tone::Shot,c.notices.sound);
+                    handle.tell(Act::Store(Event::Shot{path,copied:c.shots.clipboard}));
+                }
+                Err(e)=>fail(e.to_string()),
             }
-        });
+        }).map_err(|e|e.to_string())?;
+        Ok(())
     }
 
     fn event(&mut self, e: Event) {
@@ -777,6 +826,8 @@ impl Control {
             problem: self.problem.clone(),
             integrations: self.integrations.clone(),
             clips: self.clips,
+            can_repeat:self.last_region.is_some(),
+            capture_in_ms:self.shot_timer.map_or(0,|(at,_)|((at-now()).max(0) as u64).div_ceil(10_000) as u32),
             disk_free: crate::free_space(&self.c.output.folder).unwrap_or(0),
             ..Default::default()
         };
@@ -812,8 +863,6 @@ impl Control {
 
 static OPEN: std::sync::Mutex<Option<fn(&[String])>> = std::sync::Mutex::new(None);
 
-struct SendWanted(Wanted);
-unsafe impl Send for SendWanted {}
 
 fn name_of(path: &std::path::Path) -> String {
     path.file_stem().unwrap_or_default().to_string_lossy().into_owned()

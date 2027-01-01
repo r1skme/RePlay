@@ -97,6 +97,7 @@ struct Job {
 impl Session {
     /// `faster` makes the encoder work less per picture, after it was too slow.
     pub fn start(c: &Config, wanted: Wanted, game: &str, faster: u32, store: Sender<Msg>, live: Arc<Live>) -> Result<Self, String> {
+        let _coordinates=crate::gpu::physical_pixels();
         let text = |step: &'static str| move |e: windows::core::Error| format!("{step}: {} ({:#010x})", e.message(), e.code().0);
         let gpu = Gpu::open(wanted.monitor()).map_err(text("Direct3D"))?;
         if c.video.priority {
@@ -191,6 +192,7 @@ impl Session {
         let film = Film { guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
         let (s, done) = (stop.clone(), finish(&end, &stop));
         threads.push(spawn("film", move || {
+            let _coordinates=crate::gpu::physical_pixels();
             let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
             let _class = crate::task_class("Capture");
             if let Some(why) = film.run(&s) {

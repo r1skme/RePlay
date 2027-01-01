@@ -41,9 +41,13 @@ fn main() {
     let word = |n: usize| words.get(n).cloned().unwrap_or_default();
     let done = match word(0).as_str() {
         "--engine" => is_complete().and_then(|_| engine(word(1) == "--again")),
-        "--region" | "--markup" | "--pin" => {
+        "--region" | "--region-edit" | "--region-text" | "--region-pin" | "--region-scroll" | "--markup" | "--pin" => {
             replay_engine::shot::receive(std::io::stdin().lock()).map_err(|e|e.to_string()).and_then(|(s,origin)| match word(0).as_str() {
-                "--region"=>region::run(s,origin,word(1)),
+                "--region"=>region::run(s,origin,word(1),ipc::ShotMode::Area),
+                "--region-edit"=>region::run(s,origin,word(1),ipc::ShotMode::Markup),
+                "--region-text"=>region::run(s,origin,word(1),ipc::ShotMode::Text),
+                "--region-pin"=>region::run(s,origin,word(1),ipc::ShotMode::Pin),
+                "--region-scroll"=>region::run(s,origin,word(1),ipc::ShotMode::Scroll),
                 "--pin"=>replay_ui::annotate::pin(s),
                 _=>replay_ui::annotate::run(s,word(1)),
             })

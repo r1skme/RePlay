@@ -12,6 +12,26 @@ pub fn pipe_name() -> String {
     format!(r"\\.\pipe\RePlay-{user}{test}")
 }
 
+/// Only explicit screenshot commands can capture other displays or the focused window.
+#[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ShotMode { Default, Screen, Window, All, Area, Again, Markup, Pin, Text, Scroll }
+
+#[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
+pub struct Selection {
+    pub origin:(i32,i32),
+    pub size:(u32,u32),
+    pub area:(u32,u32,u32,u32),
+}
+
+impl Selection {
+    pub fn valid(&self) -> bool {
+        let (x,y,w,h)=self.area;
+        w>0 && h>0 && x.checked_add(w).is_some_and(|r|r<=self.size.0)
+        && y.checked_add(h).is_some_and(|b|b<=self.size.1)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Command {
@@ -23,6 +43,9 @@ pub enum Command {
     Replay,
     Marker { text: Option<String> },
     Shot { region: bool },
+    Capture { mode: ShotMode, delay_ms:u32 },
+    CancelCapture,
+    Remember { selection: Selection },
     Mic,
     Share { path: Option<PathBuf> },
     /// The settings changed.
@@ -89,6 +112,8 @@ pub struct Status {
     pub integrations: Vec<(String, String)>,
     /// Changes when a new clip is there.
     pub clips: u32,
+    pub can_repeat: bool,
+    pub capture_in_ms: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]

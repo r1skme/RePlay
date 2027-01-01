@@ -1,7 +1,7 @@
 //! Runs the whole recorder the way the program does, and talks to it through its pipe. Needs `REPLAY_AV`.
 
 use replay_core::config::*;
-use replay_core::ipc::{Answer, Command, Status, ask};
+use replay_core::ipc::{Answer, Command, Status, ShotMode, Selection,ask};
 use replay_core::moment::Moment;
 use replay_engine::control::{self, Act, Control, Light, Outside};
 use replay_engine::pipe::Server;
@@ -122,6 +122,11 @@ fn a_whole_evening() {
     assert_eq!(ask(&Command::Reload).unwrap(), Answer::Done);
     until("15 FPS", 5, |s| s.fps == 15 && s.held_secs > 0.5);
 
+    assert_eq!(ask(&Command::Capture{mode:ShotMode::Screen,delay_ms:3000}).unwrap(),Answer::Done);
+    assert!(status().capture_in_ms>0);
+    assert_eq!(ask(&Command::CancelCapture).unwrap(),Answer::Done);
+    assert_eq!(status().capture_in_ms,0);
+    assert!(matches!(ask(&Command::Capture{mode:ShotMode::Again,delay_ms:0}).unwrap(),Answer::Failed{..}));
     assert_eq!(ask(&Command::Shot { region: false }).unwrap(), Answer::Done);
     until("the screenshot", 8, |s| s.clips == 5);
     assert_eq!(ask(&Command::Shot { region: true }).unwrap(), Answer::Done);
@@ -133,6 +138,15 @@ fn a_whole_evening() {
     let opened = OPENED.lock().unwrap()[0].clone();
     assert_eq!(opened[0], "--region");
 
+    {
+        let _scope=replay_engine::gpu::physical_pixels();
+        let r=replay_engine::gpu::info(replay_engine::gpu::main_monitor()).unwrap().0;
+        let selection=Selection{origin:(r.left,r.top),size:((r.right-r.left)as u32,(r.bottom-r.top)as u32),area:(11,10,85,62)};
+        assert_eq!(ask(&Command::Remember{selection}).unwrap(),Answer::Done);
+    }
+    assert!(status().can_repeat);
+    assert_eq!(ask(&Command::Capture{mode:ShotMode::Again,delay_ms:120}).unwrap(),Answer::Done);
+    until("the delayed selection",8,|s|s.clips==6);
     ask(&Command::Quit).unwrap();
     engine.join().unwrap();
     // Highlights have names of their own, but the folder is that of the game.
@@ -142,6 +156,10 @@ fn a_whole_evening() {
     println!("  > {list:#?}");
     assert_eq!(list.iter().filter(|n| n.ends_with(".mp4")).count(), 4);
     assert_eq!(list.iter().filter(|n| n.contains("Four kills")).count(), 1);
+    assert!(list.iter().filter(|n|n.ends_with(".png")).any(|n|{
+        let (w,h,_)=replay_engine::picture::load(&c.output.folder.join(n)).unwrap();
+        (w,h)==(85,62)
+    }));
     for n in list.iter().filter(|n| n.ends_with(".mp4")) {
         let i = replay_av::Reader::open(&c.output.folder.join(n)).unwrap().info().clone();
         println!("  > {n}: {:.2} s, {:?}", i.seconds, i.chapters);

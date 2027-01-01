@@ -5,7 +5,7 @@ use crate::canvas::*;
 use crate::ui::*;
 use crate::window::{self, App, Look, Waker};
 use replay_core::config::Config;
-use replay_core::ipc::{self, Command};
+use replay_core::ipc::{self, Command, Selection, ShotMode};
 use replay_core::{i18n, log, tr};
 use replay_engine::shot::{self, Shot};
 use std::cell::RefCell;
@@ -20,6 +20,12 @@ use windows::core::BOOL;
 /// Left, top, width and height in pixels of the picture.
 type Area = (u32, u32, u32, u32);
 
+struct Chosen {
+    shot: Shot,
+    mode: ShotMode,
+    selection: Selection,
+}
+
 pub struct Region {
     shot: Shot,
     c: Config,
@@ -30,8 +36,10 @@ pub struct Region {
     windows: Vec<Area>,
     from: Option<(f32, f32)>,
     done: bool,
-    mode: usize,
-    selected: Rc<RefCell<Option<(usize, Shot)>>>,
+    mode: ShotMode,
+    origin: (i32, i32),
+    above: bool,
+    selected: Rc<RefCell<Option<Chosen>>>,
     pub result: Option<std::io::Result<Option<PathBuf>>>,
 }
 
@@ -39,7 +47,9 @@ impl Region {
     pub fn new(shot: Shot, windows: Vec<Area>, c: Config, title: String, waker: Waker) -> Self {
         Region {
             shot,
-            mode: usize::from(c.shots.annotate),
+            mode: if c.shots.annotate { ShotMode::Markup } else { ShotMode::Area },
+            origin: (0, 0),
+            above: false,
             selected: Rc::default(),
             c,
             title,
@@ -69,9 +79,16 @@ impl Region {
             // Gone at once. Saving a large picture takes a moment.
             let _ = ShowWindow(self.waker.handle(), SW_HIDE);
         }
-        let mut part = crop(&self.shot, a);
-        if self.mode != 0 {
-            *self.selected.borrow_mut() = Some((self.mode, part));
+        let Some(mut part) = self.shot.part(a) else {
+            self.waker.close();
+            return;
+        };
+        let selection = Selection { origin: self.origin, size: (self.shot.width, self.shot.height), area: a };
+        if !self.waker.handle().is_invalid() && std::env::var_os("REPLAY_TEST_HIDDEN").is_none() {
+            let _ = ipc::ask(&Command::Remember { selection });
+        }
+        if self.mode != ShotMode::Area {
+            *self.selected.borrow_mut() = Some(Chosen { mode: self.mode, shot: part, selection });
             self.waker.close();
             return;
         }
@@ -88,15 +105,6 @@ impl Region {
         self.result = Some(kept);
         self.waker.close();
     }
-}
-
-fn crop(s: &Shot, (x, y, w, h): Area) -> Shot {
-    let mut pixels = Vec::with_capacity(w as usize * h as usize * 4);
-    for row in y..y + h {
-        let at = (row * s.width + x) as usize * 4;
-        pixels.extend_from_slice(&s.pixels[at..at + w as usize * 4]);
-    }
-    Shot { width: w, height: h, pixels }
 }
 
 impl App for Region {
@@ -121,25 +129,38 @@ impl App for Region {
         // Whole pixels, as they will be in the file.
         let most = (self.shot.width as f32, self.shot.height as f32);
         let mouse = ((ui.i.mouse.0 * scale).round().clamp(0.0, most.0), (ui.i.mouse.1 * scale).round().clamp(0.0, most.1));
-        if ui.i.key(VK_E) {
-            self.mode = if self.mode == 1 { 0 } else { 1 };
+        if ui.i.key(VK_TAB) {
+            self.above = !self.above;
         }
-        if ui.i.key(VK_P) {
-            self.mode = if self.mode == 2 { 0 } else { 2 };
+        let actions = [
+            (ShotMode::Area, VK_S, tr("S  Снимок", "S  Capture")),
+            (ShotMode::Markup, VK_E, tr("E  Редактор", "E  Edit")),
+            (ShotMode::Pin, VK_P, tr("P  Закрепить", "P  Pin")),
+            (ShotMode::Text, VK_T, tr("T  Текст", "T  Text")),
+            (ShotMode::Scroll, VK_W, tr("W  Прокрутка", "W  Scroll")),
+        ];
+        let w = 682.0f32.min(all.w - 12.);
+        let b = rect((all.w - w) / 2., if self.above { 20. } else { all.h - 100. }, w, 78.);
+        let toolbar = self.from.is_none() && all.h > 150. && all.w > 480.;
+        let f = (w - 16.) / actions.len() as f32;
+        let slot = |n: usize| rect(b.x + 8. + n as f32 * f, b.y + 36., f - 2., 33.);
+        for (n, (mode, key, _)) in actions.iter().enumerate() {
+            let t = if toolbar { ui.touch(id("choose mode", n), slot(n)) } else { Touch::default() };
+            if ui.i.key(*key) || t.clicked {
+                self.mode = *mode;
+            }
+            if t.hot {
+                ui.s.pointer = Pointer::Hand;
+            }
         }
-        if ui.i.key(VK_S) {
-            self.mode = 0;
-        }
-        if ui.i.key(VK_T) {
-            self.mode = 3;
-        }
-        if ui.i.pressed {
+        if ui.i.pressed && !(toolbar && b.has(ui.i.mouse)) {
             self.from = Some(mouse);
         }
         let drawn = self
             .from
             .map(|f| (f.0.min(mouse.0) as u32, f.1.min(mouse.1) as u32, (f.0 - mouse.0).abs() as u32, (f.1 - mouse.1).abs() as u32))
-            .filter(|a| a.2 >= 4 && a.3 >= 4);
+            .filter(|a| a.2 >= 4 || a.3 >= 4)
+            .map(|(x, y, w, h)| (x.min(self.shot.width - 1), y.min(self.shot.height - 1), w.max(1), h.max(1)));
         // A click without moving takes the window.
         let a = drawn.unwrap_or_else(|| self.under(mouse.0, mouse.1));
         if ui.i.key(VK_RETURN) || (ui.i.released && self.from.is_some()) {
@@ -179,20 +200,20 @@ impl App for Region {
             ui.c.stroke(zoom.inset(55.), 0., 1., hex(0xffffff));
             ui.c.text(rect(x, y + 121., 121., 26.), &format!("#{r:02X}{g:02X}{b:02X}"), Style::SmallStrong, DARK.text, Align::Centre);
         }
-        if self.from.is_none() && all.h > 150.0 {
-            let text = tr("Выделите область  ·  Щелчок — окно  ·  Esc — отмена", "Drag to select  ·  Click a window  ·  Esc to cancel");
-            let w = 564.0f32.min(all.w - 12.0);
-            let b = rect((all.w - w) / 2., if ui.i.mouse.1 > all.h - 118. { 20. } else { all.h - 100. }, w, 78.);
+        if toolbar && self.from.is_none() {
+            let text = tr(
+                "Выделите область или нажмите на окно  ·  Tab — перенести панель  ·  Esc — отмена",
+                "Drag to select or click a window  ·  Tab moves the controls  ·  Esc cancels",
+            );
             ui.c.fill(b, 10.0, hex(0x0B0C0D).fade(0.94));
-            ui.c.text(rect(b.x, b.y, w, 34.), text, Style::Body, hex(0xFFFFFF), Align::Centre);
-            let actions = [tr("S  Снимок", "S  Capture"), tr("E  Редактор", "E  Edit"), tr("P  Закрепить", "P  Pin"), tr("T  Текст", "T  Text")];
-            for (n, t) in actions.iter().enumerate() {
-                let f = (w - 16.) / 4.;
-                let tag = rect(b.x + 8. + n as f32 * f, b.y + 36., f - 2., 33.);
-                if self.mode == n {
-                    ui.c.fill(tag, 6., ui.t.accent);
+            ui.c.text(rect(b.x + 12., b.y, w - 24., 34.), text, Style::Body, hex(0xFFFFFF), Align::Centre);
+            for (n, (mode, _, label)) in actions.iter().enumerate() {
+                let tag = slot(n);
+                let on = *mode == self.mode;
+                if on || tag.has(ui.i.mouse) {
+                    ui.c.fill(tag, 6., if on { ui.t.accent } else { ui.t.raised });
                 }
-                ui.c.text(tag, t, Style::Strong, if self.mode == n { ui.t.on_accent } else { ui.t.text }, Align::Centre);
+                ui.c.text(tag, label, Style::Strong, if on { ui.t.on_accent } else { ui.t.text }, Align::Centre);
             }
         }
     }
@@ -233,7 +254,7 @@ fn windows_on(origin: (i32, i32), size: (u32, u32)) -> Vec<Area> {
 }
 
 /// Choose a part of a frozen frame. The full image is dropped before the editor starts.
-pub fn run(s: Shot, origin: (i32, i32), title: String) -> Result<(), String> {
+pub fn run(s: Shot, origin: (i32, i32), title: String, mode: ShotMode) -> Result<(), String> {
     let c = Config::load();
     i18n::set(c.lang);
     let (w, h) = (s.width, s.height);
@@ -252,14 +273,19 @@ pub fn run(s: Shot, origin: (i32, i32), title: String) -> Result<(), String> {
     window::run(look, move |waker| {
         let mut region = Region::new(s, list, c, label, waker);
         region.selected = selected;
+        region.origin = origin;
+        if mode != ShotMode::Area {
+            region.mode = mode;
+        }
         Box::new(region)
     })
     .map_err(|e| e.message())?;
     match result.take() {
         None => Ok(()),
-        Some((2, shot)) => crate::annotate::pin(shot),
-        Some((3, shot)) => crate::annotate::recognize(shot, title),
-        Some((_, shot)) => crate::annotate::run(shot, title),
+        Some(Chosen { mode: ShotMode::Pin, shot, .. }) => crate::annotate::pin(shot),
+        Some(Chosen { mode: ShotMode::Text, shot, .. }) => crate::annotate::recognize(shot, title),
+        Some(Chosen { mode: ShotMode::Scroll, shot, selection }) => crate::scroll::run(shot, selection, title),
+        Some(Chosen { shot, .. }) => crate::annotate::run(shot, title),
     }
 }
 

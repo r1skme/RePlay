@@ -15,6 +15,21 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::{MONITORINFOF_PRIMARY, USER_DEFAULT_SCREEN_DPI};
 use windows::core::{Error, Interface, Result};
 
+/// WGC textures and DXGI output coordinates are physical pixels. Tests and
+/// embedders may not have the application's per-monitor-V2 manifest.
+pub struct PhysicalPixels(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+pub fn physical_pixels()->PhysicalPixels{
+    use windows::Win32::UI::HiDpi::*;
+    PhysicalPixels(unsafe{SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)})
+}
+impl Drop for PhysicalPixels {
+    fn drop(&mut self){
+        if !self.0.0.is_null(){
+            let _ = unsafe {windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(self.0)};
+        }
+    }
+}
+
 /// The time of the performance counter in 100 ns units.
 pub fn now() -> i64 {
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};

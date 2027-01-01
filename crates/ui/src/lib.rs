@@ -10,6 +10,7 @@ pub mod library;
 pub mod link;
 pub mod player;
 pub mod region;
+pub mod scroll;
 pub mod settings;
 pub mod ui;
 pub mod updates;

@@ -1,5 +1,9 @@
 //! Screenshots: one picture of a screen, in the right colours even when the screen is HDR.
 
+mod select;
+pub mod stitch;
+pub use select::{again, capture, is_region};
+
 use crate::capture::{Got, Options, Signal, Source, Wanted};
 use crate::gpu::{Converter, Gpu, now};
 use crate::picture;
@@ -18,10 +22,14 @@ pub struct Shot {
 }
 
 pub fn take(wanted: Wanted, cursor: bool) -> Result<Shot> {
+    let _coordinates = crate::gpu::physical_pixels();
     by_card(wanted, cursor).or_else(|e| {
         replay_core::log!("Screenshot: {} ({:#010x})", e.message(), e.code().0);
         // A window-only shot must never fall back to the surrounding desktop.
-        match wanted { Wanted::Screen(_) => by_gdi(wanted), Wanted::Window(_) => Err(e) }
+        match wanted {
+            Wanted::Screen(_) => by_gdi(wanted),
+            Wanted::Window(_) => Err(e),
+        }
     })
 }
 
@@ -60,15 +68,20 @@ fn by_gdi(wanted: Wanted) -> Result<Shot> {
         let copied = BitBlt(dc, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY | CAPTUREBLT);
         let mut pixels = vec![0u8; (w * h * 4) as usize];
         let mut about = BITMAPINFO::default();
-        about.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        about.bmiHeader =
+            BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
         SelectObject(dc, old);
         let rows = GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr() as _), &mut about, DIB_RGB_COLORS);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
         copied?;
-        if rows != h { return Err(Error::from(E_FAIL)); }
-        for pixel in pixels.chunks_exact_mut(4) { pixel[3]=255; }
+        if rows != h {
+            return Err(Error::from(E_FAIL));
+        }
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
         Ok(Shot { width: w as u32, height: h as u32, pixels })
     }
 }
@@ -80,7 +93,7 @@ pub fn keep(s: &mut Shot, c: &Config, title: &str) -> std::io::Result<Option<Pat
         let folder = if c.output.by_game { c.output.folder.join(files::clean(title)) } else { c.output.folder.clone() };
         let extension = if c.shots.format == ShotFormat::Jpg { "jpg" } else { "png" };
         let p = files::new_path(&folder, title, extension)?;
-        let pending=files::Pending::new(&p)?;
+        let pending = files::Pending::new(&p)?;
         picture::save(pending.path(), s.width, s.height, &mut s.pixels).map_err(|e| std::io::Error::other(e.message()))?;
         pending.publish()?;
         path = Some(p);
@@ -95,13 +108,12 @@ pub fn keep(s: &mut Shot, c: &Config, title: &str) -> std::io::Result<Option<Pat
 /// Nothing is written to the screenshot folder or to disk on cancellation.
 pub fn forward(mode: &str, title: &str, s: &Shot, origin: (i32, i32)) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
-    let mut child = Command::new(std::env::current_exe()?)
-        .args([mode,title]).stdin(Stdio::piped()).spawn()?;
+    let mut child = Command::new(std::env::current_exe()?).args([mode, title]).stdin(Stdio::piped()).spawn()?;
     let stream = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
     send(stream, s, origin)
 }
 
-pub fn send(mut dst: impl std::io::Write, s: &Shot, origin: (i32,i32)) -> std::io::Result<()> {
+pub fn send(mut dst: impl std::io::Write, s: &Shot, origin: (i32, i32)) -> std::io::Result<()> {
     dst.write_all(b"RPS1")?;
     for n in [s.width as i32, s.height as i32, origin.0, origin.1] {
         dst.write_all(&n.to_le_bytes())?;
@@ -109,17 +121,17 @@ pub fn send(mut dst: impl std::io::Write, s: &Shot, origin: (i32,i32)) -> std::i
     dst.write_all(&s.pixels)
 }
 
-pub fn receive(mut src: impl std::io::Read) -> std::io::Result<(Shot, (i32,i32))> {
+pub fn receive(mut src: impl std::io::Read) -> std::io::Result<(Shot, (i32, i32))> {
     let mut b = [0; 20];
     src.read_exact(&mut b)?;
-    let n = |i: usize| i32::from_le_bytes(b[i..i+4].try_into().unwrap());
+    let n = |i: usize| i32::from_le_bytes(b[i..i + 4].try_into().unwrap());
     let (width, height) = (n(4) as u32, n(8) as u32);
-    if &b[..4]!=b"RPS1" || !picture::valid_size(width,height) {
+    if &b[..4] != b"RPS1" || !picture::valid_size(width, height) {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let mut pixels = vec![0; width as usize * height as usize * 4];
     src.read_exact(&mut pixels)?;
-    Ok((Shot {width, height, pixels}, (n(12),n(16))))
+    Ok((Shot { width, height, pixels }, (n(12), n(16))))
 }
 
 #[cfg(test)]
@@ -129,6 +141,7 @@ mod tests {
 
     #[test]
     fn both_ways_see_the_same_screen() {
+        let _coordinates = crate::gpu::physical_pixels();
         let begin = std::time::Instant::now();
         let a = by_card(Wanted::Screen(main_monitor()), false).unwrap();
         println!("  > {}x{} in {:?}", a.width, a.height, begin.elapsed());
@@ -142,13 +155,13 @@ mod tests {
 
     #[test]
     fn rejects_short_or_impossible_frames_before_allocating() {
-        let s=Shot{width:4,height:4,pixels:vec![0;63]};
-        let mut wire=Vec::new();
-        send(&mut wire,&s,(0,0)).unwrap();
+        let s = Shot { width: 4, height: 4, pixels: vec![0; 63] };
+        let mut wire = Vec::new();
+        send(&mut wire, &s, (0, 0)).unwrap();
         assert!(receive(&wire[..]).is_err());
-        for size in [0u32,16385,u32::MAX] {
+        for size in [0u32, 16385, u32::MAX] {
             wire[4..8].copy_from_slice(&size.to_le_bytes());
-            assert_eq!(receive(&wire[..]).err().unwrap().kind(),std::io::ErrorKind::InvalidData);
+            assert_eq!(receive(&wire[..]).err().unwrap().kind(), std::io::ErrorKind::InvalidData);
         }
     }
 }

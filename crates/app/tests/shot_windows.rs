@@ -68,6 +68,8 @@ fn frame_pipe_and_window_handoff() {
     for (mode, initial, key, next) in [
         ("--region", "RePlayRegion", Some(VK_E), "RePlayAnnotate"),
         ("--region", "RePlayRegion", Some(VK_P), "RePlayPinned"),
+        ("--region", "RePlayRegion", Some(VK_W), "RePlayScroll"),
+        ("--region", "RePlayRegion", Some(VK_T), "RePlayAnnotate"),
         ("--region", "RePlayRegion", None, ""),
         ("--markup", "RePlayAnnotate", None, ""),
         ("--pin", "RePlayPinned", None, ""),
