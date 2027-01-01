@@ -6,6 +6,7 @@ license-file.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde.workspace = true
 replay-core.workspace = true
 replay-av.workspace = true
 replay-engine.workspace = true

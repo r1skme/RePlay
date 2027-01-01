@@ -49,6 +49,7 @@ name = "replay-av"
 version = "0.1.0"
 dependencies = [
  "replay-core",
+ "serde",
 ]
 
 [[package]]
@@ -88,6 +89,7 @@ dependencies = [
  "replay-core",
  "replay-engine",
  "replay-integrations",
+ "serde",
  "serde_json",
  "windows",
  "windows-numerics",

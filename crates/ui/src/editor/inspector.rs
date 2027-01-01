@@ -1,0 +1,733 @@
+//! Keep the four editing tools visible. Export chooses stream copy, an
+//! audio remix or rendering by itself. File constraints live one click away.
+use super::*;
+
+struct Column {
+    x: f32,
+    y: f32,
+    width: f32,
+}
+
+impl Column {
+    fn row(&mut self, h: f32) -> Rect {
+        let r = rect(self.x, self.y, self.width, h);
+        self.y += h;
+        r
+    }
+
+    fn label(&mut self, ui: &Ui, name: &str) {
+        ui.text(self.row(27.), name, Style::Strong, ui.t.text);
+    }
+
+    fn note(&mut self, ui: &Ui, text: &str) {
+        self.y += ui.c.paragraph(self.x, self.y + 3., self.width, text, Style::Small, ui.t.muted) + 8.;
+    }
+
+    fn gap(&mut self, ui: &Ui) {
+        self.y += 14.;
+        ui.c.hair(self.x, self.y, self.width, 0., ui.t.line);
+        self.y += 12.;
+    }
+
+    fn toggle(&mut self, ui: &mut Ui, name: &str, label: &str, value: &mut bool) -> bool {
+        let r = self.row(36.);
+        ui.text(rect(r.x, r.y, r.w - 48., r.h), label, Style::Body, ui.t.text);
+        ui.toggle(id(name, 0), r, value)
+    }
+
+    fn slide(&mut self, ui: &mut Ui, key: Id, label: &str, text: &str, value: &mut f32, lo: f32, hi: f32) -> bool {
+        let r = self.row(23.);
+        ui.text(rect(r.x, r.y, r.w - 62., r.h), label, Style::Body, ui.t.text);
+        ui.c.text(r, text, Style::SmallStrong, ui.t.muted, Align::Right);
+        let slider = self.row(26.).pad(-6., 0.);
+        let changed = ui.slider(key, slider, value, lo, hi);
+        self.y += 4.;
+        changed
+    }
+
+    fn percent(&mut self, ui: &mut Ui, name: &str, label: &str, value: &mut f32, lo: f32, hi: f32) -> bool {
+        let text = format!("{:.0} %", *value * 100.);
+        let changed = self.slide(ui, id(name, 0), label, &text, value, lo, hi);
+        if changed {
+            *value = ((*value * 100.).round() / 100.).clamp(lo, hi);
+        }
+        changed
+    }
+
+    fn seconds(&mut self, ui: &mut Ui, key: Id, label: &str, value: &mut f64, max: f64) {
+        let mut f = *value as f32;
+        let text = format!("{} {}", decimal(f), tr("с", "s"));
+        if self.slide(ui, key, label, &text, &mut f, 0., max.max(0.01) as f32) {
+            *value = ((f * 10.).round() as f64 / 10.).clamp(0., max);
+        }
+    }
+
+    fn pick<T: Copy + PartialEq>(&mut self, ui: &mut Ui, name: &str, label: &str, options: &[(T, &str)], value: &mut T) {
+        self.label(ui, label);
+        let names: Vec<_> = options.iter().map(|(_, label)| label.to_string()).collect();
+        let current = options.iter().position(|(v, _)| v == value).unwrap_or(0);
+        if let Some(n) = ui.dropdown(id(name, 0), self.row(34.), &names, current) {
+            *value = options[n].0;
+        }
+        self.y += 8.;
+    }
+}
+
+fn decimal(x: f32) -> String {
+    let text = format!("{x:.1}");
+    if i18n::is_russian() { text.replace('.', ",") } else { text }
+}
+
+impl Editor {
+    pub(super) fn output(&self) -> ((u32, u32), f64) {
+        let i = self.first();
+        let fps = self.parts.iter().filter_map(|p| self.infos.get(&p.path)).map(|i| i.rate()).fold(1.0, f64::max);
+        let fps = if self.fps == 0 { fps.clamp(1., 500.) } else { self.fps as f64 };
+        let shape = self.shape(&i).max(0.01) as f64;
+        let short = i.width.min(i.height).max(2);
+        let short = if self.height == 0 { short } else { self.height.min(short) };
+        let even = |v: f64| ((v / 2.).round() as u32).clamp(1, 8192) * 2;
+        let mut size = if shape >= 1. { (even(short as f64 * shape), even(short as f64)) } else { (even(short as f64), even(short as f64 / shape)) };
+        if self.frame == Frame::Same && self.height == 0 {
+            size = (even(i.width as f64), even(i.height as f64));
+        }
+        if self.product == Product::Gif {
+            let width = self.gif_width.min(size.0);
+            return ((width, even(width as f64 / shape)), self.gif_fps as f64);
+        }
+        if self.bounded {
+            let seconds = length(&self.parts).max(0.01);
+            let bits = self.limit as f64 * 7_700_000. / seconds - if seconds > 180. { 64_000. } else { 96_000. };
+            return replay_av::size_for_bits(size, fps, bits.max(1.));
+        }
+        (size, fps)
+    }
+
+    pub(super) fn side(&mut self, ui: &mut Ui, s: &mut Shared, mut r: Rect, time: f64) {
+        let theme = ui.t;
+        ui.c.fill(r, 0., theme.panel);
+        ui.c.hair(r.x, r.y, 0., r.h, theme.line);
+        let mut top = r.take_top(52.).pad(14., 9.);
+        let first = self.first();
+        if ui.icon_button(id("save project", 0), top.take_right(32.), '\u{E74E}', tr("Сохранить проект · Ctrl+S", "Save project · Ctrl+S")) {
+            self.save_project(s);
+        }
+        if ui.icon_button(id("open project", 0), top.take_right(32.), '\u{E8DA}', tr("Открыть видео или проект · Ctrl+O", "Open video or project · Ctrl+O"))
+        {
+            self.pick_project(s);
+        }
+        let name = self.project.as_ref().unwrap_or(&first.path).file_stem().unwrap_or_default().to_string_lossy();
+        ui.text(top.pad(4., 0.), crate::library::without_date(name.trim_end_matches(".replay")), Style::Strong, theme.text);
+        let tabs = r.take_top(38.);
+        let panels = [
+            (Panel::Clip, tr("Клип", "Clip")),
+            (Panel::Audio, tr("Звук", "Audio")),
+            (Panel::Zoom, tr("Камера", "Camera")),
+            (Panel::Layers, tr("Слои", "Layers")),
+        ];
+        ui.c.hair(tabs.x, tabs.bottom() - 1., tabs.w, 0., theme.line);
+        for (n, (panel, label)) in panels.iter().enumerate() {
+            let w = (tabs.w - 20.) / 4.;
+            let cell = rect(tabs.x + 10. + w * n as f32, tabs.y, w, tabs.h);
+            let selected = self.panel == *panel;
+            if ui.button_on(id("inspector", n), cell.pad(1., 2.), label, None, Kind::Ghost, true) {
+                self.panel = *panel;
+                ui.s.again = true;
+            }
+            if selected {
+                ui.c.fill(rect(cell.x + 10., cell.bottom() - 2., w - 20., 2.), 1., theme.accent);
+            }
+        }
+
+        let mut bottom = r.take_bottom(104.).pad(16., 10.);
+        ui.c.hair(r.x, r.bottom(), r.w, 0., theme.line);
+        let settings = bottom.take_top(34.);
+        bottom.take_top(8.);
+        let save = bottom;
+        let active = self.panel as usize;
+        let scroll = ui.begin_scroll(id("inspector scroll", active), r, self.heights[active]);
+        let mut col = Column { x: r.x + 18., y: r.y + 13. - scroll, width: r.w - 36. };
+        if ui.i.pressed && r.has(ui.i.mouse) {
+            self.gesture = Some(self.snapshot());
+        }
+        let keyboard = (ui.is_editing() || ui.has_key_focus()) && (!ui.i.text.is_empty() || !ui.i.keys.is_empty());
+        let before = (keyboard || ui.i.released || ui.i.pressed || ui.i.down || ui.s.has_popup()).then(|| self.snapshot());
+        match self.panel {
+            Panel::Clip => self.clip_panel(ui, &mut col),
+            Panel::Audio => self.audio_panel(ui, &mut col, time),
+            Panel::Zoom => self.zoom_panel(ui, &mut col, time),
+            Panel::Layers => self.layer_panel(ui, &mut col, time),
+            Panel::Output => self.output_panel(ui, &mut col),
+        }
+        self.heights[active] = col.y + 12. + scroll - r.y;
+        ui.end_scroll();
+        if let Some(old) = before
+            && old != self.snapshot()
+        {
+            if self.gesture.is_none() {
+                self.record_change(old);
+            }
+            self.rebuild_layers();
+            self.player.tell(Cmd::Gains(self.mix()));
+            ui.s.again = true;
+        }
+        if !ui.i.down
+            && let Some(before) = self.gesture.take()
+            && before != self.snapshot()
+        {
+            self.record_change(before);
+        }
+
+        let ((w, h), fps) = self.output();
+        let ext = if self.product == Product::Gif { "GIF".into() } else { replay_av::extension(self.container).to_uppercase() };
+        let info = if self.bounded && self.product == Product::Movie {
+            format!("{} {} {}", tr("до", "up to"), self.limit, tr("МБ", "MB"))
+        } else {
+            format!("{fps:.0} FPS")
+        };
+        let text = format!("{ext}  ·  {w}×{h}  ·  {info}");
+        let t = ui.touch(id("export settings", 0), settings);
+        let ink = if self.panel == Panel::Output || t.hot { theme.accent_text } else { theme.muted };
+        ui.c.icon(rect(settings.x, settings.y, 24., settings.h), '\u{E9E9}', Style::IconSmall, ink);
+        ui.text(rect(settings.x + 31., settings.y, settings.w - 54., settings.h), &text, Style::SmallStrong, ink);
+        ui.c.icon(
+            rect(settings.right() - 20., settings.y, 20., settings.h),
+            if self.panel == Panel::Output { '\u{E70D}' } else { '\u{E70E}' },
+            Style::IconSmall,
+            ink,
+        );
+        ui.tip(id("export settings", 0), t, settings, tr("Настроить экспорт", "Export settings"));
+        if t.clicked {
+            self.panel = if self.panel == Panel::Output { Panel::Clip } else { Panel::Output };
+            ui.s.again = true;
+        }
+        let name = if self.product == Product::Gif {
+            tr("Экспортировать GIF", "Export GIF")
+        } else {
+            tr("Экспортировать", "Export video")
+        };
+        if ui.button(id("export", 0), save, name, Some('\u{E74E}'), Kind::Primary) {
+            self.export(s);
+        }
+    }
+
+    fn clip_panel(&mut self, ui: &mut Ui, c: &mut Column) {
+        c.label(ui, tr("Формат кадра", "Aspect ratio"));
+        let frames = [Frame::Same, Frame::Tall, Frame::Square];
+        if let Some(n) =
+            ui.segments(id("shape", 0), c.row(35.), &[tr("Исходный", "Original"), "9:16", "1:1"], frames.iter().position(|f| *f == self.frame).unwrap_or(0))
+        {
+            self.frame = frames[n];
+        }
+        if self.frame != Frame::Same {
+            c.y += 7.;
+            if let Some(n) = ui.segments(id("fill", 0), c.row(34.), &[tr("Обрезать", "Crop"), tr("Размыть фон", "Blur background")], self.blur as usize)
+            {
+                self.blur = n == 1;
+            }
+            if !self.blur {
+                c.y += 6.;
+                c.percent(ui, "place", tr("Сдвиг по горизонтали", "Horizontal position"), &mut self.place, 0., 1.);
+            }
+        }
+        c.gap(ui);
+        let mut row = c.row(30.);
+        if ui.icon_button(id("reset grade", 0), row.take_right(30.), '\u{E72C}', tr("Сбросить цвет", "Reset colour")) {
+            self.effects.grade = Grade::default();
+        }
+        ui.text(row, tr("Цвет", "Colour"), Style::Strong, ui.t.text);
+        let g = &mut self.effects.grade;
+        if c.percent(ui, "brightness", tr("Яркость", "Brightness"), &mut g.brightness, -0.5, 0.5) && g.brightness.abs() < 0.03 {
+            g.brightness = 0.;
+        }
+        if c.percent(ui, "contrast", tr("Контраст", "Contrast"), &mut g.contrast, 0., 2.) && (g.contrast - 1.).abs() < 0.05 {
+            g.contrast = 1.;
+        }
+        if c.percent(ui, "saturation", tr("Насыщенность", "Saturation"), &mut g.saturation, 0., 2.) && (g.saturation - 1.).abs() < 0.05 {
+            g.saturation = 1.;
+        }
+        c.gap(ui);
+        c.seconds(ui, id("video fade", 0), tr("Появление и затухание", "Fade in and out"), &mut self.effects.fade, 3.);
+        if ui.button(id("duplicate", 0), c.row(34.), tr("Дублировать фрагмент", "Duplicate segment"), Some('\u{E8C8}'), Kind::Plain) {
+            self.duplicate();
+        }
+        c.y += 7.;
+        c.note(
+            ui,
+            tr(
+                "Перетащите края фрагмента для обрезки. Клавиша S разрезает в позиции указателя.",
+                "Drag a clip edge to trim. Press S to split at the playhead.",
+            ),
+        );
+    }
+
+    fn audio_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
+        let Some((n, _)) = locate(&self.parts, time) else { return };
+        let part = &self.parts[n];
+        let info = self.infos[&part.path].clone();
+        let levels = self.volumes.entry(part.path.clone()).or_insert_with(|| default_levels(&info));
+        let mut row = c.row(32.);
+        if ui.icon_button(id("reset audio", 0), row.take_right(32.), '\u{E72C}', tr("Вернуть исходный звук", "Restore original sound")) {
+            *levels = default_levels(&info);
+        }
+        ui.text(row, tr("Дорожки источника", "Source tracks"), Style::Strong, ui.t.text);
+        if levels.is_empty() {
+            c.note(ui, tr("В этом видео нет звука.", "This video is silent."));
+            return;
+        }
+        if self.infos.len() > 1 {
+            c.note(ui, &part.path.file_name().unwrap_or_default().to_string_lossy());
+        }
+        let offset = usize::from(mixed(&info));
+        for (n, v) in levels.iter_mut().enumerate() {
+            c.y += 8.;
+            let name = info
+                .sound
+                .get(n + offset)
+                .map(|a| a.title.clone())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| format!("{} {}", tr("Дорожка", "Track"), n + 1));
+            let mut head = c.row(28.);
+            ui.c.text(head.take_right(58.), &format!("{:.0} %", *v * 100.), Style::SmallStrong, ui.t.muted, Align::Right);
+            if ui.icon_button(
+                id("mute track", n),
+                head.take_left(28.),
+                if *v == 0. { '\u{E74F}' } else { '\u{E767}' },
+                tr("Вкл. / выкл. звук", "Mute or unmute"),
+            ) {
+                *v = if *v == 0. { 1. } else { 0. };
+            }
+            ui.text(head.pad(5., 0.), &name, Style::Body, if *v > 0. { ui.t.text } else { ui.t.muted });
+            if ui.slider(id("gain", n), c.row(24.).pad(-6., 0.), v, 0., 2.) {
+                *v = if (*v - 1.).abs() < 0.05 { 1. } else { (*v * 20.).round() / 20. };
+            }
+        }
+        c.gap(ui);
+        c.seconds(ui, id("sound fade", 0), tr("Плавный вход и выход", "Audio fade in and out"), &mut self.fade, 3.);
+        if mixed(&info) {
+            c.note(
+                ui,
+                tr(
+                    "Без изменений сохранится исходный микс. При правках RePlay сведёт выбранные дорожки.",
+                    "Original mix by default. Changing a slider mixes the selected tracks into one.",
+                ),
+            );
+        } else {
+            c.note(ui, tr("Регулируйте громкость во время просмотра. Ноль выключает дорожку.", "Adjust volume while playing. Set a track to zero to mute it."));
+        }
+    }
+
+    fn zoom_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
+        let Some((n, at)) = locate(&self.parts, time) else { return };
+        let part = &self.parts[n];
+        let seconds = self.infos[&part.path].seconds;
+        let start = length(&self.parts[..n]);
+        let global = |t: f64| start + ((t - part.from) / part.speed).clamp(0., part.seconds());
+        let g = self.effects.guides.entry(part.path.clone()).or_insert_with(|| Guide { track: Default::default(), style: Default::default() });
+        let style = &mut g.style;
+        let clicks = g.track.clicks();
+        if !g.track.is_empty() {
+            c.label(ui, tr("Курсор в видео", "Recorded pointer"));
+            c.toggle(ui, "use pointer", tr("Показать курсор", "Show pointer"), &mut style.show);
+            c.toggle(ui, "use rings", tr("Подсвечивать клики", "Highlight clicks"), &mut style.rings);
+            if style.show {
+                c.percent(ui, "smoothing", tr("Сглаживание движения", "Smooth movement"), &mut style.smooth, 0., 1.);
+                c.percent(ui, "pointer size", tr("Размер курсора", "Pointer size"), &mut style.scale, 0.5, 3.);
+            }
+            c.gap(ui);
+        }
+        c.label(ui, tr("Приближения", "Zooms"));
+        if !clicks.is_empty() {
+            let button = if style.zooms.is_empty() {
+                tr("Создать по кликам", "Suggest from clicks")
+            } else {
+                tr("Пересобрать по кликам", "Rebuild from clicks")
+            };
+            let label = format!("{button}  ·  {}", clicks.len());
+            if ui.button(id("suggest zooms", 0), c.row(36.), &label, Some('\u{E945}'), Kind::Plain) {
+                style.suggest(&g.track, seconds);
+                if let Some(z) = style.zooms.iter().find(|z| z.to > part.from && z.from < part.to) {
+                    self.player.tell(Cmd::Seek(global((z.from + 0.43).min(z.to))));
+                }
+            }
+            c.y += 8.;
+        }
+        let mut row = c.row(34.);
+        if !style.zooms.is_empty() {
+            if ui.icon_button(id("zoom clear", 0), row.take_right(34.), '\u{E74D}', tr("Снять все приближения", "Clear zooms")) {
+                style.zooms.clear();
+            }
+            row.take_right(4.);
+        }
+        if ui.button(id("zoom add", 0), row, tr("Приблизить здесь", "Zoom here"), Some('\u{E710}'), Kind::Plain) {
+            let point = g.track.raw(at).unwrap_or([0.5, 0.5]);
+            let mut z = Zoom::new(at, point, seconds, style.power);
+            z.follow = !g.track.is_empty();
+            style.insert(z);
+            self.pause_at(global((z.from + 0.42).min((z.from + z.to) / 2.)));
+            return;
+        }
+        c.y += 7.;
+        let selected = style.selected(at);
+        let mut power = selected.map_or(style.power, |i| style.zooms[i].power);
+        let label = format!("{}×", decimal(power));
+        if c.slide(ui, id("zoom power", 0), tr("Масштаб", "Magnification"), &label, &mut power, 1.1, 4.) {
+            style.power = (power * 10.).round() / 10.;
+            if let Some(i) = selected {
+                style.zooms[i].power = style.power;
+            }
+        }
+        if let Some(i) = selected {
+            let next = style.zooms.get(i + 1).map_or(seconds, |z| z.from);
+            let z = &mut style.zooms[i];
+            if !g.track.is_empty() {
+                c.toggle(ui, "follow", tr("Следовать за мышью", "Follow pointer"), &mut z.follow);
+            }
+            let mut duration = z.to - z.from;
+            let max = (next - z.from).min(12.);
+            let label = format!("{} {}", decimal(duration as f32), tr("с", "s"));
+            let mut f = duration as f32;
+            if max > 0.6 && c.slide(ui, id("zoom duration", i), tr("Длительность", "Duration"), &label, &mut f, 0.6, max as f32) {
+                duration = ((f * 10.).round() / 10.) as f64;
+                z.to = (z.from + duration).min(next);
+            }
+            if ui.button(id("zoom remove", i), c.row(33.), tr("Убрать это приближение", "Remove this zoom"), None, Kind::Ghost) {
+                style.zooms.remove(i);
+            }
+        }
+        c.note(
+            ui,
+            tr(
+                "На паузе нажмите на кадр, чтобы задать центр. Полосы под клипом показывают приближения.",
+                "Pause and click the picture to set the focus. The bars below the clip mark zooms.",
+            ),
+        );
+        if g.track.is_empty() {
+            c.note(
+                ui,
+                tr(
+                    "Для автоматических приближений выберите «Курсор мыши → Для гайдов» в настройках видео перед записью.",
+                    "For automatic zooms choose Mouse pointer → Tutorials in video settings before recording.",
+                ),
+            );
+        }
+        let visible: Vec<_> = style.zooms.iter().enumerate().filter(|(_, z)| z.to > part.from && z.from < part.to).collect();
+        if !visible.is_empty() {
+            c.gap(ui);
+            c.label(ui, &format!("{}  ·  {}", tr("На фрагменте", "This segment"), visible.len()));
+            for (i, z) in visible {
+                let item = c.row(32.);
+                if item.bottom() < 0. || item.y > ui.c.size.1 as f32 / ui.c.scale {
+                    continue;
+                }
+                let label = format!("{}   –   {}      {}×", fine(global(z.from)), fine(global(z.to)), decimal(z.power));
+                if ui.button(id("zoom choose", i), item, &label, None, if Some(i) == selected { Kind::Plain } else { Kind::Ghost }) {
+                    self.player.tell(Cmd::Seek(global((z.from + 0.45).min((z.from + z.to) / 2.))));
+                }
+            }
+        }
+    }
+
+    pub(super) fn pause_at(&self, seconds: f64) {
+        self.pause();
+        self.player.tell(Cmd::Seek(seconds));
+    }
+
+    fn layer_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
+        use GraphicKind::*;
+        let total = length(&self.parts);
+        c.label(ui, tr("Добавить на видео", "Add to video"));
+        let choices = [
+            (Title, tr("Текст", "Text"), '\u{E8D2}'),
+            (Mask, tr("Скрыть", "Cover"), '\u{E72E}'),
+            (Box, tr("Рамка", "Outline"), '\u{E739}'),
+            (Arrow, tr("Стрелка", "Arrow"), '\u{E72A}'),
+        ];
+        for i in 0..2 {
+            let mut row = c.row(34.);
+            let w = (row.w - 7.) / 2.;
+            for j in 0..2 {
+                let n = i * 2 + j;
+                let (kind, name, icon) = choices[n];
+                if ui.button_on(id("insert graphic", n), row.take_left(w), name, Some(icon), Kind::Plain, self.graphics.len() < 128) {
+                    let from = time.min((total - 0.3).max(0.));
+                    let text = if kind == Title { tr("Ваш текст", "Your title").into() } else { String::new() };
+                    let (centre, size, colour) = match kind {
+                        Title => ([0.5, 0.82], [0.5, 0.12], 1),
+                        Mask => ([0.5, 0.5], [0.38, 0.14], 0),
+                        Box => ([0.5, 0.5], [0.33, 0.25], 2),
+                        Arrow => ([0.5, 0.5], [0.22, 0.2], 2),
+                    };
+                    self.graphics.push(Graphic { kind, text, colour, centre, size, from, to: if kind == Mask { total } else { (from + 3.).min(total) } });
+                    self.selected_layer = self.graphics.len() - 1;
+                    self.pause_at(from + (total - from).min(0.2));
+                }
+                row.take_left(7.);
+            }
+            c.y += 7.;
+        }
+        if self.graphics.is_empty() {
+            c.note(
+                ui,
+                tr(
+                    "Выберите инструмент, затем перетащите слой на кадре. Оригинал останется без изменений.",
+                    "Choose a tool, then drag the layer on the preview. The source file stays intact.",
+                ),
+            );
+            return;
+        }
+        c.gap(ui);
+        let names: Vec<_> = self
+            .graphics
+            .iter()
+            .enumerate()
+            .map(|(n, g)| {
+                let label = if g.kind == Title { &g.text } else { choices.iter().find(|a| a.0 == g.kind).unwrap().1 };
+                format!("{}  ·  {label}", n + 1)
+            })
+            .collect();
+        let mut row = c.row(34.);
+        if ui.icon_button(id("remove graphic", 0), row.take_right(34.), '\u{E74D}', tr("Удалить слой", "Delete layer")) {
+            self.graphics.remove(self.selected_layer);
+            self.selected_layer = self.selected_layer.min(self.graphics.len().saturating_sub(1));
+            return;
+        }
+        row.take_right(5.);
+        if let Some(n) = ui.dropdown(id("layer list", 0), row, &names, self.selected_layer) {
+            self.selected_layer = n;
+            let g = &self.graphics[n];
+            self.pause_at(g.from + (g.to - g.from).min(0.35));
+        }
+        let i = self.selected_layer;
+        let g = &mut self.graphics[i];
+        c.y += 9.;
+        if g.kind == Title {
+            if ui.field(id("layer text", i), c.row(36.), &mut g.text, tr("Текст заголовка", "Title")) && g.text.chars().count() > 80 {
+                g.text = g.text.chars().take(80).collect();
+            }
+            c.y += 6.;
+        }
+        let palette = c.row(35.);
+        for (n, hex_code) in preview::COLOURS.into_iter().enumerate() {
+            let x = palette.x + 14. + n as f32 * (palette.w - 28.) / 5.;
+            let circle = (x, palette.y + 17.);
+            let hit = ui.touch(id("ink", n), rect(x - 14., palette.y, 28., 34.));
+            if hit.clicked {
+                g.colour = n as u8;
+            }
+            if g.colour == n as u8 || hit.hot {
+                ui.c.disc(circle, 13., ui.t.accent);
+            }
+            ui.c.disc(circle, 11., ui.t.raised);
+            ui.c.disc(circle, 9., hex(hex_code));
+        }
+        c.y += 7.;
+        if g.kind != Title {
+            c.percent(ui, "layer w", tr("Ширина", "Width"), &mut g.size[0], 0.02, 1.);
+        }
+        c.percent(
+            ui,
+            "layer h",
+            if g.kind == Title { tr("Размер текста", "Text size") } else { tr("Высота", "Height") },
+            &mut g.size[1],
+            0.02,
+            if g.kind == Title { 0.36 } else { 1. },
+        );
+        let mut row = c.row(33.);
+        let half = (row.w - 7.) / 2.;
+        if ui.button(id("layer in", 0), row.take_left(half), &format!("{} {}", tr("С", "In"), fine(g.from)), None, Kind::Plain) {
+            g.from = time.min((g.to - 0.1).max(0.));
+        }
+        row.take_left(7.);
+        if ui.button(id("layer out", 0), row, &format!("{} {}", tr("До", "Out"), fine(g.to)), None, Kind::Plain) {
+            g.to = time.max(g.from + 0.1).min(total);
+        }
+        c.note(
+            ui,
+            tr(
+                "Перетащите слой на видео. Кнопки времени задают начало и конец по позиции на шкале.",
+                "Drag the layer in the preview. Use the time buttons to set the in and out points at the playhead.",
+            ),
+        );
+        if ui.button(id("layer full", 0), c.row(32.), tr("На весь ролик", "Show for entire video"), None, Kind::Ghost) {
+            g.from = 0.;
+            g.to = total;
+        }
+    }
+
+    fn output_panel(&mut self, ui: &mut Ui, c: &mut Column) {
+        c.label(ui, tr("Формат файла", "File format"));
+        let formats = [Container::Mp4, Container::Mkv, Container::Mov];
+        let current = if self.product == Product::Gif { 3 } else { formats.iter().position(|f| *f == self.container).unwrap_or(0) };
+        if let Some(n) = ui.segments(id("format", 0), c.row(35.), &["MP4", "MKV", "MOV", "GIF"], current) {
+            if n == 3 {
+                self.product = Product::Gif;
+            } else {
+                self.product = Product::Movie;
+                self.container = formats[n];
+            }
+        }
+        c.y += 10.;
+        if self.product == Product::Gif {
+            c.note(
+                ui,
+                tr("Анимация без звука до 60 секунд. Для длинного видео лучше подходит MP4.", "Silent animation up to 60 seconds. For longer clips use MP4."),
+            );
+            c.pick(ui, "gif width", tr("Ширина", "Width"), &[(320, "320 px"), (480, "480 px"), (640, "640 px"), (800, "800 px")], &mut self.gif_width);
+            c.pick(ui, "gif fps", tr("Частота кадров", "Frame rate"), &[(10, "10 FPS"), (15, "15 FPS"), (24, "24 FPS"), (30, "30 FPS")], &mut self.gif_fps);
+            return;
+        }
+        c.toggle(ui, "limit size", tr("Ограничить размер", "Limit file size"), &mut self.bounded);
+        if self.bounded {
+            let limits = [5, 8, 10, 25, 50, 100, 200, 500];
+            let mut values = limits.to_vec();
+            if !values.contains(&self.limit) {
+                values.push(self.limit);
+                values.sort_unstable();
+            }
+            let names: Vec<_> = values.iter().map(|v| format!("{v} {}", tr("МБ", "MB"))).collect();
+            if let Some(i) = ui.dropdown(id("limit", 0), c.row(34.), &names, values.iter().position(|v| *v == self.limit).unwrap_or(2)) {
+                self.limit = values[i];
+            }
+            c.y += 7.;
+            c.note(
+                ui,
+                tr(
+                    "RePlay подберёт разрешение и битрейт. Если файл окажется больше, попробует ещё раз.",
+                    "RePlay picks resolution and bitrate and retries if the result is too large.",
+                ),
+            );
+        } else {
+            c.pick(
+                ui,
+                "resolution",
+                tr("Разрешение", "Resolution"),
+                &[(0, tr("Исходное", "Original")), (2160, "2160p"), (1440, "1440p"), (1080, "1080p"), (720, "720p"), (480, "480p")],
+                &mut self.height,
+            );
+            c.pick(
+                ui,
+                "frame rate",
+                tr("Частота кадров", "Frame rate"),
+                &[(0, tr("Исходная", "Original")), (24, "24 FPS"), (30, "30 FPS"), (60, "60 FPS"), (120, "120 FPS"), (240, "240 FPS")],
+                &mut self.fps,
+            );
+            c.pick(
+                ui,
+                "edit codec",
+                tr("Видеокодек", "Video codec"),
+                &[(CodecWish::Auto, tr("Автоматически", "Automatic")), (CodecWish::H264, "H.264"), (CodecWish::Hevc, "HEVC"), (CodecWish::Av1, "AV1")],
+                &mut self.codec,
+            );
+            c.pick(
+                ui,
+                "edit quality",
+                tr("Качество", "Quality"),
+                &[
+                    (Quality::High, tr("Высокое", "High")),
+                    (Quality::Max, tr("Максимальное", "Maximum")),
+                    (Quality::Balanced, tr("Сбалансированное", "Balanced")),
+                    (Quality::Light, tr("Меньше файл", "Smaller file")),
+                ],
+                &mut self.quality,
+            );
+            c.note(
+                ui,
+                tr(
+                    "Если монтаж позволяет, RePlay сохранит исходные кадры без перекодирования.",
+                    "RePlay copies the original video stream when the edits allow it.",
+                ),
+            );
+        }
+        c.gap(ui);
+        c.note(
+            ui,
+            tr(
+                "Результат появится рядом с первым исходным файлом. Оригинал сохранится.",
+                "The export goes beside the first source file. The original stays intact.",
+            ),
+        );
+    }
+
+    pub(super) fn export(&mut self, s: &mut Shared) {
+        self.pause();
+        if self.parts.is_empty() {
+            return;
+        }
+        self.rebuild_layers();
+        if self.graphics.len() != self.effects.layers.len() {
+            s.complain(tr("Не удалось подготовить слой. Экспорт остановлен.", "Could not draw a layer. Export stopped."));
+            return;
+        }
+        let first = self.first();
+        let folder = first.path.parent().map(Path::to_path_buf).unwrap_or_else(|| s.c.output.folder.clone());
+        let stem = first.path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = files::clean(&format!("{} - {}", stem.chars().take(60).collect::<String>(), tr("монтаж", "edit")));
+        let parts = self.parts.clone();
+        let seconds = length(&parts);
+        let (size, fps) = self.output();
+        let shape = self.composition();
+        let gif = self.product == Product::Gif;
+        if gif && (seconds > 60. || size.0 as f64 * size.1 as f64 * fps * seconds > 210_000_000.) {
+            s.complain(tr("Для GIF сократите фрагмент или уменьшите ширину и частоту кадров.", "Shorten the GIF or lower width and frame rate."));
+            return;
+        }
+        let (library, clips) = (s.library.clips.clone(), s.c.output.folder.clone());
+        let most = if self.bounded { self.limit as u64 * 1_000_000 } else { 0 };
+        let kbps = if self.bounded && seconds > 180. {
+            64
+        } else if self.bounded {
+            96
+        } else {
+            192
+        };
+        let mut effects = self.effects.clone();
+        effects.guides.retain(|p, _| parts.iter().any(|part| &part.path == p));
+        let mix = self.mix();
+        effects.mixes = mix.levels.clone();
+        let codec = if self.bounded { CodecWish::H264 } else { self.codec };
+        let (container, quality, fade) = (self.container, self.quality, self.fade);
+        let copy = !gif
+            && most == 0
+            && effects.is_empty()
+            && effects.mixes.is_empty()
+            && fade == 0.
+            && shape == Shape::Bars
+            && (first.width, first.height) == size
+            && (first.rate() - fps).abs() < 0.01
+            && codec == CodecWish::Auto
+            && quality == Quality::High;
+        s.jobs.add(tr("Экспорт", "Exporting"), move |p| {
+            let extension = if gif { "gif" } else { replay_av::extension(container) };
+            let to = files::free(&folder, &name, extension);
+            let text = |e: replay_av::Error| e.to_string();
+            if gif {
+                replay_av::gif_edited(&parts, &to, size, fps as u32, shape, &effects, p).map_err(text)?;
+            } else if copy && replay_av::can_copy(&parts, container).map_err(text)? {
+                replay_av::cut(&parts, &to, container, p).map_err(text)?;
+            } else {
+                let r = Render {
+                    parts,
+                    to: to.clone(),
+                    container,
+                    size,
+                    fps: rate(fps),
+                    shape,
+                    codec,
+                    quality,
+                    most_bytes: most,
+                    gains: vec![],
+                    kbps,
+                    fade,
+                    vendor: vendor(),
+                    effects,
+                };
+                replay_engine::gpu::editing::render(&r, p).map_err(text)?;
+            }
+            let updated = Arc::new(crate::library::scan(&clips));
+            *library.lock().unwrap() = updated;
+            let bytes = to.metadata().map_or(0, |m| m.len());
+            Ok(Outcome { text: format!("{}  ·  {}", tr("Готово", "Done"), i18n::bytes(bytes)), path: Some(to) })
+        });
+    }
+}

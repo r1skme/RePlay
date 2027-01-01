@@ -34,6 +34,8 @@ fn clip(container: Container, survives: bool, sound: SoundCodec) -> (std::path::
         first.push(&tone, |o| packets.push((1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
         second.push(&vec![0.0; 1600], |o| packets.push((2, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
     }
+    first.finish(|o|packets.push((1,true,o.pts,o.dts,o.data.to_vec()))).unwrap();
+    second.finish(|o|packets.push((2,true,o.pts,o.dts,o.data.to_vec()))).unwrap();
     video.finish().unwrap();
     video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
     let keyframe = packets.iter().find(|p| p.0 == 0 && p.1).unwrap().4.clone();
@@ -45,7 +47,7 @@ fn clip(container: Container, survives: bool, sound: SoundCodec) -> (std::path::
     let mut m = Muxer::create(&path, &format, &FileOptions { container, survives, title: "Test".into(), streams: vec![] }, 0).unwrap();
     m.chapter(1_000_000, "Ace");
     for (stream, key, pts, dts, data) in &packets {
-        m.write(&Packet { stream: *stream, key: *key, pts: *pts, dts: *dts, data }).unwrap();
+        m.write(&Packet { pointer: None, stream: *stream, key: *key, pts: *pts, dts: *dts, data }).unwrap();
     }
     m.finish().unwrap();
     let info = Reader::open(&path).unwrap().info().clone();
@@ -169,7 +171,7 @@ fn montages() {
 
     // Encoded again: standing, slow motion, another rate, and not larger than allowed.
     for (shape, speed, fps, most) in [(Shape::Fill(0.5), 0.5, 30, 0u64), (Shape::Blur, 2.0, 60, 0), (Shape::Bars, 1.0, 60, 200_000)] {
-        let r = Render {
+        let r = Render { effects: Default::default(),
             parts: vec![part(0.5, 2.5, speed), part(0.0, 0.5, 1.0)],
             to: out.clone(),
             container: Container::Mp4,
@@ -240,7 +242,7 @@ fn a_cut_off_recording_still_plays() {
                 let format = Format { streams: vec![video.stream(Some(&data))], began: 0, game: String::new() };
                 Muxer::create(&path, &format, &FileOptions { survives: true, ..Default::default() }, 0).unwrap()
             });
-            m.write(&Packet { stream: 0, key, pts, dts, data: &data }).unwrap();
+            m.write(&Packet { pointer: None, stream: 0, key, pts, dts, data: &data }).unwrap();
         }
     }
     let copy = path.with_extension("copy.mp4");
@@ -290,7 +292,7 @@ fn the_editor_finds_every_picture() {
 fn volume_edit_preserves_each_encoded_picture_and_marker() {
     let (path, _) = clip(Container::Mp4, false, SoundCodec::Aac);
     let out = path.with_extension("mix.mp4");
-    let job = Render {
+    let job = Render { effects: Default::default(),
         parts: vec![Part { path: path.clone(), from: 0.0, to: 3.0, speed: 1.0 }],
         to: out.clone(), container: Container::Mp4, size: (640, 360), fps: (60,1), shape: Shape::Bars,
         codec: replay_core::config::CodecWish::Auto, quality: Quality::High,
@@ -336,4 +338,23 @@ fn volume_edit_preserves_each_encoded_picture_and_marker() {
     assert!(render(&same, &mut |_| true).is_err());
     assert!(path.is_file());
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn selecting_an_audio_track_also_filters_probe_packets() {
+    let (path, _) = clip(Container::Mp4, false, SoundCodec::Aac);
+    let mut mismatches = Vec::new();
+    for track in 0..2 {
+        let mut r = Reader::open(&path).unwrap();
+        let stream = r.sound[track];
+        r.select(&[stream]);
+        let mut count=0;
+        while let Some(p) = r.read().unwrap() {
+            if p.stream != stream { mismatches.push((track,stream,p.stream)); }
+            count+=1;
+        }
+        assert!(count>100);
+    }
+    std::fs::remove_file(path).unwrap();
+    assert!(mismatches.is_empty(),"{} unexpected audio packets, first = {:?}",mismatches.len(),mismatches.first());
 }

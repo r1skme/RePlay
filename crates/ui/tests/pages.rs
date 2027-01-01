@@ -99,7 +99,7 @@ fn a_cut_without_encoding() {
     assert_eq!(m.editor.parts().len(), 1);
     // The right edge is pulled to the left by a third.
     settle(&mut stage, &mut m);
-    let edge = 1080.0 - 286.0 - 16.0 - 6.0;
+    let edge = 1080.0 - 324.0 - 16.0 - 6.0;
     stage.press(&mut m, edge, 620.0);
     stage.input.mouse.0 = edge - 250.0;
     stage.frame(&mut m);
@@ -121,7 +121,7 @@ fn an_upright_video() {
     stage.frame(&mut m);
     ready(&mut stage, &mut m);
     // 9:16, and then blurred edges
-    let (x, y) = (1080.0 - 143.0, 51.0 + 18.0 + 26.0 + 17.0);
+    let (x, y) = (1080.0 - 162.0, 45.0 + 90.0 + 13.0 + 27.0 + 17.0);
     stage.click(&mut m, x + 15.0, y);
     stage.click(&mut m, x + 60.0, y + 42.0);
     settle(&mut stage, &mut m);
@@ -151,7 +151,10 @@ fn settings_and_a_new_hotkey() {
         t.on = matches!(t.source, Source::System | Source::Mic | Source::Game);
     }
     m.page = Page::Settings;
-    for (n, section) in [Section::Video, Section::Replay, Section::Sound, Section::Keys, Section::Files, Section::Games, Section::General, Section::Help].into_iter().enumerate() {
+    for (n, section) in [Section::Video, Section::Replay, Section::Sound, Section::Keys, Section::Files, Section::Games, Section::General, Section::Help]
+        .into_iter()
+        .enumerate()
+    {
         m.settings.section = section;
         settle(&mut stage, &mut m);
         keep(&stage, &format!("settings-{n}"));
@@ -164,4 +167,69 @@ fn settings_and_a_new_hotkey() {
     stage.key(&mut m, VK_F7, false);
     assert!(!m.wants_a_key());
     assert_eq!(m.s.c.keys[&config::Action::Save].unwrap().code, VK_F7.0 as u32);
+}
+#[test]
+fn tutorial_editor_can_reopen_and_export_the_same_decisions() {
+    use replay_core::guide::{LEFT, Point, Writer};
+    let p = clips("tutorial");
+    let (mut stage, mut m, _) = window(&p, Lang::Ru);
+    let clip = m.s.library.list()[0].path.clone();
+    let mut track = Writer::default();
+    for n in 0..360 {
+        let mouse = Point::at(
+            0.25 + (n as f32 * 0.066).sin() * 0.08 + n as f32 / 700.,
+            0.53 + (n as f32 * 0.035).cos() * 0.13,
+            if matches!(n,45..=49|77..=81|158..=160|284..=287) { LEFT } else { 0 },
+        );
+        track.push(&clip, n * 1_000_000 / 30, Some(mouse));
+    }
+    track.finish(clip.metadata().unwrap().len()).unwrap();
+    m.s.go = Some(replay_ui::app::Go::Edit(vec![clip.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage, &mut m);
+    keep(&stage, "editor-guide-before");
+    stage.click(&mut m, 914., 423.);
+    until(&mut stage, &mut m, "first click zoom", |m| m.editor.time() > 1.);
+    settle(&mut stage, &mut m);
+    keep(&stage, "editor-guide");
+    stage.click(&mut m, 1031., 116.);
+    stage.click(&mut m, 832., 192.);
+    settle(&mut stage, &mut m);
+    keep(&stage, "editor-title");
+    stage.click(&mut m, 987., 192.);
+    settle(&mut stage, &mut m);
+    keep(&stage, "editor-mask");
+    stage.key(&mut m, VK_Z, true);
+    settle(&mut stage, &mut m);
+    stage.click(&mut m, 882., 114.);
+    settle(&mut stage, &mut m);
+    keep(&stage, "editor-audio");
+    stage.click(&mut m, 925., 641.);
+    settle(&mut stage, &mut m);
+    keep(&stage, "editor-export");
+    stage.key(&mut m, VK_S, true);
+    let path = std::fs::read_dir(clip.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with(".replay.json"))
+        .expect("project");
+    let bytes = std::fs::read(&path).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let state = &doc["montage"];
+    assert_eq!(state["graphics"].as_array().unwrap().len(), 1);
+    assert_eq!(state["graphics"][0]["kind"], "Title");
+    assert_eq!(state["styles"].as_object().unwrap().values().next().unwrap()["zooms"].as_array().unwrap().len(), 3);
+    assert!(!String::from_utf8_lossy(&bytes).contains(&p.root.to_string_lossy().to_string()));
+    stage.key(&mut m, VK_D, true);
+    assert_eq!(m.editor.parts().len(), 2);
+    m.s.go = Some(replay_ui::app::Go::Edit(vec![path.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage, &mut m);
+    assert_eq!(m.editor.parts().len(), 1);
+    stage.key(&mut m, VK_S, true);
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    let info = save(&mut stage, &mut m);
+    assert!((info.seconds - 12.).abs() < 0.08);
+    assert!(!replay_core::guide::sidecar(&info.path).exists());
 }

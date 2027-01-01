@@ -38,8 +38,8 @@ fn main() {
         let module = LoadLibraryA(c"d3dcompiler_47.dll".as_ptr());
         assert!(!module.is_null(), "d3dcompiler_47.dll is part of Windows");
         let compile: Compile = std::mem::transmute(GetProcAddress(module, c"D3DCompile".as_ptr()));
-        for (entry, target) in [("corner", "vs_5_0"), ("luma", "ps_5_0"), ("chroma", "ps_5_0"), ("plain", "ps_5_0"), ("edit_y", "ps_5_0"), ("edit_uv", "ps_5_0"), ("edit_back", "ps_5_0")] {
-            let source = if entry.starts_with("edit_") { &edit } else { &source };
+        for (entry, target) in [("corner", "vs_5_0"), ("luma", "ps_5_0"), ("chroma", "ps_5_0"), ("plain", "ps_5_0"), ("edit_y", "ps_5_0"), ("edit_uv", "ps_5_0"), ("edit_back", "ps_5_0"), ("stamp_y", "ps_5_0"), ("stamp_uv", "ps_5_0")] {
+            let source = if entry.starts_with("edit_") || entry.starts_with("stamp_") { &edit } else { &source };
             let (name, kind) = (CString::new(entry).unwrap(), CString::new(target).unwrap());
             let (mut code, mut errors) = (std::ptr::null_mut(), std::ptr::null_mut());
             const OPTIMIZE: u32 = 1 << 15;

@@ -142,6 +142,8 @@ pub struct Video {
     pub ten_bit: bool,
     pub hdr: Hdr,
     pub cursor: bool,
+    /// Keep an editable local mouse track instead of drawing the cursor.
+    pub guide: bool,
     pub method: Method,
     /// Lets the recording go before the game on the graphics card.
     pub priority: bool,
@@ -163,6 +165,7 @@ impl Default for Video {
             ten_bit: false,
             hdr: Hdr::ToSdr,
             cursor: true,
+            guide: false,
             method: Method::Auto,
             priority: false,
             encoder: String::new(),
@@ -244,7 +247,7 @@ pub struct Shots {
 
 impl Default for Shots {
     fn default() -> Self {
-        Shots { format: ShotFormat::Png, clipboard: true, save: true, cursor: false }
+        Shots { format: ShotFormat::Png, clipboard: false, save: true, cursor: false }
     }
 }
 

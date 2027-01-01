@@ -3,11 +3,74 @@
 use crate::capture::Wanted;
 use crate::gpu::{self, Gpu, Look, Pointer};
 use replay_core::SECOND;
+use replay_core::guide::{LEFT, Point, RIGHT};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, Result};
+
+/// Only created in the opt-in tutorial mode. Sample two mouse buttons on
+/// the frame clock. No low-level hook and no background input listener.
+pub struct Guide {
+    target: Wanted,
+    origin: POINT,
+    size: (u32, u32),
+    stretch: bool,
+}
+
+impl Guide {
+    pub fn new(target: Wanted, size: (u32, u32), stretch: bool) -> Self {
+        let origin = gpu::info(target.monitor()).map_or(POINT::default(), |(r, _, _)| POINT { x: r.left, y: r.top });
+        Self { target, origin, size, stretch }
+    }
+
+    pub fn sample(&self, look: &Look) -> Point {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+        let Some((info, origin)) = location(self.target, self.origin, look) else { return Point::HIDDEN };
+        let (l, t, w, h) = look.part;
+        let (x, y) = (info.ptScreenPos.x - origin.x - l, info.ptScreenPos.y - origin.y - t);
+        if x < 0 || y < 0 || x as u32 >= w || y as u32 >= h {
+            return Point::HIDDEN;
+        }
+        let area = if self.stretch { [0., 0., self.size.0 as f32, self.size.1 as f32] } else { gpu::fit((w, h), self.size) };
+        let a = (area[0] + x as f32 / w as f32 * area[2]) / self.size.0 as f32;
+        let b = (area[1] + y as f32 / h as f32 * area[3]) / self.size.1 as f32;
+        let mut buttons = 0;
+        unsafe {
+            if GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 {
+                buttons |= LEFT;
+            }
+            if GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 {
+                buttons |= RIGHT;
+            }
+        }
+        Point::at(a, b, buttons)
+    }
+}
+
+fn location(target: Wanted, mut origin: POINT, look: &Look) -> Option<(CURSORINFO, POINT)> {
+    let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+    unsafe { GetCursorInfo(&mut info) }.ok()?;
+    if info.flags != CURSOR_SHOWING || info.hCursor.is_invalid() {
+        return None;
+    }
+    if let Wanted::Window(window) = target {
+        // Do not expose pointer movements over an unrelated overlapping window.
+        unsafe {
+            if GetAncestor(WindowFromPoint(info.ptScreenPos), GA_ROOT) != window || IsIconic(window).as_bool() {
+                return None;
+            }
+            origin = POINT::default();
+            if !ClientToScreen(window, &mut origin).as_bool() {
+                return None;
+            }
+        }
+        origin.x -= look.part.0;
+        origin.y -= look.part.1;
+    }
+    Some((info, origin))
+}
 
 pub struct Overlay {
     gpu: Gpu,
@@ -22,15 +85,7 @@ pub struct Overlay {
 impl Overlay {
     pub fn new(gpu: &Gpu, target: Wanted, fps: f64) -> Self {
         let origin = gpu::info(target.monitor()).map_or(POINT::default(), |(r, _, _)| POINT { x: r.left, y: r.top });
-        Self {
-            gpu: gpu.clone(),
-            target,
-            origin,
-            icon: None,
-            at: None,
-            due: 0,
-            period: (SECOND as f64 / fps.clamp(1.0, 240.0)) as i64,
-        }
+        Self { gpu: gpu.clone(), target, origin, icon: None, at: None, due: 0, period: (SECOND as f64 / fps.clamp(1.0, 240.0)) as i64 }
     }
 
     pub fn current(&self) -> Option<(&Pointer, (i32, i32))> {
@@ -39,7 +94,9 @@ impl Overlay {
 
     /// Sample at most once per output frame, including when the desktop is static.
     pub fn update(&mut self, now: i64, look: &Look) -> bool {
-        if now < self.due { return false; }
+        if now < self.due {
+            return false;
+        }
         self.due = now + self.period;
         let previous = (self.at, self.icon.as_ref().map(|s| s.0));
         self.at = self.position(look);
@@ -47,21 +104,8 @@ impl Overlay {
     }
 
     fn position(&mut self, look: &Look) -> Option<(i32, i32)> {
-        let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-        unsafe { GetCursorInfo(&mut info) }.ok()?;
-        if info.flags != CURSOR_SHOWING || info.hCursor.is_invalid() { return None; }
+        let (info, origin) = location(self.target, self.origin, look)?;
         let pos = info.ptScreenPos;
-        let mut origin = self.origin;
-        if let Wanted::Window(window) = self.target {
-            // Do not expose pointer movements over an unrelated overlapping window.
-            unsafe {
-                if GetAncestor(WindowFromPoint(pos), GA_ROOT) != window || IsIconic(window).as_bool() { return None; }
-                origin = POINT::default();
-                if !ClientToScreen(window, &mut origin).as_bool() { return None; }
-            }
-            origin.x -= look.part.0;
-            origin.y -= look.part.1;
-        }
         let id = info.hCursor.0 as isize;
         if self.icon.as_ref().is_none_or(|s| s.0 != id) {
             let (texture, hot) = icon(&self.gpu, HICON(info.hCursor.0)).ok()?;
@@ -79,7 +123,11 @@ fn visible((x, y): (i32, i32), (w, h): (u32, u32), (l, t, width, height): (i32, 
 struct Bitmap(HBITMAP);
 impl Drop for Bitmap {
     fn drop(&mut self) {
-        if !self.0.is_invalid() { unsafe { let _ = DeleteObject(self.0.into()); } }
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = DeleteObject(self.0.into());
+            }
+        }
     }
 }
 
@@ -95,23 +143,32 @@ fn icon(gpu: &Gpu, handle: HICON) -> Result<(Pointer, POINT)> {
             return Err(Error::from(E_FAIL));
         }
         let (w, h) = (bm.bmWidth, bm.bmHeight / if mono { 2 } else { 1 });
-        if !(1..=512).contains(&w) || !(1..=512).contains(&h) { return Err(Error::from(E_INVALIDARG)); }
+        if !(1..=512).contains(&w) || !(1..=512).contains(&h) {
+            return Err(Error::from(E_INVALIDARG));
+        }
         let desc = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as _, biWidth: w, biHeight: -2 * h,
-                biPlanes: 1, biBitCount: 32, ..Default::default() },
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as _,
+                biWidth: w,
+                biHeight: -2 * h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut raw = std::ptr::null_mut();
         let dib = Bitmap(CreateDIBSection(None, &desc, DIB_RGB_COLORS, &mut raw, None, 0)?);
         let dc = CreateCompatibleDC(None);
-        if dc.is_invalid() || raw.is_null() { return Err(Error::from(E_FAIL)); }
+        if dc.is_invalid() || raw.is_null() {
+            return Err(Error::from(E_FAIL));
+        }
         let old = SelectObject(dc, dib.0.into());
         let count = (w * h) as usize;
         let data = raw.cast::<u8>();
         data.write_bytes(0, count * 4);
         data.add(count * 4).write_bytes(255, count * 4);
-        let draw = DrawIconEx(dc, 0, 0, handle, w, h, 0, None, DI_NORMAL)
-            .and_then(|_| DrawIconEx(dc, 0, h, handle, w, h, 0, None, DI_NORMAL));
+        let draw = DrawIconEx(dc, 0, 0, handle, w, h, 0, None, DI_NORMAL).and_then(|_| DrawIconEx(dc, 0, h, handle, w, h, 0, None, DI_NORMAL));
         let _ = GdiFlush();
         SelectObject(dc, old);
         let _ = DeleteDC(dc);
@@ -150,12 +207,10 @@ mod tests {
     use super::*;
     #[test]
     fn transparent_opaque_translucent_and_xor() {
-        let (colours, flip) = layers(&[
-            0,0,0,0, 10,20,30,0, 20,50,80,0, 255,255,255,0,
-            255,255,255,0, 10,20,30,0, 147,177,207,0, 0,0,0,0,
-        ]);
-        assert_eq!(flip, [0,0,0,255]);
-        assert_eq!(colours, [0,0,0,0, 10,20,30,255, 20,50,80,128, 0,0,0,0]);
+        let (colours, flip) =
+            layers(&[0, 0, 0, 0, 10, 20, 30, 0, 20, 50, 80, 0, 255, 255, 255, 0, 255, 255, 255, 0, 10, 20, 30, 0, 147, 177, 207, 0, 0, 0, 0, 0]);
+        assert_eq!(flip, [0, 0, 0, 255]);
+        assert_eq!(colours, [0, 0, 0, 0, 10, 20, 30, 255, 20, 50, 80, 128, 0, 0, 0, 0]);
     }
     #[test]
     fn partially_visible_and_cropped_pointers() {

@@ -4,30 +4,42 @@ use crate::app::{Go, Page, Shared};
 use crate::canvas::*;
 use crate::clips::{rate, vendor};
 use crate::link::Outcome;
-use crate::player::{Cmd, Player, length, locate};
+use crate::player::{Cmd, Mix, Player, length, locate};
+mod inspector;
+mod preview;
+mod project;
 use crate::ui::*;
 use crate::window::Waker;
+use project::{Graphic, GraphicKind, Snapshot, default_levels, mixed};
+use replay_av::effects::{Bitmap, Effects, Grade, Guide};
 use replay_av::{Info, Part, Render, Shape};
 use replay_core::config::{CodecWish, Container, Quality};
+use replay_core::guide::{self, Zoom};
 use replay_core::{files, i18n, tr};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 enum Frame {
     Same,
     Tall,
     Square,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Way {
-    /// Without encoding.
-    Exact,
-    Encode,
-    Limit,
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+enum Panel {
+    Clip,
+    Audio,
+    Zoom,
+    Layers,
+    Output,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+enum Product {
+    Movie,
     Gif,
 }
 
@@ -52,14 +64,33 @@ pub struct Editor {
     parts: Vec<Part>,
     infos: HashMap<PathBuf, Arc<Info>>,
     chosen: usize,
-    past: Vec<Vec<Part>>,
-    future: Vec<Vec<Part>>,
-    /// Percent for every track of its own.
-    volumes: Vec<f32>,
+    past: Vec<Snapshot>,
+    future: Vec<Snapshot>,
+    gesture: Option<Snapshot>,
+    volumes: HashMap<PathBuf, Vec<f32>>,
+    fade: f64,
+    panel: Panel,
+    heights: [f32; 5],
+    effects: Effects,
+    graphics: Vec<Graphic>,
+    selected_layer: usize,
+    moving_layer: Option<(usize, [f32; 2])>,
+    assets: HashMap<(GraphicKind, u8, String), Arc<Bitmap>>,
+    textures: Vec<(Arc<Bitmap>, Image)>,
+    letters: Option<Canvas>,
+    frame_pixels: Vec<u8>,
+    displayed: Grade,
+    project: Option<PathBuf>,
+    loaded_project: Option<std::time::SystemTime>,
     frame: Frame,
     blur: bool,
     place: f32,
-    way: Way,
+    product: Product,
+    container: Container,
+    fps: u32,
+    bounded: bool,
+    gif_fps: u32,
+    gif_width: u32,
     height: u32,
     codec: CodecWish,
     quality: Quality,
@@ -87,11 +118,31 @@ impl Editor {
             chosen: 0,
             past: Vec::new(),
             future: Vec::new(),
-            volumes: Vec::new(),
+            gesture: None,
+            volumes: HashMap::new(),
+            fade: 0.,
+            panel: Panel::Clip,
+            heights: [0.; 5],
+            effects: Effects::default(),
+            graphics: Vec::new(),
+            selected_layer: 0,
+            moving_layer: None,
+            assets: HashMap::new(),
+            textures: vec![],
+            letters: None,
+            frame_pixels: vec![],
+            displayed: Grade::default(),
+            project: None,
+            loaded_project: None,
             frame: Frame::Same,
             blur: false,
             place: 0.5,
-            way: Way::Exact,
+            product: Product::Movie,
+            container: Container::Mp4,
+            fps: 0,
+            bounded: false,
+            gif_fps: 15,
+            gif_width: 480,
             height: 0,
             codec: CodecWish::Auto,
             quality: Quality::High,
@@ -127,13 +178,43 @@ impl Editor {
 
     /// Opens clips. With `best` only what lies around their markers stays.
     pub fn load(&mut self, s: &mut Shared, files: Vec<PathBuf>, best: bool) {
+        if let [path] = files.as_slice()
+            && project::is_project(path)
+        {
+            if let Err(e) = self.open_project(s, path) {
+                s.complain(e);
+            }
+            return;
+        }
+        self.pause();
         self.parts.clear();
         self.infos.clear();
         self.past.clear();
         self.future.clear();
         self.volumes.clear();
         (self.chosen, self.zoom, self.left, self.picture) = (0, 1.0, 0.0, None);
-        (self.frame, self.way) = (Frame::Same, Way::Exact);
+        self.frame = Frame::Same;
+        self.panel = Panel::Clip;
+        self.gesture = None;
+        self.fade = 0.;
+        self.effects = Effects::default();
+        self.graphics.clear();
+        self.assets.clear();
+        self.textures.clear();
+        self.frame_pixels.clear();
+        self.project = None;
+        self.loaded_project = None;
+        self.selected_layer = 0;
+        self.moving_layer = None;
+        self.product = Product::Movie;
+        self.container = Container::Mp4;
+        self.bounded = false;
+        self.height = 0;
+        self.fps = 0;
+        self.codec = CodecWish::Auto;
+        self.quality = Quality::High;
+        self.blur = false;
+        self.place = 0.5;
         self.limit = s.c.share.limit_mb;
         let mut list = Vec::new();
         for f in files {
@@ -144,6 +225,12 @@ impl Editor {
             }
         }
         self.parts = list;
+        if let Some(part) = self.parts.first() {
+            self.container = project::container_of(&part.path);
+            if self.effects.guides.contains_key(&part.path) {
+                self.panel = Panel::Zoom;
+            }
+        }
         self.send(0.0);
     }
 
@@ -155,9 +242,11 @@ impl Editor {
         if info.width == 0 || info.seconds <= 0.0 {
             return Err(tr("В этом файле нет видео", "There is no video in this file").into());
         }
-        let tracks = own_tracks(&info);
-        if self.volumes.len() < tracks {
-            self.volumes.resize(tracks, 1.0);
+        self.volumes.insert(path.into(), default_levels(&info));
+        if guide::sidecar(path).is_file()
+            && let Ok(track) = guide::Track::read(path)
+        {
+            self.effects.guides.insert(path.into(), Guide { track: Arc::new(track), style: Default::default() });
         }
         self.infos.insert(path.into(), info.clone());
         let (peaks, waker, path) = (self.peaks.clone(), self.waker, path.to_path_buf());
@@ -174,40 +263,26 @@ impl Editor {
         Ok(info)
     }
 
-    /// Volumes for the tracks in the files: the mix as long as nothing was changed, and the single tracks otherwise.
-    fn gains(&self) -> Vec<f32> {
-        if self.volumes.len() <= 1 {
-            return vec![self.volumes.first().copied().unwrap_or(1.0)];
+    fn mix(&self) -> Arc<Mix> {
+        let mut mix = Mix { fade: self.fade, ..Default::default() };
+        for part in &self.parts {
+            let path = &part.path;
+            if let (Some(levels), Some(info)) = (self.volumes.get(path), self.infos.get(path))
+                && *levels != default_levels(info)
+            {
+                let mut gains = levels.clone();
+                if mixed(info) {
+                    gains.insert(0, 0.);
+                }
+                mix.levels.insert(path.clone(), gains);
+            }
         }
-        if self.volumes.iter().all(|v| *v == 1.0) {
-            return vec![1.0];
-        }
-        std::iter::once(0.0).chain(self.volumes.iter().copied()).collect()
+        Arc::new(mix)
     }
 
     fn send(&self, t: f64) {
-        self.player.tell(Cmd::Gains(self.gains()));
+        self.player.tell(Cmd::Gains(self.mix()));
         self.player.tell(Cmd::Parts(self.parts.clone(), t));
-    }
-
-    /// Remembers how it was, so that it can be undone.
-    fn remember(&mut self) {
-        if self.past.last() != Some(&self.parts) {
-            self.past.push(self.parts.clone());
-            if self.past.len() > 100 {
-                self.past.remove(0);
-            }
-        }
-        self.future.clear();
-    }
-
-    fn undo(&mut self, back: bool, t: f64) {
-        let (from, to) = if back { (&mut self.past, &mut self.future) } else { (&mut self.future, &mut self.past) };
-        if let Some(p) = from.pop() {
-            to.push(std::mem::replace(&mut self.parts, p));
-            self.chosen = self.chosen.min(self.parts.len().saturating_sub(1));
-            self.send(t.min(length(&self.parts)));
-        }
     }
 
     fn split(&mut self, t: f64) {
@@ -232,7 +307,11 @@ impl Editor {
         }
         self.remember();
         let start: f64 = self.parts[..n].iter().map(Part::seconds).sum();
-        if begin { self.parts[n].from = at } else { self.parts[n].to = at }
+        if begin {
+            self.parts[n].from = at
+        } else {
+            self.parts[n].to = at
+        }
         self.chosen = n;
         self.send(if begin { start } else { (start + self.parts[n].seconds() - 0.02).max(start) });
     }
@@ -247,7 +326,24 @@ impl Editor {
     }
 
     pub fn page(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect) {
+        if let Some(path) = project::picked() {
+            self.load(s, vec![path], false);
+        }
+        if ui.enabled && !ui.is_editing() {
+            if ui.i.ctrl_key('O') {
+                self.pick_project(s);
+            }
+            if ui.i.ctrl_key('S') && !self.parts.is_empty() {
+                self.save_project(s);
+            }
+            if ui.i.ctrl_key('E') && !self.parts.is_empty() {
+                self.export(s);
+            }
+        }
         if self.parts.is_empty() {
+            if ui.enabled && ui.i.ctrl_key('Z') {
+                self.undo(true, 0.);
+            }
             self.nothing(ui, s, r);
             return;
         }
@@ -257,30 +353,24 @@ impl Editor {
         };
         if self.canvas != ui.c.serial {
             (self.canvas, self.picture) = (ui.c.serial, None);
+            self.textures.clear();
             if picture.is_none() {
                 self.player.tell(Cmd::Seek(time));
             }
         }
-        if let Some((w, h, pixels)) = picture {
-            let small = tiny(w, h, &pixels);
-            match &self.picture {
-                Some((i, b)) if (i.width, i.height) == (w, h) => {
-                    let _ = ui.c.refill(i, &pixels);
-                    let _ = ui.c.refill(b, &small);
-                }
-                _ => self.picture = ui.c.load(w, h, &pixels).and_then(|i| Ok((i, ui.c.load(16, 9, &small)?))).ok(),
-            }
-        }
+        self.prepare_preview(ui, time, picture);
         let mut area = r;
-        let side = area.take_right(286.0);
+        let side = area.take_right((r.w * 0.30).clamp(284., 352.));
         let line = area.take_bottom(196.0);
         let tools = area.take_bottom(50.0);
-        self.screen(ui, area, &problem, playing);
+        self.screen(ui, area, time, &problem, playing);
         self.tools(ui, s, tools, time, playing);
         self.timeline(ui, s, line, time, playing);
         ui.c.hair(side.x, side.y, 0.0, side.h, ui.t.line);
-        self.side(ui, s, side);
-        self.shortcuts(ui, time, playing);
+        if !self.parts.is_empty() {
+            self.side(ui, s, side, time);
+            self.shortcuts(ui, time, playing);
+        }
     }
 
     fn nothing(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect) {
@@ -288,7 +378,13 @@ impl Editor {
         let m = (r.x + r.w / 2.0, r.y + r.h / 2.0 - 70.0);
         ui.c.icon(rect(m.0 - 30.0, m.1 - 30.0, 60.0, 60.0), '\u{E8C6}', Style::IconLarge, t.muted);
         ui.c.text(rect(r.x, m.1 + 34.0, r.w, 24.0), tr("Выберите, что монтировать", "Choose what to edit"), Style::Heading, t.text, Align::Centre);
-        ui.c.text(rect(r.x, m.1 + 60.0, r.w, 20.0), tr("Отметьте один или несколько клипов или перетащите файл сюда.", "Choose one or more clips, or drop a file here."), Style::Body, t.muted, Align::Centre);
+        ui.c.text(
+            rect(r.x, m.1 + 60.0, r.w, 20.0),
+            tr("Отметьте один или несколько клипов или перетащите файл сюда.", "Choose one or more clips, or drop a file here."),
+            Style::Body,
+            t.muted,
+            Align::Centre,
+        );
         let (a, b) = (tr("К клипам", "Go to the clips"), tr("Последний клип", "The latest clip"));
         let (wa, wb) = (ui.button_width(a, None) + 16.0, ui.button_width(b, None) + 16.0);
         let x = m.0 - (wa + wb + 8.0) / 2.0;
@@ -298,6 +394,15 @@ impl Editor {
         let newest = s.library.list().iter().find(|c| c.kind == crate::library::Kind::Video).map(|c| c.path.clone());
         if ui.button_on(id("to newest", 0), rect(x + wa + 8.0, m.1 + 98.0, wb, 36.0), b, None, Kind::Primary, newest.is_some()) {
             s.go = newest.map(|p| Go::Edit(vec![p]));
+        }
+        if ui.button(
+            id("open project", 0),
+            rect(m.0 - 118., m.1 + 148., 236., 36.),
+            tr("Открыть проект или видео", "Open project or video"),
+            Some('\u{E8E5}'),
+            Kind::Ghost,
+        ) {
+            self.pick_project(s);
         }
     }
 
@@ -314,48 +419,15 @@ impl Editor {
         self.parts.first().and_then(|p| self.infos.get(&p.path)).cloned().unwrap_or_default()
     }
 
-    fn screen(&mut self, ui: &mut Ui, r: Rect, problem: &str, playing: bool) {
-        let t = ui.t;
-        ui.c.fill(r, 0.0, if t.dark { hex(0x0B0C0D) } else { hex(0xE4E2DC) });
-        let room = r.inset(14.0);
-        let shape = self.shape(&self.first());
-        let w = room.w.min(room.h * shape);
-        let b = room.centred(w, w / shape);
-        let size = ((b.w * ui.c.scale) as u32, (b.h * ui.c.scale) as u32);
-        // A cut picture needs more than it shows.
-        let size = if self.frame == Frame::Same { size } else { (size.1 * 2, size.1) };
-        if size != self.size {
-            self.size = size;
-            self.player.tell(Cmd::Size(size.0.min(1920), size.1.min(1080)));
-        }
-        ui.c.fill(b, 4.0, hex(0));
-        if let Some((i, small)) = &self.picture {
-            let (iw, ih) = (i.width as f32, i.height as f32);
-            if self.frame != Frame::Same && !self.blur {
-                // The part that stays.
-                let part = if iw / ih > shape { let w = ih * shape; rect((iw - w) * self.place, 0.0, w, ih) } else { let h = iw / shape; rect(0.0, (ih - h) / 2.0, iw, h) };
-                ui.c.image_part(i, part, b, 4.0, 1.0);
-            } else {
-                let scale = (b.w / iw).min(b.h / ih);
-                let inner = b.centred(iw * scale, ih * scale);
-                if self.blur && self.frame != Frame::Same {
-                    ui.c.image(small, b, 4.0, 0.5);
-                }
-                ui.c.image_part(i, rect(0.0, 0.0, iw, ih), inner, if inner.w > b.w - 1.0 && inner.h > b.h - 1.0 { 4.0 } else { 0.0 }, 1.0);
-            }
-        }
-        if !problem.is_empty() {
-            ui.c.text(b, problem, Style::Body, hex(0xFFFFFF), Align::Centre);
-        }
-        if ui.touch(id("screen", 0), b).clicked {
-            self.player.tell(Cmd::Play(!playing));
-        }
-    }
-
     fn tools(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect, time: f64, playing: bool) {
         let t = ui.t;
         let mut line = r.pad(12.0, 8.0);
-        if ui.icon_button(id("play", 0), line.take_left(36.0), if playing { '\u{E769}' } else { '\u{E768}' }, if playing { tr("Пауза · Пробел", "Pause · Space") } else { tr("Смотреть · Пробел", "Play · Space") }) {
+        if ui.icon_button(
+            id("play", 0),
+            line.take_left(36.0),
+            if playing { '\u{E769}' } else { '\u{E768}' },
+            if playing { tr("Пауза · Пробел", "Pause · Space") } else { tr("Смотреть · Пробел", "Play · Space") },
+        ) {
             self.player.tell(Cmd::Play(!playing));
         }
         line.take_left(8.0);
@@ -388,7 +460,12 @@ impl Editor {
         if ui.button(id("add", 0), b, add, Some('\u{E710}'), Kind::Plain) {
             let list = s.library.list();
             self.suggestions = list.iter().filter(|c| c.kind == crate::library::Kind::Video).take(10).map(|c| c.path.clone()).collect();
-            let mut names: Vec<String> = list.iter().filter(|c| c.kind == crate::library::Kind::Video).take(10).map(|c| format!("{}, {}:{:02}", c.title, c.when.hour, c.when.minute)).collect();
+            let mut names: Vec<String> = list
+                .iter()
+                .filter(|c| c.kind == crate::library::Kind::Video)
+                .take(10)
+                .map(|c| format!("{}, {}:{:02}", c.title, c.when.hour, c.when.minute))
+                .collect();
             if !names.is_empty() {
                 names.push("-".into());
             }
@@ -401,7 +478,10 @@ impl Editor {
                 None => {
                     let (owner, folder) = (s.waker, s.c.output.folder.clone());
                     let wanted = PICKED.clone();
-                    s.aside(move || crate::settings::pick_path(owner.handle(), &folder, false, &[(tr("Видео", "Videos"), "*.mp4;*.mkv;*.mov;*.webm")]), move |_, p| *wanted.lock().unwrap() = p);
+                    s.aside(
+                        move || crate::settings::pick_path(owner.handle(), &folder, false, &[(tr("Видео", "Videos"), "*.mp4;*.mkv;*.mov;*.webm")]),
+                        move |_, p| *wanted.lock().unwrap() = p,
+                    );
                 }
             }
         }
@@ -432,7 +512,8 @@ impl Editor {
         }
         if let Some(p) = self.parts.get(self.chosen) {
             let speeds = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0];
-            let names: Vec<String> = speeds.iter().map(|s| format!("{}×", if i18n::is_russian() { s.to_string().replace('.', ",") } else { s.to_string() })).collect();
+            let names: Vec<String> =
+                speeds.iter().map(|s| format!("{}×", if i18n::is_russian() { s.to_string().replace('.', ",") } else { s.to_string() })).collect();
             let current = speeds.iter().position(|s| *s == p.speed).unwrap_or(3);
             if line.w > 92.0
                 && let Some(n) = ui.dropdown(id("speed", 0), line.take_right(84.0), &names, current)
@@ -494,7 +575,10 @@ impl Editor {
         // Ruler
         let ruler = rect(view.x, view.y + 6.0, view.w, 24.0);
         ui.push_clip(rect(r.x, r.y, r.w, r.h));
-        let step = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0].into_iter().find(|s| *s as f32 * scale > 74.0).unwrap_or(7200.0);
+        let step = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0]
+            .into_iter()
+            .find(|s| *s as f32 * scale > 74.0)
+            .unwrap_or(7200.0);
         let mut mark = (time_at(view.x) / step).floor() * step;
         while x_of(mark) < view.right() {
             let x = x_of(mark);
@@ -507,7 +591,10 @@ impl Editor {
         }
 
         // Parts
-        let strip = rect(view.x, ruler.bottom() + 4.0, view.w, 112.0);
+        let has_zoom = self.effects.guides.values().any(|g| !g.style.zooms.is_empty());
+        let has_layers = !self.graphics.is_empty();
+        let lanes = u8::from(has_zoom) + u8::from(has_layers);
+        let strip = rect(view.x, ruler.bottom() + 4.0, view.w, 112.0 - lanes as f32 * 17.0);
         let mut begin = 0.0;
         let parts = self.parts.clone();
         let mut change = None;
@@ -587,7 +674,10 @@ impl Editor {
                 }
             }
             Some(Drag::Move(n)) => {
-                let Some((_, b)) = moving else { self.drag = None; return ui.pop_clip() };
+                let Some((_, b)) = moving else {
+                    self.drag = None;
+                    return ui.pop_clip();
+                };
                 let ghost = b.moved(ui.dragged().0, -6.0);
                 // Before which part it would come to lie.
                 let middle = ghost.x + ghost.w / 2.0;
@@ -630,6 +720,90 @@ impl Editor {
             ui.s.again = true;
         }
 
+        // Additional lanes are editable, but never cover the source waveform.
+        let mut lane_y = strip.bottom() + 5.;
+        let paint = |ui: &mut Ui, box_: Rect, name: &str, ink: Colour, key: Id| {
+            let b = box_.common(view);
+            if b.w < 1. {
+                return false;
+            }
+            let hit = ui.touch(key, b);
+            ui.c.fill(b, 3., ink.fade(if hit.hot { 0.38 } else { 0.18 }));
+            if b.w > 42. {
+                ui.c.text(b.pad(4., 0.), name, Style::SmallStrong, ink, Align::Centre);
+            }
+            if b.w < 80. {
+                ui.tip(key, hit, b, name);
+            }
+            hit.clicked
+        };
+        if has_zoom {
+            let mut start = 0.;
+            for (n, p) in parts.iter().enumerate() {
+                if let Some(g) = self.effects.guides.get(&p.path) {
+                    let first = g.style.zooms.partition_point(|z| z.to <= p.from);
+                    for (i, z) in g.style.zooms[first..].iter().take_while(|z| z.from < p.to).enumerate() {
+                        let from = start + (z.from.max(p.from) - p.from) / p.speed;
+                        let to = start + (z.to.min(p.to) - p.from) / p.speed;
+                        let x = x_of(from);
+                        let b = rect(x, lane_y, (x_of(to) - x - 2.).max(2.), 16.);
+                        let key = id("camera bar", n * 8192 + i);
+                        let ink = if t.dark { hex(0x78C6F5) } else { hex(0x156D9E) };
+                        if b.right() >= view.x && b.x <= view.right() && paint(ui, b, &format!("{:.1}×", z.power), ink, key) {
+                            self.pause_at((from + to) / 2.);
+                            self.panel = Panel::Zoom;
+                            self.chosen = n;
+                        }
+                    }
+                }
+                start += p.seconds();
+            }
+            lane_y += 18.;
+        }
+        if has_layers {
+            for (i, g) in self.graphics.iter().enumerate().rev() {
+                let x = x_of(g.from);
+                let b = rect(x, lane_y, (x_of(g.to.min(total)) - x - 2.).max(2.), 16.);
+                let ink = if t.dark { hex(0xC1A3F5) } else { hex(0x7541BC) };
+                let name = match g.kind {
+                    GraphicKind::Title => g.text.as_str(),
+                    GraphicKind::Mask => tr("Скрыто", "Cover"),
+                    GraphicKind::Box => tr("Рамка", "Outline"),
+                    GraphicKind::Arrow => tr("Стрелка", "Arrow"),
+                };
+                if paint(ui, b, name, ink, id("graphic bar", i)) {
+                    self.pause_at((g.from + g.to).min(2. * total) / 2.);
+                    self.panel = Panel::Layers;
+                    self.selected_layer = i;
+                }
+            }
+            lane_y += 18.;
+        }
+        let mut footer = rect(view.x, r.bottom() - 36., view.w, 28.);
+        let zoom_in = ui.icon_button(id("timeline plus", 0), footer.take_right(29.), '\u{E710}', tr("Приблизить шкалу", "Zoom in"));
+        let mut z = self.zoom.log2();
+        let max = (400. / fit).max(1.).log2().max(0.01);
+        let moved = ui.slider(id("zoom timeline", 0), footer.take_right(98.), &mut z, 0., max);
+        let zoom_out = ui.icon_button(id("timeline minus", 0), footer.take_right(29.), '\u{E738}', tr("Отдалить шкалу", "Zoom out"));
+        let reset = ui.icon_button(id("timeline fit", 0), footer.take_right(32.), '\u{E9A6}', tr("Весь монтаж", "Fit timeline"));
+        if moved || zoom_in || zoom_out || reset {
+            let step = if zoom_in {
+                0.6
+            } else if zoom_out {
+                -0.6
+            } else {
+                0.
+            };
+            self.zoom = if reset { 1. } else { 2f32.powf((z + step).clamp(0., max)) };
+            self.left = (time as f32 * fit * self.zoom - view.w / 2.).max(0.);
+            ui.s.again = true;
+        }
+        let name = if footer.w > 320. {
+            tr("S  Разрезать      I / O  Обрезать      Ctrl+D  Дубликат", "S  Split      I / O  Trim      Ctrl+D  Duplicate")
+        } else {
+            tr("S  Разрезать", "S  Split")
+        };
+        ui.text(footer, name, Style::Small, t.muted);
         // The place that is shown
         let scrub = ui.touch(id("ruler", 0), rect(r.x, ruler.y - 6.0, r.w, ruler.h + 8.0));
         if scrub.pressed || scrub.held {
@@ -641,7 +815,7 @@ impl Editor {
             self.player.tell(Cmd::Seek(time));
         }
         let x = x_of(time.min(total)).clamp(view.x - 1.0, view.right() + 1.0);
-        ui.c.fill(rect(x - 0.75, ruler.y + 8.0, 1.5, strip.bottom() - ruler.y - 2.0), 0.0, t.text);
+        ui.c.fill(rect(x - 0.75, ruler.y + 8.0, 1.5, lane_y - ruler.y - 4.0), 0.0, t.text);
         ui.c.shape(&[(x - 5.5, ruler.y + 4.0), (x + 5.5, ruler.y + 4.0), (x + 5.5, ruler.y + 9.0), (x, ruler.y + 15.0), (x - 5.5, ruler.y + 9.0)], t.text);
 
         // Markers of the recorder
@@ -675,13 +849,14 @@ impl Editor {
         let t = ui.t;
         ui.c.fill(b, 6.0, t.panel);
         let seen = b.common(rect(view.x - 16.0, b.y, view.w + 32.0, b.h));
-        let pictures = rect(b.x, b.y, b.w, 72.0);
+        let pictures = rect(b.x, b.y, b.w, b.h * 0.635);
         let info = self.infos.get(&p.path).cloned().unwrap_or_default();
-        let each = pictures.h * info.width.max(16) as f32 / info.height.max(9) as f32;
+        let each = (pictures.h * info.width.max(16) as f32 / info.height.max(9) as f32).max(12.0);
         ui.push_clip(seen);
         let per = (p.to - p.from) / b.w as f64;
-        let mut x = b.x;
-        while x < b.right() {
+        // Skip off-screen thumbnails even at frame-level zoom on a long recording.
+        let mut x = b.x + ((seen.x - b.x) / each).floor().max(0.) * each;
+        while x < b.right().min(seen.right()) {
             if x + each > seen.x && x < seen.right() {
                 // The same few moments for every zoom, so most pictures are there already.
                 let at = p.from + (x - b.x) as f64 * per;
@@ -748,234 +923,12 @@ impl Editor {
                 VK_END => self.player.tell(Cmd::Seek(length(&self.parts))),
                 VK_DELETE | VK_BACK => self.remove(time),
                 VK_S if !ctrl => self.split(time),
-                VK_I => self.trim(time, true),
-                VK_O => self.trim(time, false),
+                VK_D if ctrl => self.duplicate(),
+                VK_I if !ctrl => self.trim(time, true),
+                VK_O if !ctrl => self.trim(time, false),
                 VK_Z if ctrl => self.undo(!shift, time),
                 VK_Y if ctrl => self.undo(false, time),
                 _ => {}
-            }
-        }
-    }
-
-    /// Why it can't be done without encoding, if so.
-    fn obstacle(&self) -> Option<&'static str> {
-        if self.frame != Frame::Same {
-            return Some(tr("Меняется кадр", "The shape changes"));
-        }
-        if self.parts.iter().any(|p| p.speed != 1.0) {
-            return Some(tr("Меняется скорость", "The speed changes"));
-        }
-        if self.volumes.iter().any(|v| *v != 1.0) {
-            return Some(tr("Меняется громкость", "The volume changes"));
-        }
-        let first = self.first();
-        let same = |i: &Info| (i.width, i.height, &i.codec, i.ten_bit, i.sound.len()) == (first.width, first.height, &first.codec, first.ten_bit, first.sound.len());
-        if !self.parts.iter().all(|p| self.infos.get(&p.path).is_some_and(|i| same(i))) {
-            return Some(tr("Клипы разные", "The clips differ"));
-        }
-        None
-    }
-
-    /// The size and rate that an encoded file would get.
-    fn output(&self) -> ((u32, u32), f64) {
-        let i = self.first();
-        let fps = self.parts.iter().filter_map(|p| self.infos.get(&p.path)).map(|i| i.rate()).fold(1.0, f64::max);
-        let shape = self.shape(&i) as f64;
-        // The short side of the video stays what it was.
-        let short = i.width.min(i.height).max(2);
-        let short = if self.height > 0 { self.height.min(short) } else { short };
-        let even = |v: f64| (v / 2.0).round() as u32 * 2;
-        let size = if shape >= 1.0 { (even(short as f64 * shape), even(short as f64)) } else { (even(short as f64), even(short as f64 / shape)) };
-        // What encoders can take.
-        let most = size.0.max(size.1);
-        let size = if most > 4096 && self.way != Way::Exact { (even(size.0 as f64 * 4096.0 / most as f64), even(size.1 as f64 * 4096.0 / most as f64)) } else { size };
-        (size, fps.min(240.0))
-    }
-
-    fn side(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect) {
-        let t = ui.t;
-        let inner = r.pad(20.0, 0.0);
-        let (x, w) = (inner.x, inner.w);
-        let mut y = r.y + 18.0;
-        let heading = |ui: &Ui, y: &mut f32, text: &str| {
-            ui.text(rect(x, *y, w, 20.0), text, Style::SmallStrong, t.muted);
-            *y += 26.0;
-        };
-
-        heading(ui, &mut y, tr("Кадр", "Shape"));
-        let shapes = [tr("Как есть", "As it is"), "9:16", "1:1"];
-        let current = [Frame::Same, Frame::Tall, Frame::Square].iter().position(|f| *f == self.frame).unwrap();
-        if let Some(n) = ui.segments(id("shape", 0), rect(x, y, w, 34.0), &shapes, current) {
-            self.frame = [Frame::Same, Frame::Tall, Frame::Square][n];
-        }
-        y += 42.0;
-        if self.frame != Frame::Same {
-            if let Some(n) = ui.segments(id("fill", 0), rect(x, y, w, 34.0), &[tr("Обрезать", "Crop"), tr("С размытием", "Blurred edges")], self.blur as usize) {
-                self.blur = n == 1;
-            }
-            y += 40.0;
-            if !self.blur {
-                ui.slider(id("place", 0), rect(x - 7.0, y, w + 14.0, 28.0), &mut self.place, 0.0, 1.0);
-                y += 34.0;
-            }
-        }
-        y += 12.0;
-
-        heading(ui, &mut y, tr("Громкость", "Volume"));
-        let info = self.first();
-        let own = own_tracks(&info);
-        if self.volumes.is_empty() {
-            ui.text(rect(x, y, w, 20.0), tr("В клипе нет звука", "The clip has no sound"), Style::Body, t.muted);
-            y += 28.0;
-        }
-        for n in 0..self.volumes.len().min(6) {
-            let track = if own > 1 { n + 1 } else { n };
-            let name = info.sound.get(track).map(|s| s.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| if self.volumes.len() == 1 { tr("Весь звук", "All sound").into() } else { format!("{} {}", tr("Дорожка", "Track"), n + 1) });
-            ui.text(rect(x, y, 92.0, 28.0), &name, Style::Body, t.text);
-            let mut v = self.volumes[n] * 100.0;
-            if ui.slider(id("gain", n), rect(x + 92.0, y, w - 92.0 - 46.0, 28.0), &mut v, 0.0, 200.0) {
-                // Comes to rest at the middle, so the mix can be used again.
-                self.volumes[n] = if (v - 100.0).abs() < 6.0 { 1.0 } else { (v / 5.0).round() * 0.05 };
-                self.player.tell(Cmd::Gains(self.gains()));
-            }
-            ui.c.text(rect(x + w - 44.0, y, 44.0, 28.0), &format!("{:.0} %", self.volumes[n] * 100.0), Style::Small, t.muted, Align::Right);
-            y += 32.0;
-        }
-        y += 14.0;
-
-        heading(ui, &mut y, tr("Сохранить как", "Save as"));
-        let obstacle = self.obstacle();
-        if obstacle.is_some() && self.way == Way::Exact {
-            self.way = Way::Encode;
-        }
-        let (size, fps) = self.output();
-        let seconds = length(&self.parts);
-        let about_exact = obstacle.map_or(tr("Мгновенно, качество не меняется", "At once, and nothing is lost").to_string(), |o| format!("{o}: {}", tr("нужно кодировать", "has to be encoded")));
-        let ways = [
-            (Way::Exact, tr("Без потерь", "Lossless"), about_exact),
-            (Way::Encode, tr("Новое видео", "New video"), format!("{}×{}, {:.0} FPS", size.0, size.1, fps)),
-            (Way::Limit, tr("Под размер", "Limited size"), format!("{} {} {}", tr("Не больше", "At most"), self.limit, tr("МБ", "MB"))),
-            (Way::Gif, "GIF", if seconds > 60.0 { tr("Только до минуты", "Up to a minute only").into() } else { tr("Для чатов, без звука", "For chats, without sound").into() }),
-        ];
-        for (n, (way, name, about)) in ways.into_iter().enumerate() {
-            let b = rect(x - 8.0, y, w + 16.0, 44.0);
-            let can = !(way == Way::Exact && obstacle.is_some() || way == Way::Gif && seconds > 60.0);
-            let was = ui.enabled;
-            ui.enabled &= can;
-            let touch = ui.touch(id("way", n), b);
-            ui.enabled = was;
-            let on = self.way == way;
-            let h = ui.ease(id("way", n), if on { 1.0 } else if touch.hot { 0.6 } else { 0.0 });
-            ui.c.fill(b, 6.0, t.raised.fade(h));
-            let ink = if can { 1.0 } else { 0.45 };
-            let dot = (b.x + 16.0, b.y + 22.0);
-            ui.c.ring(dot, 7.0, 1.5, if on { t.accent } else { t.muted.fade(ink) });
-            if on {
-                ui.c.disc(dot, 3.5, t.accent);
-            }
-            ui.text(rect(b.x + 34.0, b.y + 4.0, b.w - 40.0, 20.0), name, Style::Strong, t.text.fade(ink));
-            ui.text(rect(b.x + 34.0, b.y + 22.0, b.w - 40.0, 18.0), &about, Style::Small, t.muted.fade(ink.max(0.7)));
-            if touch.hot {
-                ui.s.pointer = Pointer::Hand;
-            }
-            if touch.pressed {
-                self.way = way;
-            }
-            y += 46.0;
-        }
-        y += 8.0;
-        let bottom = r.bottom() - 62.0;
-        let half = (w - 8.0) / 2.0;
-        if y + 34.0 < bottom {
-            match self.way {
-                Way::Encode => {
-                    let i = self.first();
-                    let short = i.width.min(i.height);
-                    let heights: Vec<u32> = std::iter::once(0).chain([2160, 1440, 1080, 720, 480].into_iter().filter(|h| *h < short)).collect();
-                    let names: Vec<String> = heights.iter().map(|h| if *h == 0 { tr("Размер клипа", "As the clip").into() } else { format!("{h}p") }).collect();
-                    if let Some(n) = ui.dropdown(id("height", 0), rect(x, y, half, 34.0), &names, heights.iter().position(|h| *h == self.height).unwrap_or(0)) {
-                        self.height = heights[n];
-                    }
-                    let codecs = [(CodecWish::Auto, tr("Кодек: авто", "Codec: auto")), (CodecWish::H264, "H.264"), (CodecWish::Hevc, "HEVC"), (CodecWish::Av1, "AV1")];
-                    let names: Vec<String> = codecs.iter().map(|c| c.1.to_string()).collect();
-                    if let Some(n) = ui.dropdown(id("codec2", 0), rect(x + half + 8.0, y, half, 34.0), &names, codecs.iter().position(|c| c.0 == self.codec).unwrap_or(0)) {
-                        self.codec = codecs[n].0;
-                    }
-                }
-                Way::Limit => {
-                    let limits = [5, 10, 25, 50, 100, 200, 500];
-                    let names: Vec<String> = limits.iter().map(|n| format!("{n} {}", tr("МБ", "MB"))).collect();
-                    if let Some(n) = ui.dropdown(id("limit2", 0), rect(x, y, w, 34.0), &names, limits.iter().position(|l| *l == self.limit).unwrap_or(usize::MAX)) {
-                        self.limit = limits[n];
-                    }
-                }
-                _ => {}
-            }
-        }
-        let save = tr("Сохранить", "Save");
-        if ui.button(id("export", 0), rect(x, bottom + 6.0, w, 40.0), save, Some('\u{E74E}'), Kind::Primary) {
-            self.export(s);
-        }
-    }
-
-    fn export(&mut self, s: &mut Shared) {
-        self.pause();
-        let first = self.first();
-        let folder = first.path.parent().map(Path::to_path_buf).unwrap_or_else(|| s.c.output.folder.clone());
-        let stem = first.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let several = self.infos.len() > 1;
-        let name = format!("{stem} - {}", if several { tr("монтаж", "montage") } else { tr("фрагмент", "cut") });
-        let parts = self.parts.clone();
-        let (library, clips) = (s.library.clips.clone(), s.c.output.folder.clone());
-        let refresh = move || *library.lock().unwrap() = Arc::new(crate::library::scan(&clips));
-        let done = |path: PathBuf| {
-            let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-            Outcome { text: format!("{}: {}", tr("Готово", "Done"), i18n::bytes(size)), path: Some(path) }
-        };
-        let text = |e: replay_av::Error| e.to_string();
-        match self.way {
-            Way::Exact => {
-                // The container of the clip, because not every codec goes into every one.
-                let container = match first.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
-                    "mkv" | "webm" => Container::Mkv,
-                    "mov" => Container::Mov,
-                    _ => Container::Mp4,
-                };
-                let to = files::free(&folder, &name, replay_av::extension(container));
-                s.jobs.add(tr("Сохранение", "Saving"), move |p| {
-                    replay_av::cut(&parts, &to, container, p).map_err(text)?;
-                    refresh();
-                    Ok(done(to))
-                });
-            }
-            Way::Encode | Way::Limit => {
-                let limited = self.way == Way::Limit;
-                let (size, fps) = self.output();
-                let seconds = length(&parts);
-                let kbps = if limited && seconds > 180.0 { 64 } else if limited { 96 } else { 192 };
-                let most = if limited { self.limit as u64 * 1_000_000 } else { 0 };
-                let (size, fps) = if limited { replay_av::size_for_bits(size, fps, (most as f64 * 7.7 / seconds - kbps as f64 * 1000.0).max(1.0)) } else { (size, fps) };
-                let to = files::free(&folder, &name, "mp4");
-                let shape = match (self.frame, self.blur) {
-                    (Frame::Same, _) => Shape::Bars,
-                    (_, true) => Shape::Blur,
-                    _ => Shape::Fill(self.place as f64),
-                };
-                let (codec, quality, gains) = (if limited { CodecWish::H264 } else { self.codec }, self.quality, self.gains());
-                s.jobs.add(tr("Кодирование", "Encoding"), move |p| {
-                    let r = Render { parts, to: to.clone(), container: Container::Mp4, size, fps: rate(fps), shape, codec, quality, most_bytes: most, gains, kbps, fade: 0.0, vendor: vendor() };
-                    replay_engine::gpu::editing::render(&r, p).map_err(text)?;
-                    refresh();
-                    Ok(done(to))
-                });
-            }
-            Way::Gif => {
-                let to = files::free(&folder, &name, "gif");
-                s.jobs.add("GIF", move |p| {
-                    replay_av::gif(&parts, &to, 480, 15, p).map_err(text)?;
-                    refresh();
-                    Ok(done(to))
-                });
             }
         }
     }
@@ -987,15 +940,6 @@ fn whole(i: &Info) -> Part {
     Part { path: i.path.clone(), from: 0.0, to: i.seconds, speed: 1.0 }
 }
 
-/// Tracks that can be turned up and down. With more than one source the first track is the mix of the others.
-fn own_tracks(i: &Info) -> usize {
-    match i.sound.len() {
-        n @ 0..=1 => n,
-        n => n - 1,
-    }
-}
-
-/// What is worth keeping of a clip: some seconds around every marker, or its end when there is none.
 fn around_markers(i: &Info) -> Vec<Part> {
     const BEFORE: f64 = 6.0;
     const AFTER: f64 = 4.0;
@@ -1043,7 +987,12 @@ mod tests {
 
     #[test]
     fn the_best_is_around_markers() {
-        let mut i = Info { path: "a.mp4".into(), seconds: 60.0, chapters: vec![(0.0, "Start".into()), (3.0, "Kill".into()), (30.0, "Kill".into()), (36.0, "Ace".into())], ..Default::default() };
+        let mut i = Info {
+            path: "a.mp4".into(),
+            seconds: 60.0,
+            chapters: vec![(0.0, "Start".into()), (3.0, "Kill".into()), (30.0, "Kill".into()), (36.0, "Ace".into())],
+            ..Default::default()
+        };
         let list: Vec<(f64, f64)> = around_markers(&i).iter().map(|p| (p.from, p.to)).collect();
         assert_eq!(list, [(0.0, 7.0), (24.0, 40.0)]);
         i.chapters.truncate(1);

@@ -60,19 +60,26 @@ fn even(list: &[f64], fps: f64) {
 
 #[test]
 fn replay_and_recording() {
-    both(Method::Wgc);
+    both(Method::Wgc, false);
 }
 
 #[test]
 fn replay_and_recording_by_duplication() {
-    both(Method::Duplication);
+    both(Method::Duplication, false);
 }
 
-fn both(method: Method) {
+#[test]
+#[ignore = "uses the desktop and opt-in mouse metadata"]
+fn guide_record_and_replay() {
+    both(Method::Wgc, true);
+}
+
+fn both(method: Method, guide: bool) {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let home = home("both");
     let mut c = config(&home);
     c.video.method = method;
+    c.video.guide = guide;
     let (send, events) = channel();
     let mut store = Store::start(move |e| drop(send.send(e)));
     store.send.send(Msg::Ring(Some(plan(&c, 5_000_000)))).unwrap();
@@ -92,6 +99,8 @@ fn both(method: Method) {
     println!("  > {:?} {:?} ended {:?}", s.stats, store.stats, s.ended());
     let event = wait(&events);
     let Event::Saved { path, seconds, bytes } = event else { panic!("{event:?}") };
+    assert_eq!(replay_core::guide::sidecar(&path).exists(),guide);
+    if guide { assert!(!replay_core::guide::Track::read(&path).unwrap().is_empty()); }
     let list = pictures(&path);
     println!("  > replay {seconds:.2} s, {bytes} bytes, {} pictures, {:?}", list.len(), path.file_name().unwrap());
     assert!((3.9..=5.2).contains(&seconds), "{seconds}");
@@ -102,6 +111,8 @@ fn both(method: Method) {
 
     store.send.send(Msg::StopRecord).unwrap();
     let Event::Recorded { path, seconds, .. } = wait(&events) else { panic!("not recorded") };
+    assert_eq!(replay_core::guide::sidecar(&path).exists(),guide);
+    if guide { assert!(!replay_core::guide::Track::read(&path).unwrap().is_empty()); }
     let list = pictures(&path);
     println!("  > recording {seconds:.2} s, {} pictures", list.len());
     // 2 from before, 1 until the pause, and what came after the next keyframe.

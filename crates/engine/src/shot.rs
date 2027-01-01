@@ -20,7 +20,8 @@ pub struct Shot {
 pub fn take(wanted: Wanted, cursor: bool) -> Result<Shot> {
     by_card(wanted, cursor).or_else(|e| {
         replay_core::log!("Screenshot: {} ({:#010x})", e.message(), e.code().0);
-        by_gdi(wanted)
+        // A window-only shot must never fall back to the surrounding desktop.
+        match wanted { Wanted::Screen(_) => by_gdi(wanted), Wanted::Window(_) => Err(e) }
     })
 }
 
@@ -61,11 +62,13 @@ fn by_gdi(wanted: Wanted) -> Result<Shot> {
         let mut about = BITMAPINFO::default();
         about.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
         SelectObject(dc, old);
-        GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr() as _), &mut about, DIB_RGB_COLORS);
+        let rows = GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr() as _), &mut about, DIB_RGB_COLORS);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
         copied?;
+        if rows != h { return Err(Error::from(E_FAIL)); }
+        for pixel in pixels.chunks_exact_mut(4) { pixel[3]=255; }
         Ok(Shot { width: w as u32, height: h as u32, pixels })
     }
 }
@@ -77,7 +80,9 @@ pub fn keep(s: &mut Shot, c: &Config, title: &str) -> std::io::Result<Option<Pat
         let folder = if c.output.by_game { c.output.folder.join(files::clean(title)) } else { c.output.folder.clone() };
         let extension = if c.shots.format == ShotFormat::Jpg { "jpg" } else { "png" };
         let p = files::new_path(&folder, title, extension)?;
-        picture::save(&p, s.width, s.height, &mut s.pixels).map_err(|e| std::io::Error::other(e.message()))?;
+        let pending=files::Pending::new(&p)?;
+        picture::save(pending.path(), s.width, s.height, &mut s.pixels).map_err(|e| std::io::Error::other(e.message()))?;
+        pending.publish()?;
         path = Some(p);
     }
     if c.shots.clipboard {

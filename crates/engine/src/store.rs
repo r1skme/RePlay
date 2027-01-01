@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub struct Owned {
+    pub pointer: Option<replay_core::guide::Point>,
     pub stream: u8,
     pub key: bool,
     pub pts: i64,
@@ -24,7 +25,7 @@ pub struct Owned {
 
 impl Owned {
     fn packet(&self) -> Packet<'_> {
-        Packet { stream: self.stream, key: self.key, pts: self.pts, dts: self.dts, data: &self.data }
+        Packet { pointer: self.pointer, stream: self.stream, key: self.key, pts: self.pts, dts: self.dts, data: &self.data }
     }
 }
 
@@ -393,19 +394,21 @@ fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64
     let path = files::new_path(&folder, &job.title, extension(container))?;
     let options = FileOptions { container, survives: false, title: job.title.clone(), streams: Vec::new() };
     let mut muxer: Option<Muxer> = None;
+    let mut guide = replay_core::guide::Writer::default();
+    let pending = files::Pending::new(&path)?;
     let written = s.read(|p| {
         if muxer.is_none() {
             let base = s.format.streams[p.stream as usize].micros(p.pts);
-            muxer = Some(Muxer::create(&path, &s.format, &options, base)?);
+            muxer = Some(Muxer::create(pending.path(), &s.format, &options, base)?);
         }
-        Ok(muxer.as_mut().unwrap().write(&p)?)
+        let m = muxer.as_mut().unwrap();
+        if p.stream == 0 {
+            guide.push(&path, s.format.streams[0].micros(p.pts) - m.base, p.pointer);
+        }
+        Ok(m.write(&p)?)
     });
     let Some(mut m) = muxer else { return Err(std::io::Error::other(tr("пустой повтор", "the replay is empty"))) };
-    if let Err(e) = written {
-        drop(m);
-        let _ = std::fs::remove_file(&path);
-        return Err(e);
-    }
+    written?;
     if job.output.chapters {
         let (start, end) = s.span();
         for (began, t, name) in &job.markers {
@@ -416,12 +419,14 @@ fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64
     }
     let seconds = m.seconds();
     m.finish()?;
+    pending.publish()?;
+    let bytes = std::fs::metadata(&path)?.len();
+    if let Err(e) = guide.finish(bytes) { log!("Replay mouse data: {e}"); }
     if job.audio.files {
         for n in separate_tracks(&s.format) {
-            sound_file(&path, &s.format, n, |out| s.read(out).map(|_| ()))?;
+            if let Err(e) = sound_file(&path, &s.format, n, |out| s.read(out).map(|_| ())) { log!("Separate audio track: {e}"); }
         }
     }
-    let bytes = std::fs::metadata(&path)?.len();
     Ok((path, seconds, bytes))
 }
 
@@ -479,7 +484,7 @@ impl Recorder {
         let failed = Arc::new(Mutex::new(None));
         let (q, f) = (queued.clone(), failed.clone());
         let work = move || {
-            let mut t = Tape { about, format, file: None, cut: 0, state: State::Runs, last: 0, stats, events };
+            let mut t = Tape { about, format, guide: Default::default(), file: None, cut: 0, state: State::Runs, last: 0, stats, events };
             let result = (|| -> std::io::Result<()> {
                 if let Some(lead) = lead {
                     t.lead_in(&lead)?;
@@ -550,6 +555,7 @@ enum State {
 }
 
 struct Tape<E> {
+    guide: replay_core::guide::Writer,
     about: Record,
     format: Option<Format>,
     file: Option<(Muxer, PathBuf)>,
@@ -595,7 +601,7 @@ impl<E: Fn(Event)> Tape<E> {
             self.cut = 0;
             self.last = t;
         }
-        let (m, _) = self.file.as_mut().unwrap();
+        let (m, path) = self.file.as_mut().unwrap();
         // Every stream counts in its own units.
         let cut = (self.cut as i128 * stream.tick.1 as i128 / (stream.tick.0 as i128 * 1_000_000)) as i64;
         if !video && t - self.cut < m.base {
@@ -603,6 +609,7 @@ impl<E: Fn(Event)> Tape<E> {
         }
         m.write(&Packet { pts: p.pts - cut, dts: p.dts - cut, ..*p })?;
         if video {
+            self.guide.push(path, t - self.cut - m.base, p.pointer);
             self.last = self.last.max(t + 1_000_000 * stream.fps.1 as i64 / stream.fps.0.max(1) as i64);
             if p.key {
                 self.stats.recorded_ms.store((m.seconds() * 1000.0) as u64, Ordering::Relaxed);
@@ -627,6 +634,7 @@ impl<E: Fn(Event)> Tape<E> {
             }
         }
         let bytes = std::fs::metadata(&path)?.len();
+        if let Err(e) = std::mem::take(&mut self.guide).finish(bytes) { log!("Recording mouse data: {e}"); }
         (self.events)(Event::Recorded { path, seconds, bytes });
         Ok(())
     }

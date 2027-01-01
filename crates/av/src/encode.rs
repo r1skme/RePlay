@@ -604,6 +604,10 @@ unsafe impl Send for SoundEncoder {}
 
 pub const RATE: u32 = 48_000;
 
+fn limited(sample:f32) -> f32 {
+    if sample.is_finite() { sample.clamp(-1.,1.) } else { 0. }
+}
+
 impl SoundEncoder {
     /// `start` is the time of the first sample, in samples.
     pub fn open(codec: SoundCodec, kbps: u32, start: i64) -> Result<Self> {
@@ -618,6 +622,7 @@ impl SoundEncoder {
                 return Err(Error::new(format!("FFmpeg has no {name:?}")));
             }
             let ctx = (a().avcodec_alloc_context3)(found);
+            if ctx.is_null() { return Err(Error::new("audio encoder allocation failed")); }
             let mut e = SoundEncoder { ctx, frame: Frame::empty()?, packet: Pack::new()?, rest: Vec::new(), size: 1024, next: start, codec, kbps };
             let x = &mut *ctx;
             (x.sample_fmt, x.sample_rate, x.time_base) = (format, RATE as i32, q(1, RATE as i32));
@@ -665,12 +670,12 @@ impl SoundEncoder {
                 let left = std::slice::from_raw_parts_mut(f.data[0] as *mut f32, self.size);
                 let right = std::slice::from_raw_parts_mut(f.data[1] as *mut f32, self.size);
                 for ((l, r), s) in left.iter_mut().zip(right).zip(samples.chunks_exact(2)) {
-                    (*l, *r) = (s[0].clamp(-1.0, 1.0), s[1].clamp(-1.0, 1.0));
+                    (*l, *r) = (limited(s[0]), limited(s[1]));
                 }
             } else {
                 let to = std::slice::from_raw_parts_mut(f.data[0] as *mut i32, self.size * 2);
                 for (t, s) in to.iter_mut().zip(samples) {
-                    *t = ((s.clamp(-1.0, 1.0) * 8_388_607.0) as i32) << 8;
+                    *t = ((limited(*s) * 8_388_607.0) as i32) << 8;
                 }
             }
             check((a().avcodec_send_frame)(self.ctx, self.frame.raw()), "sound encoder")?;

@@ -5,10 +5,12 @@
 
 mod decode;
 mod encode;
+pub mod effects;
 mod export;
 mod mux;
 mod preview;
 #[allow(warnings, clippy::all)]
+#[rustfmt::skip]
 pub mod sys;
 
 pub use decode::*;

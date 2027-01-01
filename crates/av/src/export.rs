@@ -2,13 +2,13 @@
 
 #[path = "remix.rs"]
 mod remix;
-pub use remix::can_copy;
-use remix::{audio_only, remix};
 use crate::encode::RATE;
-use replay_core::files::Pending;
 use crate::sys::*;
 use crate::*;
+pub use remix::can_copy;
+use remix::{audio_only, remix};
 use replay_core::config::{CodecWish, Container, Quality, SoundCodec};
+use replay_core::files::Pending;
 use replay_core::ring::{Format, Packet};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -41,7 +41,7 @@ pub fn extract_sound(clip: &Path, track: usize, title: &str) -> Result<PathBuf> 
 }
 
 /// A piece of a clip, in seconds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Part {
     pub path: PathBuf,
     pub from: f64,
@@ -64,11 +64,16 @@ pub fn cut(parts: &[Part], to: &Path, container: Container, progress: Progress) 
     if parts.iter().any(|p| p.speed != 1.0) {
         return Err(Error::new("speed needs encoding"));
     }
-    if parts.iter().any(|p| p.path == to) { return Err(Error::new("source and destination are the same")); }
+    if parts.iter().any(|p| p.path == to) {
+        return Err(Error::new("source and destination are the same"));
+    }
     let r = Reader::open(&first.path)?;
     for p in &parts[1..] {
         if p.path != first.path && !same_streams(&r, &Reader::open(&p.path)?) {
-            return Err(Error::new(replay_core::tr("Клипы записаны с разными настройками, их нужно кодировать заново", "These clips were recorded with different settings and have to be encoded again")));
+            return Err(Error::new(replay_core::tr(
+                "Клипы записаны с разными настройками, их нужно кодировать заново",
+                "These clips were recorded with different settings and have to be encoded again",
+            )));
         }
     }
     let name = match container {
@@ -149,7 +154,13 @@ fn same_streams(a: &Reader, b: &Reader) -> bool {
             let (p, q) = (&*a.stream(*m).codecpar, &*b.stream(*n).codecpar);
             let extra = |p: &AVCodecParameters| if p.extradata_size > 0 { std::slice::from_raw_parts(p.extradata, p.extradata_size as usize) } else { &[] };
             let (at, bt) = (a.stream(*m).time_base, b.stream(*n).time_base);
-            at.num == bt.num && at.den == bt.den && p.codec_id == q.codec_id && p.width == q.width && p.height == q.height && p.sample_rate == q.sample_rate && extra(p) == extra(q)
+            at.num == bt.num
+                && at.den == bt.den
+                && p.codec_id == q.codec_id
+                && p.width == q.width
+                && p.height == q.height
+                && p.sample_rate == q.sample_rate
+                && extra(p) == extra(q)
         })
 }
 
@@ -232,7 +243,11 @@ impl SoundSource {
                     if gap > 96 {
                         // Sparse streams and corrupt time stamps must never reserve hours of silence.
                         if gap > 2 * RATE as i64 {
-                            if queue.is_empty() { *first = place; } else { return; }
+                            if queue.is_empty() {
+                                *first = place;
+                            } else {
+                                return;
+                            }
                         } else {
                             queue.resize(queue.len() + gap as usize * 2, 0.0);
                         }
@@ -292,9 +307,14 @@ pub struct Render {
     pub kbps: u32,
     pub fade: f64,
     pub vendor: u32,
+    pub effects: effects::Effects,
 }
 
 impl Render {
+    pub fn volumes(&self, path: &Path) -> &[f32] {
+        self.effects.mixes.get(path).map_or(&self.gains, |g| g)
+    }
+
     pub fn seconds(&self) -> f64 {
         self.parts.iter().map(Part::seconds).sum()
     }
@@ -312,7 +332,7 @@ pub fn render(r: &Render, progress: Progress) -> Result<u64> {
 pub unsafe trait VideoProcessor {
     fn device(&self) -> *mut std::ffi::c_void;
     fn vendor(&self) -> u32;
-    fn draw(&mut self, source: &Frame, target: &mut Frame, shape: Shape) -> Result<()>;
+    fn draw(&mut self, source: &Frame, target: &mut Frame, shape: Shape, scene: &effects::Scene) -> Result<()>;
 }
 
 const PROCESSOR_FAILURE: i32 = -1456765087;
@@ -326,14 +346,22 @@ fn device_error(mut e: Error) -> Error {
 /// formats and driver failures retry once in memory. Cancelling never retries.
 pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() -> Option<Box<dyn VideoProcessor>>) -> Result<u64> {
     let seconds = r.seconds();
-    if r.size.0 < 2 || r.size.1 < 2 || r.size.0 % 2 != 0 || r.size.1 % 2 != 0 || r.fps.1 == 0 || r.fps.0 == 0
-        || r.parts.iter().any(|p| !p.speed.is_finite() || p.speed <= 0.0 || p.from < 0.0 || p.to <= p.from || !p.from.is_finite() || !p.to.is_finite()) {
+    if r.size.0 < 2
+        || r.size.1 < 2
+        || r.size.0 % 2 != 0
+        || r.size.1 % 2 != 0
+        || r.fps.1 == 0
+        || r.fps.0 == 0
+        || r.parts.iter().any(|p| !p.speed.is_finite() || p.speed <= 0.0 || p.from < 0.0 || p.to <= p.from || !p.from.is_finite() || !p.to.is_finite())
+    {
         return Err(Error::new("invalid export settings"));
     }
     if !seconds.is_finite() || seconds <= 0.0 {
         return Err(Error::new("nothing to save"));
     }
-    if r.parts.iter().any(|p| p.path == r.to) { return Err(Error::new("source and destination are the same")); }
+    if r.parts.iter().any(|p| p.path == r.to) {
+        return Err(Error::new("source and destination are the same"));
+    }
     let output = Pending::new(&r.to)?;
     let staged = Render { to: output.path().to_owned(), ..r.clone() };
     let r = &staged;
@@ -354,10 +382,14 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
     let mut processor = create();
     for attempt in 0..4 {
         if let Err(e) = render_once(r, bits, progress, processor.as_deref_mut()) {
-            if e.code != PROCESSOR_FAILURE || processor.is_none() { return Err(e); }
+            if e.code != PROCESSOR_FAILURE || processor.is_none() {
+                return Err(e);
+            }
             replay_core::log!("D3D11 export: {e}. Retrying with system memory.");
             processor = None;
-            if !progress(0.0) { return Err(stopped()); }
+            if !progress(0.0) {
+                return Err(stopped());
+            }
             render_once(r, bits, progress, None)?;
         }
         let size = std::fs::metadata(&r.to)?.len();
@@ -374,11 +406,24 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
 fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<&mut (dyn VideoProcessor + 'static)>) -> Result<()> {
     let filters = filters()?;
     let vendor = processor.as_ref().map_or(r.vendor, |p| p.vendor());
-    let wish = Wish { width: r.size.0, height: r.size.1, fps: r.fps, codec: r.codec, quality: r.quality, vendor, gop: 2.0, exact_bits: bits, offline: true, ..Default::default() };
+    let wish = Wish {
+        width: r.size.0,
+        height: r.size.1,
+        fps: r.fps,
+        codec: r.codec,
+        quality: r.quality,
+        vendor,
+        gop: 2.0,
+        exact_bits: bits,
+        offline: true,
+        ..Default::default()
+    };
     let device = processor.as_ref().map(|p| p.device());
     let mut video = if let Some(device) = device {
         let encoder = VideoEncoder::open(&wish, device).map_err(device_error)?;
-        if !encoder.hardware { return Err(device_error(Error::new("no hardware encoder"))); }
+        if !encoder.hardware {
+            return Err(device_error(Error::new("no hardware encoder")));
+        }
         encoder
     } else {
         VideoEncoder::open_in_memory(&wish)?
@@ -400,7 +445,7 @@ fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<
             }
         }
         let mut scaler = Scaler::new(filters, r.size, r.shape);
-        let mut music = SoundSource::open(&part.path, &r.gains)?;
+        let mut music = SoundSource::open(&part.path, r.volumes(&part.path))?;
         music.seek(part.from)?;
         let mut tempo = if part.speed == 1.0 { None } else { Some(Tempo::new(filters, part.speed)?) };
         let length = part.seconds();
@@ -411,10 +456,13 @@ fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<
             let t = part.from + (slot - first_slot) as f64 / rate * part.speed;
             if let Some(f) = source.at(t + 0.25 / rate).map_err(encoding)? {
                 let mut to = pictures.next().map_err(encoding)?;
+                let size = (f.get().width as u32, f.get().height as u32);
+                let scene = r.effects.at(&part.path, size, t, slot as f64 / rate, total, r.size, r.shape);
                 if let Some(gpu) = processor.as_deref_mut() {
-                    gpu.draw(f, &mut to, r.shape).map_err(device_error)?;
+                    gpu.draw(f, &mut to, r.shape, &scene).map_err(device_error)?;
                 } else {
-                    scaler.draw(f, &mut to)?;
+                    scaler.draw(f, &mut to, &scene)?;
+                    scene.paint(&mut to);
                 }
                 video.send(&to, slot, slot == 0).map_err(encoding)?;
                 video.receive(|o| out.keep(0, o.key, o.pts, o.dts, o.data)).map_err(encoding)?;
@@ -464,12 +512,16 @@ fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<
     sound.finish(|o| out.keep(1, true, o.pts, o.dts, o.data))?;
     out.begin(&video, &sound)?;
     out.flush()?;
-    if !progress(1.0) { return Err(stopped()); }
+    if !progress(1.0) {
+        return Err(stopped());
+    }
     match out.muxer {
         Some(mut m) => {
-            for (time, name) in chapters { m.chapter(time as i64, &name); }
+            for (time, name) in chapters {
+                m.chapter(time as i64, &name);
+            }
             m.finish()
-        },
+        }
         None => Err(Error::new("no picture came out")),
     }
 }
@@ -505,7 +557,7 @@ impl Out2<'_> {
     fn flush(&mut self) -> Result<()> {
         let Some(m) = &mut self.muxer else { return Ok(()) };
         for (stream, key, pts, dts, data) in self.early.drain(..) {
-            m.write(&Packet { stream, key, pts, dts, data: &data })?;
+            m.write(&Packet { pointer: None, stream, key, pts, dts, data: &data })?;
         }
         Ok(())
     }
@@ -592,7 +644,18 @@ impl Scaler {
 
     fn plan(&self, source: &AVFrame, from: (i32, i32, i32, i32), to: (i32, i32, i32, i32), flags: u32) -> Result<Plan> {
         unsafe {
-            let ctx = (self.f.sws_getContext)(from.2, from.3, source.format, to.2, to.3, AV_PIX_FMT_NV12, flags as i32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            let ctx = (self.f.sws_getContext)(
+                from.2,
+                from.3,
+                source.format,
+                to.2,
+                to.3,
+                AV_PIX_FMT_NV12,
+                flags as i32,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
             if ctx.is_null() {
                 return Err(Error::new("this kind of picture can't be scaled"));
             }
@@ -612,18 +675,31 @@ impl Scaler {
                 if source.data[n].is_null() {
                     continue;
                 }
-                let (x, y) = if n == 0 { (p.from.0 as isize, p.from.1 as isize) } else { ((p.from.0 / 2) as isize * if two_planes { 2 } else { 1 }, (p.from.1 / 2) as isize) };
+                let (x, y) = if n == 0 {
+                    (p.from.0 as isize, p.from.1 as isize)
+                } else {
+                    ((p.from.0 / 2) as isize * if two_planes { 2 } else { 1 }, (p.from.1 / 2) as isize)
+                };
                 let wide = if source.format == AV_PIX_FMT_BGRA { 4 } else { 1 + ten };
                 *out = source.data[n].offset(y * source.linesize[n] as isize + x * wide);
             }
-            let at = [to.data[0].offset(p.to.1 as isize * to.linesize[0] as isize + p.to.0 as isize), to.data[1].offset((p.to.1 / 2) as isize * to.linesize[1] as isize + p.to.0 as isize), std::ptr::null_mut(), std::ptr::null_mut()];
+            let at = [
+                to.data[0].offset(p.to.1 as isize * to.linesize[0] as isize + p.to.0 as isize),
+                to.data[1].offset((p.to.1 / 2) as isize * to.linesize[1] as isize + p.to.0 as isize),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ];
             (self.f.sws_scale)(p.ctx, from.as_ptr(), source.linesize.as_ptr(), 0, p.from.3, at.as_ptr(), to.linesize.as_ptr());
         }
     }
 
-    fn draw(&mut self, source: &Frame, to: &mut Frame) -> Result<()> {
-        if source.get().color_trc != AVCOL_TRC_SMPTE2084 {
-            return self.place(source, to);
+    fn draw(&mut self, source: &Frame, to: &mut Frame, scene: &effects::Scene) -> Result<()> {
+        let known = matches!(
+            source.get().format,
+            AV_PIX_FMT_NV12 | AV_PIX_FMT_P010LE | AV_PIX_FMT_YUV420P | AV_PIX_FMT_YUV420P10LE | AV_PIX_FMT_BGRA | AV_PIX_FMT_YUVJ420P
+        );
+        if source.get().color_trc != AVCOL_TRC_SMPTE2084 && known {
+            return self.place(source, to, scene);
         }
         let s = source.get();
         let (w, h) = (s.width as u32, s.height as u32);
@@ -640,41 +716,34 @@ impl Scaler {
             unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), p.data[0].add(y * p.linesize[0] as usize), row.len()) };
         }
         (p.color_range, p.colorspace) = (AVCOL_RANGE_JPEG, AVCOL_SPC_RGB);
-        self.place(&plain, to)
+        self.place(&plain, to, scene)
     }
 
-    fn place(&mut self, source: &Frame, to: &mut Frame) -> Result<()> {
+    fn place(&mut self, source: &Frame, to: &mut Frame, scene: &effects::Scene) -> Result<()> {
         let s = source.get();
         let (sw, sh) = (s.width, s.height);
         let (w, h) = (self.size.0 as i32, self.size.1 as i32);
         let kind = (sw, sh, s.format);
-        if self.main.as_ref().is_none_or(|p| p.made_for != kind) {
-            (self.main, self.back) = (None, None);
-            let even = |x: i32| x & !1;
-            // The part of the source that fills the whole video.
-            let fill = |place: f64| {
-                let (cw, ch) = if sw as i64 * h as i64 > sh as i64 * w as i64 { (even((sh as i64 * w as i64 / h as i64) as i32), sh) } else { (sw, even((sw as i64 * h as i64 / w as i64) as i32)) };
-                let (cw, ch) = (cw.max(2), ch.max(2));
-                (even(((sw - cw) as f64 * place) as i32), even((sh - ch) / 2), cw, ch)
-            };
-            match self.shape {
-                Shape::Fill(place) => self.main = Some(self.plan(s, fill(place.clamp(0.0, 1.0)), (0, 0, w, h), SWS_BICUBIC)?),
-                Shape::Bars | Shape::Blur => {
-                    let fw = even(((h as i64 * sw as i64 / sh as i64) as i32).min(w));
-                    let fh = even(((w as i64 * sh as i64 / sw as i64) as i32).min(h));
-                    let (fw, fh) = (if w - fw <= 4 { w } else { fw }, if h - fh <= 4 { h } else { fh });
-                    let area = (even((w - fw) / 2), even((h - fh) / 2), fw, fh);
-                    self.main = Some(self.plan(s, (0, 0, sw, sh), area, SWS_BICUBIC)?);
-                    if self.shape == Shape::Blur && (fw != w || fh != h) {
-                        // Very small and large again is a blur that costs nearly nothing.
-                        let (bw, bh) = (even(w / 24).max(8), even(h / 24).max(8));
-                        let small = Frame::picture(bw, bh, AV_PIX_FMT_NV12)?;
-                        let down = self.plan(s, fill(0.5), (0, 0, bw, bh), SWS_AREA)?;
-                        let up = self.plan(small.get(), (0, 0, bw, bh), (0, 0, w, h), SWS_BICUBIC)?;
-                        self.back = Some((down, up, small));
-                    }
-                }
-            }
+        if sw < 2 || sh < 2 {
+            return Err(Error::new("empty source image"));
+        }
+        let pixels = |r: [f32; 4], width: i32, height: i32| {
+            let even = |v: f32, bound: i32| (v * bound as f32 / 2.).round() as i32 * 2;
+            let (cw, ch) = (even(r[2], width).clamp(2, width & !1), even(r[3], height).clamp(2, height & !1));
+            (even(r[0], width).clamp(0, (width & !1) - cw), even(r[1], height).clamp(0, (height & !1) - ch), cw, ch)
+        };
+        let crop = pixels(scene.crop, sw, sh);
+        let area = pixels(scene.area, w, h);
+        if self.main.as_ref().is_none_or(|p| p.made_for != kind || p.from != crop || p.to != area) {
+            self.main = Some(self.plan(s, crop, area, SWS_BICUBIC)?);
+        }
+        if self.shape == Shape::Blur && area != (0, 0, w, h) && self.back.as_ref().is_none_or(|(p, _, _)| p.made_for != kind) {
+            let (bw, bh) = ((w / 24 & !1).max(8), (h / 24 & !1).max(8));
+            let small = Frame::picture(bw, bh, AV_PIX_FMT_NV12)?;
+            let fill = effects::fill((sw as u32, sh as u32), self.size, 0.5);
+            let down = self.plan(s, pixels(fill, sw, sh), (0, 0, bw, bh), SWS_AREA)?;
+            let up = self.plan(small.get(), (0, 0, bw, bh), (0, 0, w, h), SWS_BICUBIC)?;
+            self.back = Some((down, up, small));
         }
         let main = self.main.take().unwrap();
         let t = to.get_mut();
@@ -777,8 +846,21 @@ unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) ->
         let mut g = (f.avfilter_graph_alloc)();
         let (mut from, mut to) = (std::ptr::null_mut(), std::ptr::null_mut());
         let mut build = || -> Result<()> {
-            check((f.avfilter_graph_create_filter)(&mut from, (f.avfilter_get_by_name)(source.0.as_ptr()), c"in".as_ptr(), c(source.1).as_ptr(), std::ptr::null_mut(), g), "filter source")?;
-            check((f.avfilter_graph_create_filter)(&mut to, (f.avfilter_get_by_name)(sink.as_ptr()), c"out".as_ptr(), std::ptr::null(), std::ptr::null_mut(), g), "filter sink")?;
+            check(
+                (f.avfilter_graph_create_filter)(
+                    &mut from,
+                    (f.avfilter_get_by_name)(source.0.as_ptr()),
+                    c"in".as_ptr(),
+                    c(source.1).as_ptr(),
+                    std::ptr::null_mut(),
+                    g,
+                ),
+                "filter source",
+            )?;
+            check(
+                (f.avfilter_graph_create_filter)(&mut to, (f.avfilter_get_by_name)(sink.as_ptr()), c"out".as_ptr(), std::ptr::null(), std::ptr::null_mut(), g),
+                "filter sink",
+            )?;
             // Seen from the chain, our source is an output and our sink an input.
             let pad = |name: &CStr, filter: *mut AVFilterContext| {
                 let p = (f.avfilter_inout_alloc)();
@@ -807,14 +889,21 @@ unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) ->
 
 /// An animated picture for chats. Keeps every frame in memory, so it is only for short pieces.
 pub fn gif(parts: &[Part], to: &Path, width: u32, fps: u32, progress: Progress) -> Result<u64> {
+    gif_edited(parts, to, (width, 0), fps, Shape::Bars, &effects::Effects::default(), progress)
+}
+
+pub fn gif_edited(parts: &[Part], to: &Path, size: (u32, u32), fps: u32, shape: Shape, effects: &effects::Effects, progress: Progress) -> Result<u64> {
     let f = filters()?;
     let total: f64 = parts.iter().map(Part::seconds).sum();
     if total > 60.0 {
         return Err(Error::new(replay_core::tr("GIF бывает не длиннее минуты", "A GIF can be a minute long at most")));
     }
     let info = Reader::open(&parts.first().ok_or(Error::new("nothing to save"))?.path)?.info().clone();
-    let width = width.min(info.width) & !1;
-    let height = (width as u64 * info.height as u64 / info.width.max(1) as u64) as u32 & !1;
+    let width = size.0.min(info.width) & !1;
+    let height = (if size.1 == 0 { (width as u64 * info.height as u64 / info.width.max(1) as u64) as u32 } else { size.1 }) & !1;
+    if width < 2 || height < 2 || fps == 0 || fps > 60 || width as f64 * height as f64 * fps as f64 * total > 210_000_000. {
+        return Err(Error::new(replay_core::tr("Для GIF сократите клип или уменьшите размер", "Shorten the GIF or reduce its dimensions")));
+    }
     let output = Pending::new(to)?;
     let to = output.path();
     let about = format!("video_size={width}x{height}:pix_fmt=nv12:time_base=1/{fps}:pixel_aspect=1/1:colorspace=bt709:range=tv");
@@ -827,13 +916,16 @@ pub fn gif(parts: &[Part], to: &Path, width: u32, fps: u32, progress: Progress) 
             let mut done = 0.0;
             for part in parts {
                 let mut source = PictureSource::open(&part.path, part.from)?;
-                let mut scaler = Scaler::new(f, (width, height), Shape::Bars);
+                let mut scaler = Scaler::new(f, (width, height), shape);
                 let (first, end) = (slot, ((done + part.seconds()) * fps as f64).round() as i64);
                 while slot < end {
                     let t = part.from + (slot - first) as f64 / fps as f64 * part.speed;
                     if let Some(p) = source.at(t + 0.01)? {
                         let mut small = Frame::picture(width as i32, height as i32, AV_PIX_FMT_NV12)?;
-                        scaler.draw(p, &mut small)?;
+                        let input = (p.get().width as u32, p.get().height as u32);
+                        let scene = effects.at(&part.path, input, t, slot as f64 / fps as f64, total, (width, height), shape);
+                        scaler.draw(p, &mut small, &scene)?;
+                        scene.paint(&mut small);
                         let s = small.get_mut();
                         (s.pts, s.colorspace, s.color_range) = (slot, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG);
                         check((f.av_buffersrc_add_frame_flags)(from, small.raw(), 0), "GIF")?;

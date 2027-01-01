@@ -76,6 +76,8 @@ pub struct Packet<'a> {
     pub pts: i64,
     pub dts: i64,
     pub data: &'a [u8],
+    /// Optional local guide data. Never passed as payload to a media muxer.
+    pub pointer: Option<crate::guide::Point>,
 }
 
 const HEAD: usize = 22;
@@ -83,13 +85,15 @@ const MAGIC: &[u8; 8] = b"RePlay\x00\x01";
 pub const EXTENSION: &str = "rpchunk";
 
 fn put(out: &mut Vec<u8>, p: &Packet) {
-    out.reserve(HEAD + p.data.len());
+    let size = p.data.len() + if p.pointer.is_some() { 5 } else { 0 };
+    out.reserve(HEAD + size);
     out.push(p.stream);
-    out.push(p.key as u8);
-    out.extend_from_slice(&(p.data.len() as u32).to_le_bytes());
+    out.push(p.key as u8 | (u8::from(p.pointer.is_some()) << 1));
+    out.extend_from_slice(&(size as u32).to_le_bytes());
     out.extend_from_slice(&p.pts.to_le_bytes());
     out.extend_from_slice(&p.dts.to_le_bytes());
     out.extend_from_slice(p.data);
+    if let Some(point) = p.pointer { out.extend_from_slice(&point.bytes()); }
 }
 
 enum Body {
@@ -380,7 +384,7 @@ impl Snapshot {
                         started = true;
                         out(p)?;
                         for (stream, pts, dts, data) in early.drain(..) {
-                            out(Packet { stream, key: true, pts, dts, data: &data })?;
+                            out(Packet { pointer: None, stream, key: true, pts, dts, data: &data })?;
                         }
                         return Ok(());
                     }
@@ -404,7 +408,7 @@ impl Snapshot {
         let mut best = part.chunk.start;
         if let Body::Disk { .. } = part.chunk.body {
             walk(part, |p| {
-                let stream = &self.format.streams[p.stream as usize];
+                let Some(stream) = self.format.streams.get(p.stream as usize) else { return Ok(()) };
                 let t = stream.micros(p.pts);
                 if p.key && stream.is_video() && t <= from {
                     best = best.max(t);
@@ -449,7 +453,11 @@ fn cut(data: &[u8]) -> Option<(Packet<'_>, &[u8])> {
     let size = u32::from_le_bytes(head[2..6].try_into().unwrap()) as usize;
     let body = data.get(HEAD..HEAD + size)?;
     let number = |at: usize| i64::from_le_bytes(head[at..at + 8].try_into().unwrap());
-    Some((Packet { stream: head[0], key: head[1] & 1 != 0, pts: number(6), dts: number(14), data: body }, &data[HEAD + size..]))
+    let (body, pointer) = if head[1] & 2 != 0 {
+        let (payload, tag) = body.split_at(size.checked_sub(5)?);
+        (payload, Some(crate::guide::Point::decode(tag.try_into().ok()?)?))
+    } else { (body, None) };
+    Some((Packet { pointer, stream: head[0], key: head[1] & 1 != 0, pts: number(6), dts: number(14), data: body }, &data[HEAD + size..]))
 }
 
 fn walk_file(file: &File, mut at: u64, length: u64, out: &mut impl FnMut(Packet) -> io::Result<()>) -> io::Result<()> {
@@ -567,6 +575,23 @@ pub fn discard_leftovers(folder: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn optional_pointer_round_trips_without_changing_encoded_packets() {
+        let mut bytes = Vec::new();
+        let plain = Packet { stream:0, key:true, pts:18, dts:18, data:b"frame", pointer:None };
+        let guided = Packet { pointer:Some(crate::guide::Point::at(0.8,0.12,2)), ..plain };
+        put(&mut bytes, &plain);
+        put(&mut bytes, &guided);
+        let (a, rest) = cut(&bytes).unwrap();
+        assert_eq!(a,plain);
+        assert_eq!(cut(rest).unwrap(),(guided,&[][..]));
+        assert!(cut(&rest[..rest.len()-1]).is_none());
+        let mut short = rest.to_vec();
+        short[2..6].copy_from_slice(&3u32.to_le_bytes());
+        assert!(cut(&short).is_none());
+    }
+
+
     use super::*;
 
     fn format() -> Format {
@@ -579,10 +604,10 @@ mod tests {
     fn feed(ring: &mut Ring, from: i64, seconds: i64, size: usize) {
         let data = vec![7u8; size];
         for n in from * 60..(from + seconds) * 60 {
-            ring.push(&Packet { stream: 0, key: n % 60 == 0, pts: n, dts: n, data: &data }).unwrap();
+            ring.push(&Packet { pointer: None, stream: 0, key: n % 60 == 0, pts: n, dts: n, data: &data }).unwrap();
             let pts = (n - 6) * 800;
             if pts >= 0 {
-                ring.push(&Packet { stream: 1, key: true, pts, dts: pts, data: &pts.to_le_bytes() }).unwrap();
+                ring.push(&Packet { pointer: None, stream: 1, key: true, pts, dts: pts, data: &pts.to_le_bytes() }).unwrap();
             }
         }
     }
@@ -710,7 +735,7 @@ mod tests {
         r.set_format(format()).unwrap();
         let big = vec![9u8; 5 << 20];
         for n in 0..4 {
-            r.push(&Packet { stream: 0, key: n == 0, pts: n, dts: n, data: &big }).unwrap();
+            r.push(&Packet { pointer: None, stream: 0, key: n == 0, pts: n, dts: n, data: &big }).unwrap();
         }
         let mut sizes = vec![];
         r.snapshot(None).unwrap()[0]

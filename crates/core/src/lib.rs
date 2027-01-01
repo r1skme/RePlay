@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod files;
+pub mod guide;
 pub mod i18n;
 pub mod ipc;
 pub mod log;

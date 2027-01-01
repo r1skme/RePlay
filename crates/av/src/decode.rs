@@ -136,16 +136,21 @@ impl Reader {
 
     pub fn read(&mut self) -> Result<Option<Piece<'_>>> {
         unsafe {
-            (a().av_packet_unref)(self.packet.0);
-            let code = (a().av_read_frame)(self.ctx, self.packet.0);
-            if code == END {
-                return Ok(None);
+            loop {
+                (a().av_packet_unref)(self.packet.0);
+                let code = (a().av_read_frame)(self.ctx,self.packet.0);
+                if code == END { return Ok(None); }
+                check(code,"reading the file")?;
+                let p = &*self.packet.0;
+                let stream = p.stream_index as usize;
+                if stream >= (*self.ctx).nb_streams as usize { return Err(Error::new("invalid media stream")); }
+                // Probing may already have queued packets from other streams
+                // before select() set AVDISCARD_ALL. Never send a video packet
+                // to an audio decoder or leak another track into an extraction.
+                if self.stream(stream).discard == AVDISCARD_ALL { continue; }
+                let pts=if p.pts!=i64::MIN {p.pts} else {p.dts};
+                return Ok(Some(Piece { stream,time:self.seconds(stream,pts),key:p.flags & AV_PKT_FLAG_KEY as i32 != 0,packet:&self.packet }));
             }
-            check(code, "reading the file")?;
-            let p = &*self.packet.0;
-            let t = if p.pts != i64::MIN { p.pts } else { p.dts };
-            let stream = p.stream_index as usize;
-            Ok(Some(Piece { stream, time: self.seconds(stream, t), key: p.flags & AV_PKT_FLAG_KEY as i32 != 0, packet: &self.packet }))
         }
     }
 

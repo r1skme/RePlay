@@ -16,11 +16,23 @@ use windows::core::Interface;
 
 const RATE: u32 = replay_av::RATE;
 
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct Mix {
+    pub levels: std::collections::HashMap<std::path::PathBuf, Vec<f32>>,
+    pub fade: f64,
+}
+
+impl Mix {
+    pub fn at(&self, part: &Part) -> &[f32] {
+        self.levels.get(&part.path).map_or(&[], Vec::as_slice)
+    }
+}
+
 pub enum Cmd {
     Shutdown,
     /// New parts, and where to be in them, in seconds of the montage.
     Parts(Vec<Part>, f64),
-    Gains(Vec<f32>),
+    Gains(Arc<Mix>),
     /// Exactly there.
     Seek(f64),
     /// Roughly there, while the mouse moves.
@@ -53,7 +65,7 @@ impl Player {
         let view: Arc<Mutex<View>> = Default::default();
         let shared = view.clone();
         let worker = std::thread::Builder::new().name("player".into()).spawn(move || {
-            Work { waker, view: shared, parts: Vec::new(), gains: Arc::new(Mutex::new(vec![1.0])), open: None, gpu: None, most: (1280, 720), time: 0.0, step: 1.0 / 60.0 }.run(receive);
+            Work { waker, view: shared, parts: Vec::new(), gains: Arc::new(Mutex::new(Arc::new(Mix::default()))), open: None, gpu: None, most: (1280, 720), time: 0.0, step: 1.0 / 60.0 }.run(receive);
         }).ok();
         Player { worker, send, view }
     }
@@ -111,7 +123,7 @@ struct Work {
     waker: Waker,
     view: Arc<Mutex<View>>,
     parts: Vec<Part>,
-    gains: Arc<Mutex<Vec<f32>>>,
+    gains: Arc<Mutex<Arc<Mix>>>,
     open: Option<Open>,
     /// None until the first clip, then the card that decodes, if there is one.
     gpu: Option<Option<Gpu>>,
@@ -353,7 +365,7 @@ struct Speaker {
 
 impl Speaker {
     /// Comes back when the sound begins. None without a device.
-    fn start(parts: Vec<Part>, from: f64, gains: Arc<Mutex<Vec<f32>>>) -> Option<Self> {
+    fn start(parts: Vec<Part>, from: f64, gains: Arc<Mutex<Arc<Mix>>>) -> Option<Self> {
         if std::env::var_os("REPLAY_TEST_SILENT").is_some() {
             return None;
         }
@@ -420,7 +432,7 @@ impl Drop for OutputStream {
     }
 }
 
-fn speak(parts: &[Part], from: f64, gains: &Mutex<Vec<f32>>, stop: &AtomicBool, heard: &AtomicI64, begun: &Sender<()>) -> Result<(), String> {
+fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, heard: &AtomicI64, begun: &Sender<()>) -> Result<(), String> {
     let text = |e: windows::core::Error| e.message();
     let words = |e: replay_av::Error| e.to_string();
     unsafe {
@@ -434,7 +446,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Vec<f32>>, stop: &AtomicBool, 
         let (mut n, at) = locate(parts, from).ok_or("nothing to play")?;
         let mut done: f64 = parts[..n].iter().map(Part::seconds).sum();
         let mut volumes = gains.lock().unwrap().clone();
-        let mut source = PartSound::open(&parts[n].path, at, parts[n].speed, &volumes).map_err(words)?;
+        let mut source = PartSound::open(&parts[n].path, at, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
         let mut written = 0i64;
         let mut stream = OutputStream(client.clone(), false);
         let total = ((length(parts) - from).max(0.0) * RATE as f64).round() as i64;
@@ -448,9 +460,9 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Vec<f32>>, stop: &AtomicBool, 
                 continue;
             }
             let now = gains.lock().unwrap().clone();
-            if now != volumes {
+            if !Arc::ptr_eq(&now,&volumes) {
                 volumes = now;
-                source.set_gains(&volumes);
+                source.set_gains(volumes.at(&parts[n]));
             }
             // Up to the end of this part, and then the next one.
             let position = from + written as f64 / RATE as f64;
@@ -462,7 +474,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Vec<f32>>, stop: &AtomicBool, 
             } else if n + 1 < parts.len() {
                 done += parts[n].seconds();
                 n += 1;
-                source = PartSound::open(&parts[n].path, parts[n].from, parts[n].speed, &volumes).map_err(words)?;
+                source = PartSound::open(&parts[n].path, parts[n].from, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
                 continue;
             } else {
                 sound.resize(free as usize * 2, 0.0);
@@ -473,7 +485,12 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Vec<f32>>, stop: &AtomicBool, 
             let to = render.GetBuffer(count).map_err(text)? as *mut f32;
             for (i, s) in sound.iter().enumerate() {
                 let index = written + (i / 2) as i64;
-                *to.add(i) = preview_level(*s, index, total - index - 1);
+                let fade = if volumes.fade > 0. {
+                    let a = from + index as f64 / RATE as f64;
+                    let b = (total - index - 1) as f64 / RATE as f64;
+                    (a.min(b)/volumes.fade).clamp(0.,1.) as f32
+                } else { 1. };
+                *to.add(i) = preview_level(*s * fade, index, total - index - 1);
             }
             render.ReleaseBuffer(count, 0).map_err(text)?;
             written += count as i64;

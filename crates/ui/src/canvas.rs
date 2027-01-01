@@ -240,7 +240,7 @@ impl Canvas {
                 }
             };
             let about = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                pixelFormat: if self.swap.is_none() { BGRA } else { D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE } },
                 dpiX: 96.0 * self.scale,
                 dpiY: 96.0 * self.scale,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -477,6 +477,9 @@ impl Canvas {
 
     /// BGRA with premultiplied transparency.
     pub fn load(&self, width: u32, height: u32, pixels: &[u8]) -> Result<Image> {
+        if width == 0 || height == 0 || width > 16384 || height > 16384 || pixels.len() < width as usize * height as usize * 4 {
+            return Err(windows::core::Error::from(E_INVALIDARG));
+        }
         let about = D2D1_BITMAP_PROPERTIES1 { pixelFormat: BGRA, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
         let bitmap = unsafe { self.target.CreateBitmap(D2D_SIZE_U { width, height }, Some(pixels.as_ptr() as _), width * 4, &about)? };
         Ok(Image { bitmap, width, height })
@@ -484,6 +487,7 @@ impl Canvas {
 
     /// Puts other pixels into a picture of the same size.
     pub fn refill(&self, i: &Image, pixels: &[u8]) -> Result<()> {
+        if pixels.len() < i.width as usize * i.height as usize * 4 { return Err(windows::core::Error::from(E_INVALIDARG)); }
         unsafe { i.bitmap.CopyFromMemory(None, pixels.as_ptr() as _, i.width * 4) }
     }
 

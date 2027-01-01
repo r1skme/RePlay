@@ -4,7 +4,7 @@ cbuffer Edit : register(b0) {
     float4 source;       // source origin and extent, normalized
     float4 output;       // W H 1/W 1/H
     float4 area;         // active picture area, in output pixels
-    float4 cursor;
+    float4 grade;
     float4 whole;        // source dimensions, blur texture dimensions
     float4 background;   // centred fill region, normalized
     float4 options;      // blur on, downsampling offset x/y
@@ -68,7 +68,7 @@ float3 textSample(float2 uv, float2 scale, bool uvPlane) {
     return saturate(sum / norm);
 }
 
-float edit_y(float4 pos : SV_Position) : SV_Target {
+float sampleY(float4 pos) {
     float2 p = pos.xy;
     if (outside(p)) return bars(p).x;
     float2 uv = source.xy + ((p - area.xy) / area.zw) * source.zw;
@@ -82,7 +82,7 @@ float edit_y(float4 pos : SV_Position) : SV_Target {
         luma.SampleLevel(linearClamp, uv + float2(-d.x,d.y), 0));
 }
 
-float2 edit_uv(float4 pos : SV_Position) : SV_Target {
+float2 sampleUV(float4 pos) {
     float2 p = pos.xy * 2;
     if (outside(p)) return bars(p).yz;
     float2 uv = source.xy + ((p - area.xy) / area.zw) * source.zw;
@@ -94,4 +94,32 @@ float2 edit_uv(float4 pos : SV_Position) : SV_Target {
         chroma.SampleLevel(linearClamp, uv - d, 0) +
         chroma.SampleLevel(linearClamp, uv + float2(d.x,-d.y), 0) +
         chroma.SampleLevel(linearClamp, uv + float2(-d.x,d.y), 0));
+}
+
+float edit_y(float4 pos : SV_Position) : SV_Target {
+    return saturate(sampleY(pos) * grade.x + grade.y);
+}
+
+float2 edit_uv(float4 pos : SV_Position) : SV_Target {
+    return saturate(sampleUV(pos) * grade.z + grade.w);
+}
+
+// For a stamp, source is the full stamp rectangle and t2 holds premultiplied
+// BGRA. Blend into both NV12 views with ONE / INV_SRC_ALPHA.
+float4 ink(float2 pixel) {
+    float2 uv = (pixel * output.zw - source.xy) / source.zw;
+    return blurred.SampleLevel(linearClamp, uv, 0) * options.x;
+}
+
+float4 stamp_y(float4 pos : SV_Position) : SV_Target {
+    float4 c = ink(pos.xy);
+    float y = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+    return float4((y*219 + 16*c.a)/255,0,0,c.a);
+}
+
+float4 stamp_uv(float4 pos : SV_Position) : SV_Target {
+    float4 c = ink(pos.xy * 2);
+    float y = dot(c.rgb, float3(0.2126, 0.7152, 0.0722));
+    float2 uv = (c.br-y) / float2(1.8556, 1.5748);
+    return float4((uv * 224 + 128*c.a) / 255,0,c.a);
 }

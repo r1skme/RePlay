@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -108,6 +108,7 @@ pub fn system_is_dark() -> bool {
 }
 
 pub fn pasted() -> Option<String> {
+    if std::env::var_os("REPLAY_NO_CLIPBOARD").is_some() { return None; }
     unsafe {
         OpenClipboard(None).ok()?;
         let text = GetClipboardData(13).ok().and_then(|h| {
@@ -115,7 +116,7 @@ pub fn pasted() -> Option<String> {
             if p.is_null() {
                 return None;
             }
-            let n = (0..1 << 20).take_while(|n| *p.add(*n) != 0).count();
+            let n = (0..(GlobalSize(HGLOBAL(h.0))/2).min(1 << 20)).take_while(|n| *p.add(*n) != 0).count();
             let text = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
             let _ = GlobalUnlock(HGLOBAL(h.0));
             Some(text)

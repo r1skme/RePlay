@@ -1,0 +1,489 @@
+//! Optional mouse track for tutorials. Coordinates are relative to the captured
+//! picture. No key strokes, window names, screen offsets or wall-clock times.
+use crate::files::Pending;
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+
+const MAGIC: &[u8; 8] = b"RPmouse\x01";
+const SAMPLE_BYTES: u64 = 9;
+const MAX_SAMPLES: u64 = 12_000_000;
+pub const LEFT: u8 = 2;
+pub const RIGHT: u8 = 4;
+const VISIBLE: u8 = 1;
+
+/// Five bytes in a replay chunk. None means capture is off. A hidden
+/// pointer uses zeroes, including while another window covers the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Point {
+    x: u16,
+    y: u16,
+    state: u8,
+}
+
+impl Point {
+    pub const HIDDEN: Self = Self { x: 0, y: 0, state: 0 };
+
+    pub fn at(x: f32, y: f32, down: u8) -> Self {
+        if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+            return Self::HIDDEN;
+        }
+        let unit = |v: f32| (v * u16::MAX as f32).round() as u16;
+        Self { x: unit(x), y: unit(y), state: VISIBLE | (down & (LEFT | RIGHT)) }
+    }
+
+    pub fn position(self) -> Option<[f32; 2]> {
+        (self.state & VISIBLE != 0).then_some([self.x as f32 / 65535., self.y as f32 / 65535.])
+    }
+
+    pub(crate) fn bytes(self) -> [u8; 5] {
+        let [a, b] = self.x.to_le_bytes();
+        let [c, d] = self.y.to_le_bytes();
+        [a, b, c, d, self.state]
+    }
+
+    pub(crate) fn decode([a, b, c, d, state]: [u8; 5]) -> Option<Self> {
+        if state == 0 {
+            return Some(Self::HIDDEN);
+        }
+        if state & VISIBLE == 0 || state > 7 {
+            return None;
+        }
+        Some(Self { x: u16::from_le_bytes([a, b]), y: u16::from_le_bytes([c, d]), state })
+    }
+}
+
+pub fn sidecar(clip: &Path) -> PathBuf {
+    let mut name = clip.as_os_str().to_owned();
+    name.push(".replay-cursor");
+    name.into()
+}
+
+/// Streaming output keeps long recordings bounded in memory. The movie is
+/// always usable on its own, including if the extra file cannot be written.
+#[derive(Default)]
+pub struct Writer {
+    stream: Option<(BufWriter<File>, Pending)>,
+    last: Option<(u32, Point)>,
+    failed: bool,
+    count: u64,
+}
+
+impl Writer {
+    pub fn push(&mut self, clip: &Path, micros: i64, point: Option<Point>) {
+        let Some(point) = point else { return };
+        if self.failed || micros < 0 {
+            return;
+        }
+        let ms = ((micros + 500) / 1000).min(u32::MAX as i64) as u32;
+        if let Some((t, old)) = self.last
+            && (ms <= t || old == point || (old.state == point.state && ms - t < 8))
+        {
+            return;
+        }
+        if let Err(e) = self.append(clip, ms, point) {
+            self.failed = true;
+            self.stream = None;
+            crate::log!("Cursor track disabled for this clip: {e}");
+        }
+    }
+
+    fn append(&mut self, clip: &Path, ms: u32, point: Point) -> io::Result<()> {
+        if self.count >= MAX_SAMPLES {
+            return Err(io::Error::other("cursor track limit"));
+        }
+        if self.stream.is_none() {
+            let file = Pending::new(&sidecar(clip))?;
+            let mut output = BufWriter::with_capacity(32768, File::create(file.path())?);
+            output.write_all(MAGIC)?;
+            self.stream = Some((output, file));
+        }
+        let (out, _) = self.stream.as_mut().unwrap();
+        out.write_all(&ms.to_le_bytes())?;
+        out.write_all(&point.bytes())?;
+        self.last = Some((ms, point));
+        self.count += 1;
+        Ok(())
+    }
+
+    pub fn finish(self, movie_bytes: u64) -> io::Result<()> {
+        if let Some((mut out, file)) = self.stream {
+            out.write_all(&movie_bytes.to_le_bytes())?;
+            out.flush()?;
+            drop(out);
+            file.publish()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Sample {
+    ms: u32,
+    p: Point,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Click {
+    pub time: f64,
+    pub at: [f32; 2],
+    pub right: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Track {
+    samples: Vec<Sample>,
+    clicks: Vec<Click>,
+}
+
+fn invalid() -> io::Error {
+    io::Error::from(io::ErrorKind::InvalidData)
+}
+
+impl Track {
+    pub fn read(clip: &Path) -> io::Result<Self> {
+        let file = File::open(sidecar(clip))?;
+        let bytes = file.metadata()?.len().checked_sub(16).ok_or_else(invalid)?;
+        if bytes == 0 || bytes % SAMPLE_BYTES != 0 || bytes / SAMPLE_BYTES > MAX_SAMPLES {
+            return Err(invalid());
+        }
+        let mut input = BufReader::new(file);
+        let mut tag = [0u8; 8];
+        input.read_exact(&mut tag)?;
+        if &tag != MAGIC {
+            return Err(invalid());
+        }
+        let mut track = Self::default();
+        track.samples.try_reserve((bytes / SAMPLE_BYTES) as usize).map_err(|_| invalid())?;
+        for _ in 0..bytes / SAMPLE_BYTES {
+            let mut row = [0u8; 9];
+            input.read_exact(&mut row)?;
+            let ms = u32::from_le_bytes(row[..4].try_into().unwrap());
+            let point = Point::decode(row[4..].try_into().unwrap()).ok_or_else(invalid)?;
+            track.add(ms, point)?;
+        }
+        input.read_exact(&mut tag)?;
+        if u64::from_le_bytes(tag) != clip.metadata()?.len() {
+            return Err(invalid());
+        }
+        Ok(track)
+    }
+
+    fn add(&mut self, ms: u32, p: Point) -> io::Result<()> {
+        if let Some(s) = self.samples.last() {
+            if ms <= s.ms {
+                return Err(invalid());
+            }
+            let pressed = p.state & !s.p.state & (LEFT | RIGHT);
+            if pressed != 0
+                && s.p != Point::HIDDEN
+                && let Some(at) = p.position()
+            {
+                if self.clicks.len() >= 500_000 {
+                    return Err(invalid());
+                }
+                self.clicks.push(Click { time: ms as f64 / 1000., at, right: pressed & RIGHT != 0 });
+            }
+        }
+        self.samples.push(Sample { ms, p });
+        Ok(())
+    }
+
+    pub fn clicks(&self) -> &[Click] {
+        &self.clicks
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    /// Never interpolate across a hidden interval. After a long idle, motion
+    /// begins at most one sampling interval before the first changed point.
+    pub fn raw(&self, seconds: f64) -> Option<[f32; 2]> {
+        if seconds < 0. || !seconds.is_finite() {
+            return None;
+        }
+        let t = seconds * 1000.;
+        let n = self.samples.partition_point(|s| s.ms as f64 <= t + 0.0001);
+        let a = self.samples.get(n.checked_sub(1)?)?;
+        let p = a.p.position()?;
+        let Some(b) = self.samples.get(n) else { return Some(p) };
+        let Some(q) = b.p.position() else { return Some(p) };
+        let distance = (b.ms - a.ms).min(35) as f32;
+        Some(mix(p, q, (1. - ((b.ms as f64 - t) as f32 / distance)).clamp(0., 1.)))
+    }
+
+    /// A symmetrical temporal filter has no trailing delay. Ease back to the
+    /// exact position of a click, even when the pointer changes direction.
+    pub fn pointer(&self, t: f64, smoothing: f32) -> Option<[f32; 2]> {
+        let raw = self.raw(t)?;
+        if smoothing < 0.001 {
+            return Some(raw);
+        }
+        let smooth = self.filtered(t, 0.105 * smoothing.clamp(0., 1.) as f64, raw);
+        let n = self.clicks.partition_point(|c| c.time <= t);
+        let closest = self.clicks[n.saturating_sub(1)..(n + 1).min(self.clicks.len())].iter().min_by(|a, b| (a.time - t).abs().total_cmp(&(b.time - t).abs()));
+        Some(if let Some(c) = closest { mix(raw, smooth, ease((t - c.time).abs() as f32 / 0.085)) } else { smooth })
+    }
+
+    fn filtered(&self, t: f64, radius: f64, fallback: [f32; 2]) -> [f32; 2] {
+        let mut centre = [0., 0.];
+        let mut weight = 0.;
+        for k in -4i32..=4 {
+            let Some(at) = self.raw(t + k as f64 * radius / 4.) else { continue };
+            let w = (5 - k.abs()) as f32;
+            weight += w;
+            centre[0] += at[0] * w;
+            centre[1] += at[1] * w;
+        }
+        if weight == 0. { fallback } else { [centre[0] / weight, centre[1] / weight] }
+    }
+}
+
+fn mix(a: [f32; 2], b: [f32; 2], k: f32) -> [f32; 2] {
+    [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * t * (t * (6. * t - 15.) + 10.)
+}
+
+/// A suggestion can be moved, changed or removed without touching the source.
+/// Times refer to the original movie, so trims, splits and speed changes work.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Zoom {
+    pub from: f64,
+    pub to: f64,
+    pub focus: [f32; 2],
+    pub power: f32,
+    pub follow: bool,
+}
+
+impl Zoom {
+    pub fn new(time: f64, focus: [f32; 2], duration: f64, power: f32) -> Self {
+        Self { from: (time - 0.42).max(0.), to: (time + 1.65).min(duration), focus, power: power.clamp(1., 4.), follow: false }
+    }
+
+    pub fn contains(self, time: f64) -> bool {
+        time >= self.from && time <= self.to
+    }
+
+    /// Smooth approach and return with zero velocity at the endpoints.
+    fn strength(self, t: f64) -> f32 {
+        let k = ((t - self.from) / 0.36).min((self.to - t) / 0.44);
+        ease(k as f32)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Style {
+    pub show: bool,
+    pub rings: bool,
+    pub smooth: f32,
+    pub scale: f32,
+    pub power: f32,
+    pub zooms: Vec<Zoom>,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self { show: true, rings: true, smooth: 0.7, scale: 1., power: 1.7, zooms: Vec::new() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pulse {
+    pub at: [f32; 2],
+    pub age: f32,
+    pub right: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// Normalized x, y, width, height in the source.
+    pub rect: [f32; 4],
+    pub pointer: Option<[f32; 2]>,
+    pub size: f32,
+    pub pulse: Option<Pulse>,
+}
+
+pub const WHOLE: [f32; 4] = [0., 0., 1., 1.];
+
+impl Default for View {
+    fn default() -> Self {
+        Self { rect: WHOLE, pointer: None, size: 1., pulse: None }
+    }
+}
+
+/// Map a source point to a cropped frame. Points outside the crop can still
+/// overlap its edge, so callers clip the overlay instead of clamping its tip.
+pub fn transform(rect: [f32; 4], at: [f32; 2]) -> [f32; 2] {
+    [(at[0] - rect[0]) / rect[2], (at[1] - rect[1]) / rect[3]]
+}
+
+/// An outer crop, such as portrait framing, followed by a relative crop.
+pub fn compose(outer: [f32; 4], inner: [f32; 4]) -> [f32; 4] {
+    [outer[0] + outer[2] * inner[0], outer[1] + outer[3] * inner[1], outer[2] * inner[2], outer[3] * inner[3]]
+}
+
+impl Style {
+    /// Merge adjacent clicks into one camera motion. Avoid an endless closeup
+    /// during repeated clicks and retain a little context at each end.
+    pub fn suggest(&mut self, track: &Track, seconds: f64) {
+        let mut list = Vec::<Zoom>::new();
+        for click in track.clicks().iter().filter(|c| c.time <= seconds) {
+            let mut next = Zoom::new(click.time, click.at, seconds, self.power);
+            next.follow = true;
+            if let Some(last) = list.last_mut() {
+                if next.from < last.to + 0.18 {
+                    if next.to - last.from <= 9. {
+                        last.to = next.to;
+                        continue;
+                    }
+                    next.from = last.to + 0.25;
+                }
+                if next.to - next.from < 0.65 {
+                    continue;
+                }
+            }
+            list.push(next);
+            if list.len() == 8192 {
+                break;
+            }
+        }
+        self.zooms = list;
+    }
+
+    pub fn selected(&self, t: f64) -> Option<usize> {
+        self.zooms.partition_point(|z| z.from <= t).checked_sub(1).filter(|&i| self.zooms[i].contains(t))
+    }
+
+    pub fn insert(&mut self, mut zoom: Zoom) {
+        if !zoom.from.is_finite() || !zoom.to.is_finite() || zoom.to <= zoom.from {
+            return;
+        }
+        zoom.from = zoom.from.max(0.);
+        self.zooms.retain(|s| s.to <= zoom.from || s.from >= zoom.to);
+        let index = self.zooms.partition_point(|s| s.from < zoom.from);
+        self.zooms.insert(index, zoom);
+    }
+
+    pub fn view(&self, track: &Track, time: f64) -> View {
+        let pointer = if self.show { track.pointer(time, self.smooth) } else { None };
+        let mut view = View { pointer, size: self.scale.clamp(0.5, 3.), ..View::default() };
+        if self.rings
+            && let Some(n) = track.clicks.partition_point(|c| c.time <= time).checked_sub(1)
+        {
+            let click = track.clicks[n];
+            let age = ((time - click.time) / 0.52) as f32;
+            if age < 1. {
+                view.pulse = Some(Pulse { at: click.at, age, right: click.right });
+            }
+        }
+        if let Some(n) = self.selected(time) {
+            let z = self.zooms[n];
+            let k = z.strength(time);
+            let extent = 1. / (1. + (z.power.clamp(1., 4.) - 1.) * k);
+            let mut focus = z.focus;
+            if z.follow {
+                // Start moving before the click. A soft dead zone keeps
+                // small movements over menus and buttons from shaking text.
+                let t = (time + 0.065).max(z.from + 0.36).min(z.to);
+                let follow = track.filtered(t, 0.36, focus);
+                for axis in 0..2 {
+                    let d = follow[axis] - focus[axis];
+                    let amount = ease((d.abs() / extent - 0.08) / 0.23);
+                    focus[axis] += d * amount;
+                }
+            }
+            let offset = |p: f32| (p - extent * 0.5).clamp(0., 1. - extent);
+            view.rect = [offset(focus[0]), offset(focus[1]), extent, extent];
+        }
+        view
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mouse() -> Track {
+        let mut m = Track::default();
+        for (ms, x, b) in [
+            (0, 0.1, 0),
+            (900, 0.1, 0),
+            (960, 0.25, 0),
+            (1000, 0.3, LEFT),
+            (1080, 0.31, LEFT),
+            (1300, 0.35, 0),
+            (1500, 0.33, RIGHT),
+            (1600, 0.3, 0),
+            (2850, 0.9, 0),
+            (5250, 0.9, LEFT),
+            (5300, 0.92, 0),
+        ] {
+            m.add(ms, Point::at(x, 0.95, b)).unwrap();
+        }
+        m
+    }
+
+    #[test]
+    fn long_idle_is_still_and_clicks_are_anchored() {
+        let m = mouse();
+        assert_eq!(m.clicks.len(), 3);
+        assert_eq!(m.raw(0.5), m.raw(0.0));
+        assert_eq!(m.pointer(1., 1.), m.raw(1.));
+        assert_eq!(m.raw(2.6), m.raw(1.6));
+        let mut s = Style::default();
+        s.suggest(&m, 7.);
+        assert_eq!(s.zooms.len(), 2);
+        assert_eq!(s.view(&m, 0.).rect, WHOLE);
+        assert!(s.view(&m, 1.).rect[2] < 0.6);
+        assert!(s.view(&m, 1.5).pulse.unwrap().right);
+        assert!(s.view(&m, 2.1).pulse.is_none());
+        assert_eq!(s.view(&m, 4.).rect, WHOLE);
+        for frame in 0..=420 {
+            let v = s.view(&m, frame as f64 / 60.);
+            let [x, y, w, h] = v.rect;
+            assert!(x >= 0. && y >= 0. && x + w <= 1.00001 && y + h <= 1.00001);
+        }
+        s.zooms.remove(0);
+        assert_eq!(s.view(&m, 1.).rect, WHOLE);
+    }
+
+    #[test]
+    fn no_movement_outside_the_window() {
+        let mut m = Track::default();
+        m.add(0, Point::at(0.2, 0.3, 0)).unwrap();
+        m.add(100, Point::HIDDEN).unwrap();
+        m.add(200, Point::at(0.4, 0.5, LEFT)).unwrap();
+        assert!(m.pointer(0.12, 1.).is_none());
+        assert!(m.clicks().is_empty());
+        assert_eq!(Point::at(-0.01, 0.4, 0), Point::HIDDEN);
+        assert_eq!(Point::at(0., f32::NAN, 0), Point::HIDDEN);
+        assert!(m.add(100, Point::HIDDEN).is_err());
+    }
+
+    #[test]
+    fn local_track_survives_roundtrip_and_rejects_a_replaced_movie() {
+        let path = std::env::temp_dir().join(format!("replay-pointer-{}-{}.mp4", std::process::id(), crate::files::unix_ms()));
+        File::create_new(&path).unwrap().write_all(b"movie").unwrap();
+        let mut w = Writer::default();
+        w.push(&path, 0, None);
+        w.finish(5).unwrap();
+        assert!(!sidecar(&path).exists());
+        let mut w = Writer::default();
+        let m = mouse();
+        for s in &m.samples {
+            w.push(&path, s.ms as i64 * 1000, Some(s.p));
+        }
+        w.finish(5).unwrap();
+        assert_eq!(Track::read(&path).unwrap().clicks, m.clicks);
+        std::fs::write(&path, b"other movie").unwrap();
+        assert!(Track::read(&path).is_err());
+        std::fs::remove_file(sidecar(&path)).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+}

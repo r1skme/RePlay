@@ -312,7 +312,16 @@ impl Settings {
         }
 
         f.heading(tr("Тонкости", "Details"));
-        f.toggle(id("cursor", 0), tr("Показывать курсор", "Show the mouse pointer"), "", &mut v.cursor);
+        let mut pointer = if v.guide { 2 } else { u8::from(v.cursor) };
+        let choices = named(&[(0, tr("Скрыть", "Hide")), (1, tr("Показывать", "Show")), (2, tr("Для гайдов", "Tutorials"))]);
+        let help = if v.guide {
+            tr("Видео без курсора. Позиции и клики хранятся рядом в файле .replay-cursor для монтажа.", "The clean video has a local .replay-cursor file with pointer positions and clicks for editing.")
+        } else {
+            tr("Для гайдов можно добавить плавное движение и приближения после записи.", "Tutorial mode lets you smooth movement and zoom to clicks in the editor.")
+        };
+        f.pick(id("cursor", 0), tr("Курсор мыши", "Mouse pointer"), help, &choices, &mut pointer);
+        v.guide = pointer == 2;
+        v.cursor = pointer != 0;
         let mut stretch = v.fit == Fit::Stretch;
         if f.toggle(id("stretch", 0), tr("Растянуть 4:3 на весь кадр", "Stretch 4:3 to the whole picture"), tr("Для игр на растянутом разрешении. Иначе по бокам останутся полосы.", "For games at a stretched resolution. Otherwise there are bars at the sides."), &mut stretch) {
             v.fit = if stretch { Fit::Stretch } else { Fit::Keep };
@@ -785,7 +794,7 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     }
 
     f.heading(tr("Если что-то не так", "If something is wrong"));
-    if f.button(id("report", 0), tr("Отчёт для разработчика", "Report for the developer"), tr("Проверяет захват и кодировщики за полминуты и копирует результат. Имён файлов и людей в нём нет.", "Tries filming and the encoders for half a minute and copies the result. There are no names of files or people in it."), tr("Составить", "Make")) {
+    if f.button(id("report", 0), tr("Отчёт для разработчика", "Report for the developer"), tr("Проверит захват и кодировщики. Отчёт сохранится на этом компьютере.", "Test capture and encoders and save the report on this computer."), tr("Составить", "Make")) {
         let c = s.c.clone();
         s.jobs.add(tr("Отчёт", "Report"), move |progress| {
             let mut step = 0.0;
@@ -795,8 +804,7 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
             });
             let path = paths::cache().join("report.txt");
             std::fs::write(&path, &text).map_err(|e| e.to_string())?;
-            replay_engine::picture::copy_text(&text).map_err(|e| e.message())?;
-            Ok(Outcome { text: tr("Отчёт скопирован", "The report was copied").into(), path: Some(path) })
+            Ok(Outcome { text: tr("Отчёт сохранён", "Report saved").into(), path: Some(path) })
         });
     }
     if f.button(id("log", 0), tr("Журнал", "Log"), "", tr("Открыть", "Open")) {

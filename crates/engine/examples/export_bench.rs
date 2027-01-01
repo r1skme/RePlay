@@ -26,14 +26,45 @@ fn main() {
         if name == "trim" {
             cut(&parts, &to, Container::Mp4, &mut go).unwrap();
         } else {
-            let job = Render { parts, to: to.clone(), container: Container::Mp4, size, fps: (60,1), shape, codec: CodecWish::H264, quality: Quality::High, most_bytes: 0, gains, kbps: 192, fade: 0., vendor };
-            if accelerated { replay_engine::gpu::editing::render(&job, &mut go).unwrap(); } else { render(&job, &mut go).unwrap(); }
+            let job = Render {
+                effects: Default::default(),
+                parts,
+                to: to.clone(),
+                container: Container::Mp4,
+                size,
+                fps: (60, 1),
+                shape,
+                codec: CodecWish::H264,
+                quality: Quality::High,
+                most_bytes: 0,
+                gains,
+                kbps: 192,
+                fade: 0.,
+                vendor,
+            };
+            if accelerated {
+                replay_engine::gpu::editing::render(&job, &mut go).unwrap();
+            } else {
+                render(&job, &mut go).unwrap();
+            }
         }
         let elapsed = start.elapsed().as_secs_f64();
         let result = Reader::open(&to).unwrap().info().clone();
-        println!("{name}: {elapsed:.3}s ({:.2}x), {}x{}, {:.3}s, {} audio, {} bytes", seconds / elapsed, result.width, result.height, result.seconds, result.sound.len(), to.metadata().unwrap().len());
+        println!(
+            "{name}: {elapsed:.3}s ({:.2}x), {}x{}, {:.3}s, {} audio, {} bytes",
+            seconds / elapsed,
+            result.width,
+            result.height,
+            result.seconds,
+            result.sound.len(),
+            to.metadata().unwrap().len()
+        );
         assert!((result.seconds - seconds).abs() < 0.12);
         assert_eq!((result.width, result.height), size);
-        if !std::env::args_os().any(|arg| arg == "--keep") { std::fs::remove_file(to).unwrap(); } else { println!("{}", to.display()); }
+        if !std::env::args_os().any(|arg| arg == "--keep") {
+            std::fs::remove_file(to).unwrap();
+        } else {
+            println!("{}", to.display());
+        }
     }
 }

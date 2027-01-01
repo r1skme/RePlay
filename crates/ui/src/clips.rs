@@ -438,10 +438,15 @@ pub fn rename(s: &mut Shared, c: &Clip, name: &str) {
     if to.exists() && !same {
         return s.complain(tr("Такой файл уже есть", "There is such a file already"));
     }
-    match std::fs::rename(&c.path, &to) {
-        Ok(()) => s.refresh(),
-        Err(e) => s.complain(e.to_string()),
+    let src_mouse=replay_core::guide::sidecar(&c.path);
+    let dst_mouse=replay_core::guide::sidecar(&to);
+    if !same && dst_mouse.exists() { return s.complain(tr("Для этого имени уже есть данные курсора","Mouse data already exists for this name")); }
+    if let Err(e)=std::fs::rename(&c.path,&to) { return s.complain(e.to_string()); }
+    if src_mouse.is_file() && let Err(e)=std::fs::rename(&src_mouse,&dst_mouse) {
+        let _=std::fs::rename(&to,&c.path);
+        s.complain(e.to_string());
     }
+    s.refresh();
 }
 
 /// Moves files into the recycle bin, after a question.
@@ -451,6 +456,13 @@ pub fn delete(s: &mut Shared, list: Vec<PathBuf>) {
     } else {
         i18n::count(list.len() as u64, ["файл", "файла", "файлов"], ["file", "files"])
     };
+    let mouse: Vec<_> = list.iter().map(|p|replay_core::guide::sidecar(p)).filter(|p|p.is_file()).collect();
+    let mut list=list;
+    let mut text=text;
+    if !mouse.is_empty() {
+        text.push_str(tr("\nДанные курсора этих клипов тоже попадут в корзину.", "\nThe associated mouse tracks will go to the recycle bin too."));
+        list.extend(mouse);
+    }
     s.dialog = Some(Dialog::Ask {
         title: tr("Удалить в корзину?", "Move to the recycle bin?").into(),
         text,
@@ -520,7 +532,7 @@ pub fn make_small(path: &Path, title: &str, limit_mb: u32, progress: crate::link
     let bits = most as f64 * 7.7 / info.seconds.max(1.0) - kbps as f64 * 1000.0;
     let (size, fps) = replay_av::size_for_bits((info.width, info.height), info.rate(), bits.max(1.0));
     let to = files::free(&folder, &files::clean(title), "mp4");
-    let r = replay_av::Render {
+    let r = replay_av::Render { effects: Default::default(),
         parts: vec![replay_av::Part { path: path.into(), from: 0.0, to: info.seconds, speed: 1.0 }],
         to: to.clone(),
         container: Container::Mp4,

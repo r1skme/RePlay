@@ -108,7 +108,8 @@ impl Pending {
         }
         for _ in 0..128 {
             let id = ID.fetch_add(1, Ordering::Relaxed);
-            let path = to.with_file_name(format!(".replay-{}-{}-{id}.partial", std::process::id(), unix_ms()));
+            let ext = to.extension().and_then(|s| s.to_str()).filter(|s| s.len() <= 8 && s.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("tmp");
+            let path = to.with_file_name(format!(".replay-{}-{}-{id}.partial.{ext}", std::process::id(), unix_ms()));
             match std::fs::File::create_new(&path) {
                 Ok(_) => return Ok(Self { path, to: to.to_owned(), published: false }),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -118,7 +119,9 @@ impl Pending {
         Err(Error::from(ErrorKind::AlreadyExists))
     }
 
-    pub fn path(&self) -> &Path { &self.path }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 
     pub fn publish(mut self) -> std::io::Result<()> {
         use std::os::windows::ffi::OsStrExt;
@@ -127,7 +130,9 @@ impl Pending {
         // another process created it between new() and publish().
         let from = wide(&self.path);
         let to = wide(&self.to);
-        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 { return Err(std::io::Error::last_os_error()); }
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         self.published = true;
         Ok(())
     }
@@ -135,7 +140,9 @@ impl Pending {
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if !self.published { let _ = std::fs::remove_file(&self.path); }
+        if !self.published {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

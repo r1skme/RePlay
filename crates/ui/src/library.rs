@@ -31,6 +31,7 @@ pub struct Clip {
 }
 
 pub fn kind_of(path: &Path) -> Option<Kind> {
+    if path.file_name().is_some_and(|n|n.to_string_lossy().starts_with(".replay-")) { return None; }
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "mp4" | "mkv" | "mov" | "webm" => Some(Kind::Video),
         "png" | "jpg" | "jpeg" | "gif" => Some(Kind::Picture),
@@ -39,7 +40,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
 }
 
 /// `Counter-Strike 2 - Ace 2026-12-31 18-30-05` without its end.
-fn without_date(name: &str) -> &str {
+pub(crate) fn without_date(name: &str) -> &str {
     let name = name.strip_suffix(')').and_then(|n| n.rsplit_once(" (")).filter(|n| n.1.chars().all(|c| c.is_ascii_digit())).map_or(name, |n| n.0);
     let end = name.len().saturating_sub(20);
     match name.get(end..) {

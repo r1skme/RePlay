@@ -72,6 +72,9 @@ pub fn clip(path: &Path, mood: usize, seconds: i64, markers: &[f64]) {
             e.push(&tone, |o| packets.push((k as u8 + 1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
         }
     }
+    for (n,encoder) in sound.iter_mut().enumerate() {
+        encoder.finish(|o| packets.push((n as u8+1,true,o.pts,o.dts,o.data.to_vec()))).unwrap();
+    }
     video.finish().unwrap();
     video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
     let keyframe = packets.iter().find(|p| p.0 == 0 && p.1).unwrap().4.clone();
@@ -83,7 +86,7 @@ pub fn clip(path: &Path, mood: usize, seconds: i64, markers: &[f64]) {
         m.chapter((t * 1e6) as i64, "Ace");
     }
     for (stream, key, pts, dts, data) in &packets {
-        m.write(&Packet { stream: *stream, key: *key, pts: *pts, dts: *dts, data }).unwrap();
+        m.write(&Packet { pointer: None, stream: *stream, key: *key, pts: *pts, dts: *dts, data }).unwrap();
     }
     m.finish().unwrap();
 }

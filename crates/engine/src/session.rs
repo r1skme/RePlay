@@ -90,6 +90,7 @@ fn shrink((w, h): (u32, u32), longest: u32) -> (u32, u32) {
 
 struct Job {
     picture: Frame,
+    pointer: Option<replay_core::guide::Point>,
     slot: i64,
 }
 
@@ -102,7 +103,7 @@ impl Session {
             gpu.hurry();
         }
         let v = &c.video;
-        let options = Options { method: v.method, cursor: v.cursor, fps: v.fps as f64, hdr: true };
+        let options = Options { method: v.method, cursor: v.cursor && !v.guide, fps: v.fps as f64, hdr: true };
         let source = Source::open(&gpu, wanted, &options).map_err(text("screen"))?;
         let hdr = v.hdr == Hdr::Hdr10 && source.look().linear;
         let native = video_size(source.size(), v.size);
@@ -186,7 +187,8 @@ impl Session {
                 stop.set();
             }
         };
-        let film = Film { source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
+        let guide = v.guide.then(|| crate::cursor::Guide::new(wanted,size,v.fit == Fit::Stretch));
+        let film = Film { guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
         let (s, done) = (stop.clone(), finish(&end, &stop));
         threads.push(spawn("film", move || {
             let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
@@ -208,7 +210,7 @@ impl Session {
             let (s, audio) = (stop.clone(), c.audio.clone());
             threads.push(spawn("sound", move || {
                 sound::run(&audio, sounds, start, &s, &live, |n, p| {
-                    let _ = store.send(Msg::Packet(Owned { stream: n as u8 + 1, key: true, pts: p.pts, dts: p.dts, data: p.data.to_vec() }));
+                    let _ = store.send(Msg::Packet(Owned { pointer: None, stream: n as u8 + 1, key: true, pts: p.pts, dts: p.dts, data: p.data.to_vec() }));
                 });
             })?);
         }
@@ -238,6 +240,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<JoinHandle<
 }
 
 struct Film {
+    guide: Option<crate::cursor::Guide>,
     source: Source,
     wanted: Wanted,
     options: Options,
@@ -255,13 +258,15 @@ struct Film {
 
 impl Film {
     fn run(mut self, stop: &Signal) -> Option<End> {
+        // A tutorial needs samples even while the desktop is still.
+        let patience = if self.guide.is_some() { SECOND / 200 } else if self.constant { PATIENCE } else { SECOND };
         let (mut second, mut fresh, mut bytes) = (now() + SECOND, 0u64, 0u64);
         let (mut window, mut lost, mut total) = (now() + 5 * SECOND, 0u64, 0u64);
         loop {
             if stop.is_set() {
                 return None;
             }
-            let until = self.pacer.deadline(if self.constant { PATIENCE } else { SECOND });
+            let until = self.pacer.deadline(patience);
             let result = match self.source.wait(self.pacer.earliest(), until, stop) {
                 Ok(Got::New(t)) => match self.pacer.offer(t) {
                     Take::Early if self.source.keeps() => {
@@ -279,7 +284,7 @@ impl Film {
                     Take::Gap => return Some(End::Changed),
                 },
                 Ok(Got::Nothing) => {
-                    let mut slots = self.pacer.fill(now(), if self.constant { PATIENCE } else { SECOND });
+                    let mut slots = self.pacer.fill(now(), patience);
                     if !self.constant && !slots.is_empty() {
                         slots = slots.end - 1..slots.end;
                     }
@@ -376,7 +381,8 @@ impl Film {
     fn send(&self, picture: Frame, slot: i64) {
         self.stats.total.fetch_add(1, Ordering::Relaxed);
         // Waiting here would only make the next pictures late too.
-        if let Err(TrySendError::Full(_)) = self.send.try_send(Job { picture, slot }) {
+        let pointer = self.guide.as_ref().map(|g| g.sample(&self.source.look()));
+        if let Err(TrySendError::Full(_)) = self.send.try_send(Job { picture, pointer, slot }) {
             self.stats.lost.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -385,10 +391,16 @@ impl Film {
 fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, start: i64, store: &Sender<Msg>, stats: &Stats) -> replay_av::Result<()> {
     let mut format = Some(format);
     let mut first = true;
-    let collect = |encoder: &mut VideoEncoder, format: &mut Option<Format>| {
-        let mut packets = Vec::new();
-        encoder.receive(|o| packets.push(Owned { stream: 0, key: o.key, pts: o.pts, dts: o.dts, data: o.data.to_vec() }))?;
-        for p in packets {
+    type Points = std::collections::VecDeque<(i64,replay_core::guide::Point)>;
+    let mut pointers = Points::new();
+    let mut packets = Vec::with_capacity(4);
+    let mut collect = |encoder: &mut VideoEncoder, format: &mut Option<Format>, pointers: &mut Points| {
+        encoder.receive(|o| {
+            // Match presentation time, including dropped frames and encoder latency.
+            let pointer = pointers.iter().position(|(t,_)| *t == o.pts).and_then(|n| pointers.remove(n)).map(|(_,p)|p);
+            packets.push(Owned { pointer, stream: 0, key: o.key, pts: o.pts, dts: o.dts, data: o.data.to_vec() });
+        })?;
+        for p in packets.drain(..) {
             if let Some(mut f) = format.take_if(|_| p.key) {
                 f.streams.insert(0, encoder.stream(Some(&p.data)));
                 let _ = store.send(Msg::Begin(f, start));
@@ -402,17 +414,21 @@ fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, sta
         match encoder.send(&job.picture, job.slot, first) {
             Ok(()) => {}
             Err(e) if e.is_again() => {
-                collect(&mut encoder, &mut format)?;
+                collect(&mut encoder, &mut format, &mut pointers)?;
                 encoder.send(&job.picture, job.slot, first)?;
             }
             Err(e) => return Err(e),
         }
+        if let Some(point) = job.pointer {
+            if pointers.len() >= 256 { pointers.pop_front(); }
+            pointers.push_back((job.slot,point));
+        }
         first = false;
         drop(job);
-        collect(&mut encoder, &mut format)?;
+        collect(&mut encoder, &mut format, &mut pointers)?;
     }
     encoder.finish()?;
-    collect(&mut encoder, &mut format)
+    collect(&mut encoder, &mut format, &mut pointers)
 }
 
 /// The size a screen would be recorded in, for the settings window.
