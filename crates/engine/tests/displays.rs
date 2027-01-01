@@ -178,6 +178,56 @@ fn simultaneous_independent_files(){
     assert_eq!((first.len(),second.len()),(2,4));
     assert!(second.iter().any(|v|*v>0.18 && *v<0.8));
     assert!(first.iter().all(|v|*v>1.25));
+    run.command(Command::Replay);
+    run.wait(|s|!s.recording&&!s.replay);
+    // A cold selection must not need Record All, or an encoder on
+    // screen 1, before the user can start screen 2.
+    c.video.guide=false;
+    c.output.folder=home.join("join");
+    c.save().unwrap();
+    run.command(Command::Reload);
+    let empty=run.wait(|s|s.displays.len()==2&&!s.replay);
+    assert!(empty.displays.iter().all(|d|d.encoder.is_empty()&&d.fps==0));
+    run.command(display(1,DisplayAction::Start));
+    let alone=run.wait(|s|s.recorded_secs>0.38 && s.displays[1].recording);
+    assert!(!alone.displays[0].recording && alone.displays[0].encoder.is_empty() && alone.displays[0].total==0);
+    assert_eq!(alone.width,alone.displays[1].width);
+    assert!(!alone.encoder.is_empty() && alone.fps==30);
+    let delay=if std::env::var_os("REPLAY_LATE_JOIN").is_some(){5300}else{740};
+    wait(delay);
+    run.command(display(0,DisplayAction::Start));
+    let joined=run.wait(|s|s.displays[0].recording&&s.displays[0].recorded_secs>0.31);
+    assert!(joined.displays[1].recorded_secs>alone.recorded_secs+0.6);
+    assert!(joined.displays[0].recorded_secs<0.85,"no frames from before the user started it");
+    assert!(joined.displays.iter().all(|d|d.recording&&d.fps==30));
+    run.command(Command::Marker{text:Some("Together".into())});
+    wait(1200);
+    run.command(display(1,DisplayAction::Finish));
+    let active=run.wait(|s|s.clips==9);
+    assert!(active.recording && active.displays[0].recording && !active.displays[1].recording);
+    wait(320);
+    run.command(display(0,DisplayAction::Finish));
+    run.wait(|s|!s.recording&&s.clips==10);
+    let partial=movies(&c.output.folder);
+    assert_eq!(partial.len(),2,"joining a recording must not split the other display");
+    let short=inspect(partial.iter().find(|p|p.file_name().unwrap().to_string_lossy().contains("Screen 1")).unwrap());
+    let long=inspect(partial.iter().find(|p|p.file_name().unwrap().to_string_lossy().contains("Screen 2")).unwrap());
+    println!("Late join markers {:.3}, {:.3}, independent end times {:.3}, {:.3}",short.3,long.3,short.2,long.2);
+    assert!(short.3<0.85 && long.3-short.3>0.9 && (long.2-short.2-(long.3-short.3)+0.32).abs()<0.35);
+    // Starting replay mid-take should activate dormant displays. The
+    // already recording screen remains in the same file.
+    c.output.folder=home.join("enable");
+    c.save().unwrap();
+    run.command(Command::Reload);
+    run.command(display(0,DisplayAction::Start));
+    run.wait(|s|s.displays[0].recording&&s.displays[0].recorded_secs>0.35&&s.displays[1].encoder.is_empty());
+    run.command(Command::Replay);
+    let live=run.wait(|s|s.held_secs>0.6);
+    assert!(live.replay&&live.recording&&live.displays[0].recording&&!live.displays[1].recording);
+    assert!(live.displays.iter().all(|d|d.fps==30&&!d.encoder.is_empty()));
+    run.command(Command::Record);
+    run.wait(|s|s.clips==11);
+    assert_eq!(movies(&c.output.folder).len(),1);
     for ids in [vec![],vec![ids[0].clone(),ids[0].clone()],vec![ids[0].clone(),"disconnected".into()]]{
         c.video.target=Target::Screens(ids);
         c.save().unwrap();

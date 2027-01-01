@@ -107,7 +107,14 @@ struct Prepared {
     hz:u32,
 }
 
+// A manually selected display can join a session later, without opening
+// its capture, shader chain, GPU device or encoder while it is idle.
+struct Deferred {
+    output: Sender<Msg>,
+    format: Format,
+}
 pub struct Session {
+    deferred:Vec<Option<Deferred>>,
     pub(crate) other:Vec<DisplayStream>,
     origin:i64,
     stop: Arc<Signal>,
@@ -151,7 +158,7 @@ struct Job {
 }
 
 impl Prepared{
-    fn open(c:&Config,wanted:Wanted,faster:u32,output:Sender<Msg>)->Result<Self,String>{
+    fn open(c:&Config,wanted:Wanted,faster:u32,output:Sender<Msg>,stats:Arc<Stats>)->Result<Self,String>{
         let _coordinates=crate::gpu::physical_pixels();
         let text = |step: &'static str| move |e: windows::core::Error| format!("{step}: {} ({:#010x})", e.message(), e.code().0);
         let gpu = Gpu::open(wanted.monitor()).map_err(text("Direct3D"))?;
@@ -221,8 +228,6 @@ impl Prepared{
             bits: wish.limit(encoder.codec),
             note,
         };
-        let stats=Arc::new(Stats{wake:matches!(&c.video.target,replay_core::config::Target::Screens(_))
-            .then(||Signal::new(false)).transpose().map_err(text("wake"))?,..Default::default()});
         stats.refresh(&source);
         stats.sampling.store(v.fps,Ordering::Relaxed);
         let hz=crate::gpu::info(wanted.monitor()).map_or(0,|(_,name,_)|crate::gpu::refresh_of(&name));
@@ -239,88 +244,143 @@ pub(crate) fn display_title(n:usize,title:&str)->String{
 impl Session {
     /// `faster` makes the encoder work less per picture, after it was too slow.
     pub fn start(c: &Config, wanted: Wanted, game: &str, faster: u32, store: Sender<Msg>, live: Arc<Live>) -> Result<Self, String> {
-        Self::start_many(c,vec![(wanted,store)],game,faster,live)
+        Self::start_many(c,vec![(wanted,store,true)],game,faster,live)
     }
-    pub(crate) fn start_many(c:&Config,outputs:Vec<(Wanted,Sender<Msg>)>,game:&str,faster:u32,live:Arc<Live>)->Result<Self,String>{
+
+    pub(crate) fn start_many(c:&Config,outputs:Vec<(Wanted,Sender<Msg>,bool)>,game:&str,faster:u32,live:Arc<Live>)->Result<Self,String>{
         let _coordinates=crate::gpu::physical_pixels();
-        let v=&c.video;
         let count=outputs.len();
+        if !outputs.iter().any(|x|x.2){return Err(replay_core::tr("Экран не выбран","Select a display").to_owned())}
         let mut prepared=Vec::with_capacity(count);
-        // Open every device before committing any frames. Never fall back to
-        // combining the virtual desktop or to recording a different screen.
-        for (n,(wanted,output)) in outputs.into_iter().enumerate(){
-            let item=Prepared::open(c,wanted,faster,output)
-                .map_err(|e|if count>1{display_title(n,&e)}else{e})?;
+        let mut displays=Vec::with_capacity(count);
+        let mut writers=Vec::with_capacity(count);
+        // Open every requested device before committing any frames.
+        // A manually stopped output has only a place on the shared clock.
+        for (n,(wanted,output,active)) in outputs.into_iter().enumerate(){
+            let stats=Arc::new(Stats{
+                wake:(count>1).then(||Signal::new(false)).transpose().map_err(|e|e.message())?,
+                idle:AtomicBool::new(!active),
+                sampling:AtomicU32::new(c.video.fps),
+                ..Default::default()
+            });
+            writers.push((output.clone(),stats.clone()));
+            let item=if active{
+                Some(Prepared::open(c,wanted,faster,output,stats.clone()).map_err(|e|if count>1{display_title(n,&e)}else{e})?)
+            }else{None};
+            let about=item.as_ref().map(|p|p.about.clone()).unwrap_or_else(||About{
+                source:String::new(),encoder:String::new(),hardware:true,width:0,height:0,fps:c.video.fps,
+                card:String::new(),bits:0,note:None
+            });
+            displays.push(DisplayStream{wanted,stats,about});
             prepared.push(item);
         }
-        let first=prepared.first().ok_or_else(||replay_core::tr("Экран не выбран","Select a display").to_owned())?;
-        let titles = sound::titles(&c.audio);
-        let sounds: Vec<SoundEncoder> = titles.iter().map(|_| SoundEncoder::open(c.audio.codec, c.audio.kbps, 0)).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
-        let streams = sounds.iter().zip(&titles).map(|(s, t)| s.stream(t)).collect::<Vec<_>>();
-
-        let writers=prepared.iter().map(|p|p.output.clone()).collect::<Vec<_>>();
+        let titles=sound::titles(&c.audio);
+        let sounds:Vec<SoundEncoder>=titles.iter().map(|_|SoundEncoder::open(c.audio.codec,c.audio.kbps,0)).collect::<Result<_,_>>().map_err(|e|e.to_string())?;
+        let streams=sounds.iter().zip(&titles).map(|(s,t)|s.stream(t)).collect::<Vec<_>>();
+        let first=displays.remove(0);
         let mut session=Session{
-            wanted:first.wanted,stats:first.stats.clone(),about:first.about.clone(),
-            other:prepared.iter().skip(1).map(|p|DisplayStream{wanted:p.wanted,stats:p.stats.clone(),about:p.about.clone()}).collect(),
+            wanted:first.wanted,stats:first.stats,about:first.about,other:displays,
             stop:Arc::new(Signal::new(true).map_err(|e|e.message())?),
-            end:Arc::new(Mutex::new(None)),threads:vec![],origin:0,
+            end:Arc::new(Mutex::new(None)),threads:vec![],origin:0,deferred:Vec::with_capacity(count),
         };
-        let finish = |end: &Arc<Mutex<Option<End>>>, stop: &Arc<Signal>| {
-            let (end, stop) = (end.clone(), stop.clone());
-            move |why: End| {
-                end.lock().unwrap().get_or_insert(why);
-                stop.set();
-            }
-        };
-        for prepared in &prepared{
-        log!("Recording {}x{} at {} FPS with {} on {} ({}), {} sound tracks", prepared.about.width, prepared.about.height, v.fps, prepared.about.encoder, prepared.about.card, prepared.about.source, titles.len());
-
-            let _=prepared.output.send(Msg::Start);
-        }
+        for (writer,_) in &writers{let _=writer.send(Msg::Start);}
         let start=now();
         session.origin=start;
         let began=files::unix_ms();
-        for (n,p) in prepared.into_iter().enumerate(){
-            let Prepared{wanted,options,gpu,source,converter,encoder,output,stats,hz,about}=p;
-            let size=(about.width,about.height);
+        for (n,item) in prepared.into_iter().enumerate(){
             let game=if count>1{display_title(n,game)}else{game.to_owned()};
             let format=Format{streams:streams.clone(),began,game};
-        // A short hiccup of the encoder may not cost pictures, but every one waiting here takes memory of the card.
-        let (send, receive) = sync_channel((v.fps as usize / 20).clamp(8, 24));
-        let guide = v.guide.then(|| crate::cursor::Guide::new(wanted,size,v.fit == Fit::Stretch));
-        let film = Film { rate:rate::Rate::new(start,v.fps,hz), live:live.clone(),guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
-        let (s, done) = (session.stop.clone(), finish(&session.end, &session.stop));
-        session.threads.push(spawn("film", move || {
-            let _coordinates=crate::gpu::physical_pixels();
-            let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-            let _class = crate::task_class("Capture");
-            if let Some(why) = film.run(&s) {
-                done(why);
+            if let Some(p)=item{
+                session.launch_video(c,p,format,live.clone(),false)?;
+                session.deferred.push(None);
+            }else{
+                session.deferred.push(Some(Deferred{output:writers[n].0.clone(),format}));
             }
-        })?);
-        let (s, done, st) = (output, finish(&session.end, &session.stop), stats);
-        session.threads.push(spawn("encode", move || {
-            let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
-            let _class = crate::task_class("Capture");
-
-            if let Err(e) = encode(encoder, receive, format, start, &s, &st) {
-                done(End::Failed(e.to_string()));
-            }
-        })?);
         }
-        if !sounds.is_empty() {
-            let (s, audio) = (session.stop.clone(), c.audio.clone());
-            let selected=match c.video.target {replay_core::config::Target::Window(id)=>Some(id),_=>None};
-            session.threads.push(spawn("sound", move || {
-                // Capture and encode audio once, even with several monitors.
-                sound::run(&audio, selected,sounds, start, &s, &live, |n, p| {
-                    for store in &writers{
-                        let _ = store.send(Msg::Packet(Owned { pointer: None, stream: n as u8 + 1, key: true, pts: p.pts, dts: p.dts, data: p.data.to_vec() }));
+        if !sounds.is_empty(){
+            let (s,audio)=(session.stop.clone(),c.audio.clone());
+            let selected=match c.video.target{replay_core::config::Target::Window(id)=>Some(id),_=>None};
+            session.threads.push(spawn("sound",move||{
+                // Capture and encode audio once. While out of the group a
+                // display receives neither pictures nor early audio packets.
+                sound::run(&audio,selected,sounds,start,&s,&live,|n,p|{
+                    for (store,stats) in &writers{
+                        if !stats.idle(){
+                            let _=store.send(Msg::Packet(Owned{pointer:None,stream:n as u8+1,key:true,pts:p.pts,dts:p.dts,data:p.data.to_vec()}));
+                        }
                     }
                 });
             })?);
         }
         Ok(session)
+    }
+
+    fn shutdown_on_error(&self)->impl FnOnce(End)+Send+'static{
+        let (end,stop)=(self.end.clone(),self.stop.clone());
+        move|why|{
+            end.lock().unwrap().get_or_insert(why);
+            stop.set();
+        }
+    }
+
+    fn launch_video(&mut self,c:&Config,p:Prepared,format:Format,live:Arc<Live>,late:bool)->Result<(),String>{
+        let v=&c.video;
+        let start=self.origin;
+        let Prepared{wanted,options,gpu,source,converter,encoder,output,stats,hz,about}=p;
+        let size=(about.width,about.height);
+        log!("Recording {}x{} at {} FPS with {} on {} ({}), {} sound tracks",about.width,about.height,v.fps,about.encoder,about.card,about.source,format.streams.len());
+        // Every picture waiting here takes memory on the card.
+        let (send,receive)=sync_channel((v.fps as usize/20).clamp(8,24));
+        let guide=v.guide.then(||crate::cursor::Guide::new(wanted,size,v.fit==Fit::Stretch));
+        let mut pacer=Pacer::new(v.fps,1,start);
+        if late{
+            // Skip the time when this display was off. Backfilling it with
+            // the first image would fabricate frames and skew the sound.
+            pacer.resume_at(now());
+            stats.force_keyframe.store(1,Ordering::Release);
+        }
+        let film=Film{rate:rate::Rate::new(start,v.fps,hz),live,guide,source,wanted,options,converter,pacer,gpu,
+            constant:v.constant||v.guide,last:None,pending:false,send,stats:stats.clone(),pictures:encoder.pictures()};
+        let done=self.shutdown_on_error();
+        // Start the consumer first. A failed film thread can then simply
+        // drop its sender without affecting a running display.
+        self.threads.push(spawn("encode",move||{
+            let _com=unsafe{windows::Win32::System::Com::CoInitializeEx(None,windows::Win32::System::Com::COINIT_MULTITHREADED)};
+            let _class=crate::task_class("Capture");
+            if let Err(e)=encode(encoder,receive,format,start,&output,&stats){done(End::Failed(e.to_string()));}
+        })?);
+        let (stop,done)=(self.stop.clone(),self.shutdown_on_error());
+        self.threads.push(spawn("film",move||{
+            let _coordinates=crate::gpu::physical_pixels();
+            let _com=unsafe{windows::Win32::System::Com::CoInitializeEx(None,windows::Win32::System::Com::COINIT_MULTITHREADED)};
+            let _class=crate::task_class("Capture");
+            if let Some(why)=film.run(&stop){done(why);}
+        })?);
+        Ok(())
+    }
+
+    pub(crate) fn deferred(&self,n:usize)->bool{
+        self.deferred.get(n).is_some_and(Option::is_some)
+    }
+    pub(crate) fn attach(&mut self,n:usize,c:&Config,faster:u32,live:Arc<Live>)->Result<(),String>{
+        let Some(Some(later))=self.deferred.get(n) else{return Ok(())};
+        let (wanted,stats)=if n==0{(self.wanted,self.stats.clone())}else{
+            let lane=&self.other[n-1];
+            (lane.wanted,lane.stats.clone())
+        };
+        let p=Prepared::open(c,wanted,faster,later.output.clone(),stats.clone()).map_err(|e|display_title(n,&e))?;
+        let about=p.about.clone();
+        let format=later.format.clone();
+        // Source::open can take several frames. Start the lane on the
+        // established QPC timeline without resetting another display.
+        stats.rest(false);
+        if let Err(e)=self.launch_video(c,p,format,live,true){
+            stats.rest(true);
+            return Err(e);
+        }
+        if n==0{self.about=about;}else{self.other[n-1].about=about;}
+        self.deferred[n]=None;
+        Ok(())
     }
 
     pub(crate) fn displays(&self)->impl Iterator<Item=(Wanted,&About,&Stats)> {

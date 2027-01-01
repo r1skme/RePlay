@@ -125,7 +125,7 @@ fn output(ui:&mut Ui,s:&Shared,row:Rect,n:usize,feed:&DisplayStatus,device:Optio
         if feed.paused{action(&mut line,1,Resume,'\u{e768}',tr("Продолжить","Resume"),true);}
         else{action(&mut line,1,Pause,'\u{e769}',tr("Пауза","Pause"),true);}
     }else{
-        action(&mut line,0,Start,'\u{e7c8}',tr("Записать этот экран","Record this display"),feed.width>0);
+        action(&mut line,0,Start,'\u{e7c8}',tr("Записать этот экран","Record this display"),device.is_some()||feed.width>0);
     }
     if s.status.as_ref().is_some_and(|st|st.replay){
         action(&mut line,2,Save,'\u{e74e}',tr("Сохранить повтор экрана","Save this display's replay"),feed.held_secs>0.);
@@ -146,7 +146,7 @@ fn output(ui:&mut Ui,s:&Shared,row:Rect,n:usize,feed:&DisplayStatus,device:Optio
     let desc=if feed.width>0{
         let lost=if feed.lost==0{String::new()}else{format!("  ·  {} {}",tr("потери","lost"),feed.lost)};
         format!("{} × {}  ·  {} FPS  ·  {}{lost}",feed.width,feed.height,feed.fps,feed.source)
-    }else{tr("Нет сигнала","No signal").to_string()};
+    }else if let Some(d)=device{spec(d)}else{tr("Нет сигнала","No signal").to_string()};
     ui.text(line.take_top(20.),&desc,Style::Small,ui.t.muted);
 }
 
@@ -230,7 +230,7 @@ pub(super) fn panel(ui:&mut Ui,s:&mut Shared,mut r:Rect,selected:&mut Vec<String
             selected.retain(|v|screens.iter().any(|d|&d.id==v));
             ui.s.again=true;
         }
-    }else if !st.displays.is_empty()&&st.replay&&ui.button(id("outputs",1),foot.take_left(188.),tr("По отдельности","Manage separately"),None,Kind::Ghost){
+    }else if !st.displays.is_empty() && st.displays.iter().map(|d|&d.id).eq(selected.iter()) && ui.button(id("outputs",1),foot.take_left(188.),tr("По отдельности","Manage separately"),None,Kind::Ghost){
         *live=true;
         ui.s.again=true;
     }

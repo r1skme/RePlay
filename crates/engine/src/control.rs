@@ -506,7 +506,7 @@ impl Control {
                     self.still = (fresh, t);
                 }
                 if t - self.still.1 > 3 * SECOND
-                    && s.stats.source().0 == "WGC"
+                    && s.other.is_empty() && s.stats.source().0 == "WGC"
                     && self.c.video.method == Method::Auto
                     && let Some(g) = self.game.as_ref().filter(|g| g.is_in_front())
                     && matches!(s.wanted, Wanted::Screen(_))
@@ -554,7 +554,7 @@ impl Control {
             c.video.method = Method::Duplication;
         }
         let game = self.game.as_ref().map(|g| g.name.clone()).unwrap_or_default();
-        match Session::start_many(&c,self.group.outputs(w,&self.store),&game,self.easier,self.live.clone()) {
+        match Session::start_many(&c,self.group.outputs(w,&self.store,self.replay),&game,self.easier,self.live.clone()) {
             Ok(s) => {
                 self.problem.clear();
                 if s.displays().any(|(_,a,_)|a.note == Some(Note::Software)) && self.failures == 0 && !self.slow_told {
@@ -687,6 +687,7 @@ impl Control {
                 self.notice(mark, text, "", None);
             }
             Command::Replay => {
+                if !self.replay && let Err(why)=self.attach_group(){return Answer::Failed{why}}
                 self.replay = !self.replay;
                 self.next_try = 0;
                 self.failures = 0;
@@ -815,7 +816,10 @@ impl Control {
         let old = std::mem::replace(&mut self.c, new);
         i18n::set(self.c.lang);
         if old.replay.run != self.c.replay.run {
-            self.replay = self.c.replay.run != Run::Manual;
+            let enabled=self.c.replay.run != Run::Manual;
+            if enabled&&!self.replay && self.recording&&let Err(why)=self.attach_group(){
+                self.trouble(tr("Повтор не включён","Could not enable replay"),&why);
+            }else{self.replay=enabled;}
         }
         if restart && self.pending.is_none() {
             self.reset_encoder();
@@ -839,7 +843,7 @@ impl Control {
         let (c,title,frame,handle)=(self.c.clone(),self.title(),self.outside.frame,self.handle.clone());
         let previous=self.last_region;
         let active=self.session.as_ref().and_then(|session|{
-            let busy:Vec<_>=session.displays().filter(|(_,_,stats)|stats.source().0=="DXGI").map(|(w,_,_)|w).collect();
+            let busy:Vec<_>=session.displays().filter(|(_,_,stats)|!stats.idle()&&stats.source().0=="DXGI").map(|(w,_,_)|w).collect();
             self.outside.capture_exe.clone().map(|exe|(busy,exe))
         });
         let guard=self.shot_workers.clone();

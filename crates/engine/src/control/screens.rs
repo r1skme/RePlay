@@ -64,8 +64,9 @@ impl Group{
         !self.others.is_empty() && self.resolved.iter().copied().ne(session.displays().map(|(w,_,_)|w))
     }
     pub fn count(&self)->usize{self.others.len()+1}
-    pub fn outputs(&self,first:Wanted,main:&Store)->Vec<(Wanted,Sender<Msg>)>{
-        std::iter::once((first,main.send.clone())).chain(self.resolved.iter().copied().skip(1).zip(self.others.iter().map(|s|s.send.clone()))).collect()
+    pub fn outputs(&self,first:Wanted,main:&Store,replay:bool)->Vec<(Wanted,Sender<Msg>,bool)>{
+        std::iter::once((first,main.send.clone())).chain(self.resolved.iter().copied().skip(1).zip(self.others.iter().map(|s|s.send.clone()))).enumerate()
+        .map(|(n,(w,out))|(w,out,replay||self.states.get(n)!=Some(&State::Off))).collect()
     }
     fn stores<'a>(&'a self,main:&'a Store)->impl Iterator<Item=&'a Store>+'a{
         std::iter::once(main).chain(&self.others)
@@ -124,12 +125,36 @@ impl Group{
 }
 
 impl Control{
+    fn attach_display(&mut self,n:usize)->Result<(),String>{
+        let Some(session)=self.session.as_mut().filter(|s|s.deferred(n))else{return Ok(())};
+        let mut c=self.c.clone();
+        ease(&mut c,self.easier);
+        session.attach(n,&c,self.easier,self.live.clone())
+    }
+
+    // Starting replay during a manual take is allowed to activate more
+    // displays, but never to close or restart the existing file.
+    pub(super) fn attach_group(&mut self)->Result<(),String>{
+        for n in 0..self.group.states.len(){
+            if let Err(why)=self.attach_display(n){
+                self.group.sync(self.session.as_ref(),false);
+                return Err(why)
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn display_action(&mut self,id:String,action:DisplayAction)->Answer{
         use DisplayAction::*;
         let fail=|why:&str|Answer::Failed{why:why.into()};
         let bad=||fail(tr("Обновите список экранов","Refresh the display list"));
         let Target::Screens(ids)=&self.c.video.target else{return bad()};
         let Some(n)=ids.iter().position(|k|k==&id) else{return bad()};
+        if action==Start{
+            if self.asleep{return fail(tr("Экран недоступен","Screen is unavailable"))}
+            if let Err(why)=self.fixed_source(false){return fail(why)}
+            if self.session.as_ref().is_some_and(|s|self.group.changed(s)){return bad()}
+        }
         let Some(state)=self.group.states.get(n).copied() else{return bad()};
         let Some(store)=self.group.stores(&self.store).nth(n) else{return bad()};
         let send=store.send.clone();
@@ -144,11 +169,30 @@ impl Control{
                 return Answer::Done;
             }
             Start if state==State::Off=>{
-                let Some(session)=&self.session else{return fail(tr("Сначала запустите запись или повтор","Start recording or replay first"))};
+                let first=!self.recording;
                 let r=self.record_request();
                 let force=r.lead_in<=0.;
-                let _=send.send(Msg::Record(record(r,n)));
-                if force{session.keyframe_at(n);}
+                if send.send(Msg::Record(record(r,n))).is_err(){return bad()}
+                if self.session.is_none(){
+                    self.group.states[n]=State::Running;
+                    self.recording=true;
+                    self.next_try=0;
+                    self.update();
+                    if self.session.is_none(){
+                        self.group.states[n]=State::Off;
+                        self.recording=self.group.states.iter().any(|s|*s!=State::Off);
+                        self.paused=self.recording&&!self.group.states.contains(&State::Running);
+                        let _=send.send(Msg::StopRecord);
+                        return fail(if self.problem.is_empty(){tr("Запись не началась","Recording did not start")}else{&self.problem});
+                    }
+                }else if let Err(why)=self.attach_display(n){
+                    let _=send.send(Msg::StopRecord);
+                    return fail(&why);
+                }else if force&&let Some(session)=&self.session{session.keyframe_at(n);}
+                if first{
+                    self.tone(Tone::Start);
+                    self.notice(Mark::Recording,tr("Запись идёт","Recording"),&display_title(n,""),None);
+                }
                 next=State::Running;
             }
             Finish if state!=State::Off=>{
@@ -179,7 +223,14 @@ impl Control{
 
     pub(super) fn display_status(&self,st:&mut Status){
         let Target::Screens(ids)=&self.c.video.target else{return};
-        if ids.len()!=self.group.states.len(){return;}
+        if ids.len()!=self.group.states.len(){
+            // No acquisition or encoder for a dormant group. The UI can
+            // still request a single display by its persistent identifier.
+            if !self.replay&&!self.recording&&self.session.is_none()&&ids.len()>1{
+                st.displays=ids.iter().cloned().map(|id|DisplayStatus{id,..Default::default()}).collect();
+            }
+            return;
+        }
         let mut video=self.session.as_ref().map(|s|s.displays());
         for ((id,state),store) in ids.iter().zip(&self.group.states).zip(self.group.stores(&self.store)){
             let mut display=DisplayStatus{
@@ -191,9 +242,13 @@ impl Control{
             if let Some((_,about,stats))=video.as_mut().and_then(Iterator::next){
                 display.width=about.width;
                 display.height=about.height;
-                display.source=stats.source().0.into();
+                display.source=if about.width>0{stats.source().0.into()}else{String::new()};
                 display.encoder=about.encoder.clone();
-                display.fps=if stats.idle(){0}else{stats.sampling.load(Relaxed)};
+                display.fps=if stats.idle()||display.width==0{0}else{stats.sampling.load(Relaxed)};
+                if !st.displays.iter().any(|d|d.fps>0)&&display.fps>0{
+                    st.fresh=stats.rate.load(Relaxed)as f32/10.;
+                    st.source_size=stats.source().1;
+                }
                 display.lost=stats.lost.load(Relaxed);
                 display.total=stats.total.load(Relaxed);
                 display.repeated=stats.repeated.load(Relaxed);
@@ -201,6 +256,15 @@ impl Control{
                 st.hardware&=about.hardware;
             }
             st.displays.push(display);
+        }
+        // The first selected monitor may be stopped, or it may never
+        // have started. Use an actually running encoder for Home.
+        if let Some(current)=st.displays.iter().find(|d|d.fps>0).or_else(||st.displays.iter().find(|d|d.width>0)){
+            st.width=current.width;
+            st.height=current.height;
+            st.source.clone_from(&current.source);
+            st.encoder.clone_from(&current.encoder);
+            st.fps=st.displays.iter().filter(|d|d.fps>0).map(|d|d.fps).min().unwrap_or(st.fps);
         }
         st.recorded_secs=st.displays.iter().filter(|d|d.recording).map(|d|d.recorded_secs).fold(0.,f64::max);
         st.recorded_bytes=st.displays.iter().filter(|d|d.recording).map(|d|d.recorded_bytes).sum();
