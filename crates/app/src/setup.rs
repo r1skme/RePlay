@@ -119,11 +119,37 @@ fn split(packed: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         let name = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
         let size = u64::from_le_bytes(head[4..].try_into().unwrap()) as usize;
         at += 12;
-        let data = raw.get(at..at + name + size).ok_or_else(broken)?;
-        files.push((String::from_utf8_lossy(&data[..name]).into_owned(), data[name..].to_vec()));
-        at += name + size;
+        let end = at.checked_add(name).and_then(|n| n.checked_add(size)).ok_or_else(broken)?;
+        let data = raw.get(at..end).ok_or_else(broken)?;
+        let path = std::str::from_utf8(&data[..name]).map_err(|_| broken())?;
+        if path == LIST || !is_harmless(path) || files.iter().any(|(n, _): &(String, Vec<u8>)| n.eq_ignore_ascii_case(path)) {
+            return Err(broken());
+        }
+        files.push((path.to_owned(), data[name..].to_vec()));
+        at = end;
+    }
+    if !files.iter().any(|(n, d)| n == "replay.exe" && !d.is_empty()) {
+        return Err(broken());
     }
     Ok(files)
+}
+
+/// Compare the actual installer resource to a known staging folder.
+/// Avoid launching, registering, or contacting another RePlay instance.
+pub fn verify(folder: &Path) -> Result<(), String> {
+    let files = split(payload().ok_or("Missing setup payload")?)?;
+    let mut expected = Vec::new();
+    list_of(folder, "", &mut expected).map_err(text)?;
+    expected.sort();
+    if files.len() != expected.len() {
+        return Err("Wrong number of packaged files".into());
+    }
+    for ((name, data), (original, path)) in files.iter().zip(expected) {
+        if *name != original || *data != std::fs::read(path).map_err(text)? {
+            return Err(format!("Payload mismatch in {name}"));
+        }
+    }
+    Ok(())
 }
 
 /// What the setup carries. The installed program has none.
@@ -149,6 +175,9 @@ pub fn pack(folder: &Path, to: &Path) -> Result<(), String> {
         return Err("There is no replay.exe in this folder.".into());
     }
     let data = join(&files);
+    if split(&data)? != files {
+        return Err("The compressed files did not match the originals.".into());
+    }
     std::fs::copy(std::env::current_exe().map_err(text)?, to).map_err(text)?;
     unsafe {
         let h = BeginUpdateResourceW(&HSTRING::from(to), false).map_err(|e| e.message())?;
@@ -178,8 +207,30 @@ fn places() -> Places {
     }
 }
 
+fn previous_folder(at: &Places) -> Option<PathBuf> {
+    let mut buf = vec![0u16; 32768];
+    let mut bytes = std::mem::size_of_val(buf.as_slice()) as u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(&at.key),
+            &HSTRING::from("InstallLocation"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as _),
+            Some(&mut bytes),
+        )
+    }
+    .ok()
+    .ok()?;
+    let len = buf.iter().position(|&n| n == 0)?;
+    let path = PathBuf::from(String::from_utf16(&buf[..len]).ok()?);
+    (path.is_absolute() && path.join("replay.exe").is_file() && std::fs::read_to_string(path.join(LIST)).ok()?.lines().any(|n| n == "replay.exe"))
+        .then_some(path)
+}
+
 fn usual_folder() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("RePlay")
+    previous_folder(&places()).unwrap_or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("RePlay"))
 }
 
 /// Asks the running RePlay to end, which also finishes a recording, and waits until its files are free.
@@ -199,7 +250,18 @@ fn end_running(exe: &Path) -> Result<(), String> {
 }
 
 fn is_harmless(name: &str) -> bool {
-    !name.is_empty() && !name.contains([':', '\\']) && name.split('/').all(|p| !p.is_empty() && p != "..")
+    if name == "replay.exe" || name == LIST {
+        return true;
+    }
+    let Some((dir, file)) = name.split_once('/') else {
+        return false;
+    };
+    let ext = match dir {
+        "av" => ".dll",
+        "licenses" => ".txt",
+        _ => return false,
+    };
+    file.len() > ext.len() && file.ends_with(ext) && file.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) && !file.starts_with('.')
 }
 
 fn install(packed: &[u8], folder: &Path, at: &Places, desktop: bool) -> Result<(), String> {
@@ -238,7 +300,9 @@ fn install(packed: &[u8], folder: &Path, at: &Places, desktop: bool) -> Result<(
         ("UninstallString", format!("\"{exe}\" --uninstall")),
     ] {
         let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
-        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&at.key), &HSTRING::from(name), REG_SZ.0, Some(wide.as_ptr() as _), wide.len() as u32 * 2) }.ok().map_err(|e| e.message())?;
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&at.key), &HSTRING::from(name), REG_SZ.0, Some(wide.as_ptr() as _), wide.len() as u32 * 2) }
+            .ok()
+            .map_err(|e| e.message())?;
     }
     for (name, value) in [("EstimatedSize", size as u32), ("NoModify", 1), ("NoRepair", 1)] {
         let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(&at.key), &HSTRING::from(name), REG_DWORD.0, Some(&value as *const u32 as _), 4) };
@@ -401,8 +465,19 @@ fn open_window(folder: PathBuf, remove: bool) -> Result<(), String> {
     i18n::set(c.lang);
     let title = if remove { tr("Удаление RePlay", "Remove RePlay") } else { tr("Установка RePlay", "Install RePlay") };
     let look = Look { class: "RePlaySetup", title: title.into(), size: (520.0, 372.0), smallest: (520.0, 372.0), resizable: false, cover: None };
+    let updating = folder.join(LIST).is_file();
+    let desktop = !updating || places().desktop.join("RePlay.lnk").is_file();
     window::run(look, move |waker| {
-        Box::new(Setup { folder, desktop: true, autostart: c.autostart || !c.first_run_done, remove, settings: false, step: Arc::new(Mutex::new(Step::Ask)), picked: Default::default(), waker })
+        Box::new(Setup {
+            folder,
+            desktop,
+            autostart: c.autostart || (!updating && !c.first_run_done),
+            remove,
+            settings: false,
+            step: Arc::new(Mutex::new(Step::Ask)),
+            picked: Default::default(),
+            waker,
+        })
     })
     .map_err(|e| e.message())
 }
@@ -417,8 +492,20 @@ impl App for Setup {
         let area = ui.c.area();
         let r = rect(28.0, 40.0, area.w - 56.0, area.h - 64.0);
         ui.c.logo((r.x + 26.0, r.y + 28.0), 26.0, t.text, t.accent);
-        ui.text(rect(r.x + 72.0, r.y + 4.0, r.w - 72.0, 30.0), if self.remove { tr("Удалить RePlay?", "Remove RePlay?") } else { "RePlay" }, Style::Title, t.text);
-        let about = if self.remove { tr("Ваши клипы останутся на месте", "Your clips stay where they are") } else { tr("Повторы и запись, которых не видно по FPS", "Replays and recording that your FPS won't notice") };
+        ui.text(
+            rect(r.x + 72.0, r.y + 4.0, r.w - 72.0, 30.0),
+            if self.remove { tr("Удалить RePlay?", "Remove RePlay?") } else { "RePlay" },
+            Style::Title,
+            t.text,
+        );
+        let updating = !self.remove && self.folder.join(LIST).is_file();
+        let about = if self.remove {
+            tr("Ваши клипы останутся на месте", "Your clips stay where they are")
+        } else if updating {
+            tr("Настройки и записи сохранятся", "Your settings and recordings will be kept")
+        } else {
+            tr("Запись экрана, повторы и монтаж", "Screen recording, instant replay and editing")
+        };
         ui.text(rect(r.x + 72.0, r.y + 34.0, r.w - 72.0, 20.0), about, Style::Body, t.muted);
         let step = self.step.lock().unwrap();
         let (busy, failed) = match &*step {
@@ -430,7 +517,12 @@ impl App for Setup {
         ui.enabled = ui.enabled && !busy;
         let mut form = replay_ui::settings::Form::new(ui, r.x, r.y + 84.0, r.w);
         if self.remove {
-            form.toggle(id("settings", 0), tr("Удалить и настройки", "Remove the settings as well"), tr("Вместе с повтором, который ещё не сохранён", "Together with a replay that was not saved"), &mut self.settings);
+            form.toggle(
+                id("settings", 0),
+                tr("Удалить и настройки", "Remove the settings as well"),
+                tr("Вместе с повтором, который ещё не сохранён", "Together with a replay that was not saved"),
+                &mut self.settings,
+            );
         } else {
             if form.button(id("folder", 0), tr("Папка", "Folder"), &self.folder.display().to_string(), tr("Изменить", "Change")) {
                 let (waker, picked, now) = (self.waker, self.picked.clone(), self.folder.clone());
@@ -449,6 +541,7 @@ impl App for Setup {
         let label = match (busy, self.remove) {
             (true, _) => tr("Минутку…", "One moment…"),
             (_, true) => tr("Удалить", "Remove"),
+            _ if updating => tr("Обновить", "Update"),
             _ => tr("Установить", "Install"),
         };
         let w = ui.button_width(label, None).max(150.0);
@@ -478,9 +571,19 @@ mod tests {
         for (n, remove) in [false, true].into_iter().enumerate() {
             let mut stage = window::Stage::new((520.0, 372.0), 1.0).unwrap();
             let step = Arc::new(Mutex::new(Step::Ask));
-            let mut s = Setup { folder: r"C:\Users\Anna\AppData\Local\Programs\RePlay".into(), desktop: true, autostart: true, remove, settings: false, step: step.clone(), picked: Default::default(), waker: Waker::NONE };
+            let mut s = Setup {
+                folder: r"C:\Users\Anna\AppData\Local\Programs\RePlay".into(),
+                desktop: true,
+                autostart: true,
+                remove,
+                settings: false,
+                step: step.clone(),
+                picked: Default::default(),
+                waker: Waker::NONE,
+            };
             stage.frame(&mut s);
-            *step.lock().unwrap() = Step::Failed(tr("RePlay ещё открыт. Закройте его и попробуйте снова", "RePlay is still open. Close it and try again").into());
+            *step.lock().unwrap() =
+                Step::Failed(tr("RePlay ещё открыт. Закройте его и попробуйте снова", "RePlay is still open. Close it and try again").into());
             stage.frame(&mut s);
             assert!(s.closing());
             *step.lock().unwrap() = Step::Busy;
@@ -504,11 +607,16 @@ mod tests {
         }
         let file = |n: &str, d: &[u8]| (n.to_string(), d.to_vec());
         let first = [file("replay.exe", &[1; 100_000]), file("av/old.dll", b"old"), file("licenses/a.txt", b"text")];
+        for name in ["mine.txt", "av/../a.dll", "av/foo.dll ", "licenses/bad.txt\nmine.txt", "files.txt", "replay.exe"] {
+            let malformed = join(&[file("replay.exe", b"test"), file(name, b"extra")]);
+            assert!(split(&malformed).is_err(), "{name}");
+        }
         let packed = join(&first);
         assert!(packed.len() < 1000, "{} bytes", packed.len());
         assert_eq!(split(&packed).unwrap(), first);
         assert!(split(&packed[..packed.len() - 9]).is_err());
         install(&packed, &folder, &at, true).unwrap();
+        assert_eq!(previous_folder(&at), Some(folder.clone()));
         assert_eq!(std::fs::read(folder.join("av").join("old.dll")).unwrap(), b"old");
         assert!(at.menu.join("RePlay.lnk").exists() && at.desktop.join("RePlay.lnk").exists());
 
@@ -519,14 +627,27 @@ mod tests {
         assert_eq!(std::fs::read(folder.join("replay.exe")).unwrap(), b"two");
         let mut text = [0u16; 300];
         let mut size = 600;
-        let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(&at.key), &HSTRING::from("UninstallString"), RRF_RT_REG_SZ, None, Some(text.as_mut_ptr() as _), Some(&mut size)) };
+        let found = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(&at.key),
+                &HSTRING::from("UninstallString"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(text.as_mut_ptr() as _),
+                Some(&mut size),
+            )
+        };
         assert!(found.is_ok() && String::from_utf16_lossy(&text).contains("--uninstall"));
 
         uninstall(&folder, &at);
         let left: Vec<String> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left, ["mine.txt"]);
+        assert_eq!(previous_folder(&at), None);
         assert!(!at.menu.join("RePlay.lnk").exists() && !at.desktop.join("RePlay.lnk").exists());
-        assert!(unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(&at.key), &HSTRING::from("UninstallString"), RRF_RT_REG_SZ, None, None, None) }.is_err());
+        assert!(
+            unsafe { RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(&at.key), &HSTRING::from("UninstallString"), RRF_RT_REG_SZ, None, None, None) }.is_err()
+        );
         assert!(["../a", "a/../../b", "C:/x", "a\\b", ""].iter().all(|n| !is_harmless(n)) && is_harmless("av/new.dll"));
         std::fs::remove_dir_all(root).unwrap();
     }

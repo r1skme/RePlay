@@ -33,7 +33,7 @@ struct Shared {
     /// Notes about the files in the games, and when the games wrote last.
     notes: Mutex<[String; 4]>,
     heard: Mutex<[Option<Instant>; 3]>,
-    last_event:Mutex<[String;3]>,
+    last_event: Mutex<[String; 3]>,
 }
 
 #[derive(Default)]
@@ -77,7 +77,7 @@ impl Hub {
             begin: Instant::now(),
             notes: Default::default(),
             heard: Default::default(),
-            last_event:Default::default(),
+            last_event: Default::default(),
         };
         Hub { shared: Arc::new(shared), server: None, league: None, was_on: [false; 2], port: 0, language: None }
     }
@@ -219,23 +219,27 @@ impl Shared {
             .filter(|n| !notes[*n].is_empty())
             .map(|n| {
                 let fresh = heard.get(n).is_some_and(|v| v.is_some_and(|t| t.elapsed() < Duration::from_secs(70)));
-                let label=if fresh{
-                    let last=&self.last_event.lock().unwrap()[n];
-                    let state=tr("Игра на связи","Connected");
-                    if last.is_empty(){state.to_owned()}else{format!("{state} · {} · {last}",tr("Последнее событие","Last event"))}
-                }else{notes[n].clone()};
-                (KEYS[n].to_string(),label)
+                let label = if fresh {
+                    let last = &self.last_event.lock().unwrap()[n];
+                    let state = tr("Игра на связи", "Connected");
+                    if last.is_empty() { state.to_owned() } else { format!("{state} · {} · {last}", tr("Последнее событие", "Last event")) }
+                } else {
+                    notes[n].clone()
+                };
+                (KEYS[n].to_string(), label)
             })
             .collect();
         self.recorder.states(list);
     }
 
-    fn hear(&self,n:usize,last:Option<&Moment>){
-        let old=self.heard.lock().unwrap()[n].replace(Instant::now());
-        let connected=old.is_none_or(|t|t.elapsed()>Duration::from_secs(60));
-        if connected{log!("{} is connected.",KEYS[n]);}
-        if connected || last.is_some(){
-            self.last_event.lock().unwrap()[n]=last.map(|m|m.text.clone()).unwrap_or_default();
+    fn hear(&self, n: usize, last: Option<&Moment>) {
+        let old = self.heard.lock().unwrap()[n].replace(Instant::now());
+        let connected = old.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+        if connected {
+            log!("{} is connected.", KEYS[n]);
+        }
+        if connected || last.is_some() {
+            self.last_event.lock().unwrap()[n] = last.map(|m| m.text.clone()).unwrap_or_default();
             self.report();
         }
     }
@@ -272,7 +276,7 @@ impl Shared {
                     _ => return (404, "{}".into()),
                 }
             };
-            self.hear(n,moments.last());
+            self.hear(n, moments.last());
             for m in moments {
                 self.recorder.moment(m);
             }
@@ -303,10 +307,12 @@ impl Shared {
             _ => return (404, r#"{"error":"unknown command"}"#.into()),
         };
         let mut answer = self.recorder.ask(command);
-        if let Answer::Status(status)=&mut answer{
+        if let Answer::Status(status) = &mut answer {
             // Device paths are for the local UI. Connected apps only
             // need the number that appears in the recording filenames.
-            for (n,display) in status.displays.iter_mut().enumerate(){display.id=(n+1).to_string();}
+            for (n, display) in status.displays.iter_mut().enumerate() {
+                display.id = (n + 1).to_string();
+            }
         }
         let status = if matches!(answer, Answer::Failed { .. }) { 409 } else { 200 };
         (status, serde_json::to_string(&answer).unwrap_or_default())
@@ -329,8 +335,10 @@ impl Shared {
                     return;
                 }
                 let moments = self.games.lock().unwrap().league.read(events, &name, self.now(), &h);
-                if stop.load(Ordering::Relaxed){return;}
-                self.hear(2,moments.last());
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                self.hear(2, moments.last());
                 for m in moments {
                     self.recorder.moment(m);
                 }

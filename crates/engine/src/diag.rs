@@ -33,21 +33,25 @@ fn wish(codec: Codec, width: u32, height: u32, fps: u32, ten_bit: bool, vendor: 
 
 /// Fast discovery. Opening Settings must not start extra encoder sessions,
 /// allocate 8K surfaces, or stall the recorder while the driver loads.
-pub fn devices(selected: Option<&str>,test:bool)->replay_core::ipc::Devices{
+pub fn devices(selected: Option<&str>, test: bool) -> replay_core::ipc::Devices {
     crate::keep_com();
-    let screens=gpu::screens();
-    let display=screens.iter().find(|(_,s)|Some(s.id.as_str())==selected)
-        .or_else(||screens.iter().find(|(_,s)|s.main))
-        .map_or_else(gpu::main_monitor,|s|s.0);
-    let (card,encoders)=if test {encoders(display)}
-        else{
-            let name=gpu::output_of(display).and_then(|(adapter,_)|unsafe{adapter.GetDesc1()}.ok())
-                .map(|desc|gpu::text(&desc.Description)).unwrap_or_default();
-            (name,Vec::new())
-        };
-    replay_core::ipc::Devices{
-        screens:screens.into_iter().map(|(_,s)|s).collect(),card,encoders,tested:test,
-        microphones:sound::devices(true),outputs:sound::devices(false),
+    let screens = gpu::screens();
+    let display =
+        screens.iter().find(|(_, s)| Some(s.id.as_str()) == selected).or_else(|| screens.iter().find(|(_, s)| s.main)).map_or_else(gpu::main_monitor, |s| s.0);
+    let (card, encoders) = if test {
+        encoders(display)
+    } else {
+        let name =
+            gpu::output_of(display).and_then(|(adapter, _)| unsafe { adapter.GetDesc1() }.ok()).map(|desc| gpu::text(&desc.Description)).unwrap_or_default();
+        (name, Vec::new())
+    };
+    replay_core::ipc::Devices {
+        screens: screens.into_iter().map(|(_, s)| s).collect(),
+        card,
+        encoders,
+        tested: test,
+        microphones: sound::devices(true),
+        outputs: sound::devices(false),
     }
 }
 
@@ -62,7 +66,7 @@ pub fn encoders(monitor: HMONITOR) -> (String, Vec<Encoder>) {
             let codec = codec_of(name);
             let opens = |w, h, ten| VideoEncoder::open_named(name, codec, &wish(codec, w, h, 60, ten, gpu.vendor), Some(gpu.device.as_raw())).is_ok();
             if opens(1280, 720, false) {
-                list.push(Encoder { name: name.to_string(), codec, hardware: true, ten_bit: codec != Codec::H264 && opens(1280, 720, true), max_width:0 });
+                list.push(Encoder { name: name.to_string(), codec, hardware: true, ten_bit: codec != Codec::H264 && opens(1280, 720, true), max_width: 0 });
             }
         }
     }
@@ -81,7 +85,8 @@ fn speed(gpu: &Gpu, name: &str, width: u32, height: u32, ten_bit: bool) -> Resul
     let mut c = Converter::new(gpu, (width, height), false, ten_bit, false, !hardware).map_err(|e| e.message())?;
     // Something to draw: coloured noise in blocks.
     let side = 256;
-    let noise: Vec<u8> = (0..side * side).flat_map(|n: u32| ((n / 8 % 32 * 73 ^ n / 2048 * 151).wrapping_mul(2_654_435_761) | 0xFF00_0000).to_le_bytes()).collect();
+    let noise: Vec<u8> =
+        (0..side * side).flat_map(|n: u32| ((n / 8 % 32 * 73 ^ n / 2048 * 151).wrapping_mul(2_654_435_761) | 0xFF00_0000).to_le_bytes()).collect();
     let t = gpu.filled(side, side, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, side * 4, &noise).map_err(|e| e.message())?;
     let mut pictures = e.pictures();
     let (begin, mut sent, mut got, mut bytes, mut first) = (now(), 0i64, 0, 0usize, 0);
@@ -119,15 +124,19 @@ fn speed(gpu: &Gpu, name: &str, width: u32, height: u32, ten_bit: bool) -> Resul
 
 /// Write only the requested settings, not the user's raw configuration.
 /// Do not include paths, identifiers, window handles, app names or tokens.
-fn settings(c:&Config)->String{
+fn settings(c: &Config) -> String {
     use replay_core::config::Target;
-    let v=&c.video;
-    let source=match &v.target{
-        Target::Auto=>"automatic",Target::Screen(_)=>"display",Target::Screens(_)=>"displays",Target::Window(_)=>"window",
-        Target::Region{..}=>"region",Target::Game=>"game",
+    let v = &c.video;
+    let source = match &v.target {
+        Target::Auto => "automatic",
+        Target::Screen(_) => "display",
+        Target::Screens(_) => "displays",
+        Target::Window(_) => "window",
+        Target::Region { .. } => "region",
+        Target::Game => "game",
     };
-    let r=&c.replay;
-    let a=&c.audio;
+    let r = &c.replay;
+    let a = &c.audio;
     serde_json::json!({
         "source":source,"size":v.size,"fit":v.fit,"fps":v.fps,"constant":v.constant,
         "codec":v.codec,"ten_bit":v.ten_bit,"hdr":v.hdr,"quality":v.quality,"mbps":v.mbps,
@@ -135,16 +144,23 @@ fn settings(c:&Config)->String{
         "replay":{"run":r.run,"seconds":r.seconds,"lead_in":r.lead_in,"keep":r.keep,"limit_gb":r.limit_gb},
         "audio":{"codec":a.codec,"kbps":a.kbps,"separate":a.separate,"gate":a.mic_gate,
             "tracks":a.tracks.iter().map(|t|(t.source,t.on,t.volume)).collect::<Vec<_>>()}
-    }).to_string()
+    })
+    .to_string()
 }
 
 pub fn report(c: &Config, mut progress: impl FnMut(&str)) -> String {
-    checked_report(c,|s|{progress(s);true}).unwrap_or_default()
+    checked_report(c, |s| {
+        progress(s);
+        true
+    })
+    .unwrap_or_default()
 }
 
 /// Stop between short probes. Never publish a partially completed report.
-pub fn checked_report(c:&Config, mut progress:impl FnMut(&str)->bool)->Option<String>{
-    if !progress("devices"){return None;}
+pub fn checked_report(c: &Config, mut progress: impl FnMut(&str) -> bool) -> Option<String> {
+    if !progress("devices") {
+        return None;
+    }
     // Without it Windows lists no sound devices.
     crate::keep_com();
     let mut r = String::new();
@@ -152,14 +168,21 @@ pub fn checked_report(c:&Config, mut progress:impl FnMut(&str)->bool)->Option<St
         let _ = writeln!(r, "{text}");
     };
     line(format!("RePlay {}, FFmpeg {}", env!("CARGO_PKG_VERSION"), replay_av::version()));
-    line(format!("Windows {}, {} threads, {} GB", windows_version(), std::thread::available_parallelism().map_or(0, |n| n.get()), (crate::total_memory() + (1 << 29)) >> 30));
+    line(format!(
+        "Windows {}, {} threads, {} GB",
+        windows_version(),
+        std::thread::available_parallelism().map_or(0, |n| n.get()),
+        (crate::total_memory() + (1 << 29)) >> 30
+    ));
     line(String::new());
     unsafe {
         if let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() {
             for n in 0.. {
                 let Ok(a) = f.EnumAdapters1(n) else { break };
                 let Ok(d) = a.GetDesc1() else { continue };
-                let driver = a.CheckInterfaceSupport(&IDXGIDevice::IID).map_or(String::new(), |v| format!(", driver {}.{}.{}.{}", v >> 48 & 0xFFFF, v >> 32 & 0xFFFF, v >> 16 & 0xFFFF, v & 0xFFFF));
+                let driver = a
+                    .CheckInterfaceSupport(&IDXGIDevice::IID)
+                    .map_or(String::new(), |v| format!(", driver {}.{}.{}.{}", v >> 48 & 0xFFFF, v >> 32 & 0xFFFF, v >> 16 & 0xFFFF, v & 0xFFFF));
                 line(format!("Card {n}: {} ({:04x}:{:04x}), {} MB{driver}", gpu::text(&d.Description), d.VendorId, d.DeviceId, d.DedicatedVideoMemory >> 20));
             }
         }
@@ -180,7 +203,9 @@ pub fn checked_report(c:&Config, mut progress:impl FnMut(&str)->bool)->Option<St
         return Some(r);
     };
     for method in [Method::Wgc, Method::Duplication] {
-        if !progress("screen"){return None;}
+        if !progress("screen") {
+            return None;
+        }
         let text = match Source::open(&gpu, Wanted::Screen(main), &Options { method, cursor: true, fps: 500.0, hdr: true }) {
             Ok(mut s) => {
                 let (Ok(stop), begin, mut pictures) = (Signal::new(true), now(), 0) else { continue };
@@ -204,7 +229,9 @@ pub fn checked_report(c:&Config, mut progress:impl FnMut(&str)->bool)->Option<St
             _ => &[(1920, 1080, false), (3840, 2160, true), (7680, 4320, false)],
         };
         for (w, h, ten) in sizes {
-            if !progress(name){return None;}
+            if !progress(name) {
+                return None;
+            }
             let result = speed(&gpu, name, *w, *h, *ten).unwrap_or_else(|e| format!("does not work: {e}"));
             line(format!("{name} {w}x{h}{}: {result}", if *ten { " 10 bit" } else { "" }));
         }
@@ -220,7 +247,17 @@ fn windows_version() -> String {
     use windows::core::{PCWSTR, w};
     let read = |name: PCWSTR| {
         let (mut text, mut size) = ([0u16; 64], 128u32);
-        let found = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"), name, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr() as _), Some(&mut size)) };
+        let found = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+                name,
+                RRF_RT_REG_SZ,
+                None,
+                Some(text.as_mut_ptr() as _),
+                Some(&mut size),
+            )
+        };
         if found.is_ok() { gpu::text(&text) } else { String::new() }
     };
     format!("{} {} ({})", read(w!("EditionID")), read(w!("DisplayVersion")), read(w!("CurrentBuildNumber")))
@@ -231,22 +268,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reports_leave_private_settings_out_and_can_be_cancelled(){
+    fn reports_leave_private_settings_out_and_can_be_cancelled() {
         use replay_core::config::Target;
-        let private="private-example-93";
-        let mut c=Config::default();
-        c.video.target=Target::Screen(private.into());
-        c.video.encoder=private.into();
-        c.replay.folder=Some(private.into());
-        c.output.folder=private.into();
-        c.audio.tracks[0].app=private.into();
-        c.audio.tracks[0].device=private.into();
-        let text=settings(&c);
+        let private = "private-example-93";
+        let mut c = Config::default();
+        c.video.target = Target::Screen(private.into());
+        c.video.encoder = private.into();
+        c.replay.folder = Some(private.into());
+        c.output.folder = private.into();
+        c.audio.tracks[0].app = private.into();
+        c.audio.tracks[0].device = private.into();
+        let text = settings(&c);
         assert!(!text.contains(private));
         assert!(text.contains("display") && text.contains("fps"));
-        let mut called=0;
-        assert!(checked_report(&c,|what|{called+=1;assert_eq!(what,"devices");false}).is_none());
-        assert_eq!(called,1);
+        let mut called = 0;
+        assert!(
+            checked_report(&c, |what| {
+                called += 1;
+                assert_eq!(what, "devices");
+                false
+            })
+            .is_none()
+        );
+        assert_eq!(called, 1);
     }
 
     #[test]
@@ -258,8 +302,11 @@ mod tests {
         // a failure of the report. Still require the software fallback to encode.
         let fallback = text.lines().find(|s| s.starts_with("h264_mf 1280x720: ")).unwrap();
         assert!(fallback.contains(" FPS") && !fallback.contains("does not work"), "{fallback}");
-        assert!(text.lines().filter(|s| s.contains("_nvenc ") || s.contains("_amf ") || s.contains("_qsv "))
-            .all(|s| s.contains(" FPS") || s.contains("does not work: ")));
+        assert!(
+            text.lines()
+                .filter(|s| s.contains("_nvenc ") || s.contains("_amf ") || s.contains("_qsv "))
+                .all(|s| s.contains(" FPS") || s.contains("does not work: "))
+        );
         // The thread of this test has never heard of COM before the report, as the one behind the button.
         assert!(text.contains(&format!("Sound: {} outputs, {} microphones", sound::devices(false).len(), sound::devices(true).len())));
         let (_, list) = encoders(gpu::main_monitor());

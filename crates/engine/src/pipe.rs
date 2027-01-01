@@ -53,7 +53,8 @@ impl Server {
 
     unsafe fn instance(&self, first: bool) -> Result<HANDLE> {
         unsafe {
-            let about = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.rights.0, bInheritHandle: false.into() };
+            let about =
+                SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.rights.0, bInheritHandle: false.into() };
             let mut mode = PIPE_ACCESS_DUPLEX;
             if first {
                 mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;

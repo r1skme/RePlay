@@ -13,7 +13,8 @@ fn main() {
     let source = Path::new(&out).join("replay.rc");
     let object = Path::new(&out).join("replay-resources.o");
     let text = format!(
-        r#"1 ICON "{assets}/replay.ico"
+        r#"#pragma code_page(65001)
+1 ICON "{assets}/replay.ico"
 1 24 "{assets}/replay.manifest"
 1 VERSIONINFO
 FILEVERSION {numbers}
@@ -44,9 +45,8 @@ END
     std::fs::write(&source, text).unwrap();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let object = Path::new(&out).join("replay.res");
-        let status = Command::new("rc.exe")
-            .args(["/nologo", "/fo"]).arg(&object).arg(&source)
-            .status().expect("Add the x64 Windows SDK bin directory to PATH (rc.exe)");
+        let status =
+            Command::new("rc.exe").args(["/nologo", "/fo"]).arg(&object).arg(&source).status().expect("Add the x64 Windows SDK bin directory to PATH (rc.exe)");
         assert!(status.success(), "Could not compile the Windows manifest and icon");
         println!("cargo:rustc-link-arg-bins={}", object.display());
         return;

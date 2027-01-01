@@ -4,7 +4,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) struct Placement {
     index: usize,
-    time:f64,
+    time: f64,
     bounds: [f32; 4],
     size: [f32; 2],
     handle: Option<usize>,
@@ -15,7 +15,7 @@ impl Placement {
         let [x, y, w, h] = self.bounds;
         let mut centre = [x + 0.5 * w, y + 0.5 * h];
         let mut guides = [false; 2];
-        let mut key=g.pose(self.time);
+        let mut key = g.pose(self.time);
         if let Some(corner) = self.handle {
             let sign = [if corner & 1 == 0 { -1. } else { 1. }, if corner & 2 == 0 { -1. } else { 1. }];
             let anchor = [centre[0] - sign[0] * w / 2., centre[1] - sign[1] * h / 2.];
@@ -47,7 +47,7 @@ impl Placement {
                 }
             }
         }
-        key.centre=centre;
+        key.centre = centre;
         g.set_pose(key);
         guides
     }
@@ -96,14 +96,14 @@ impl Editor {
         }
         if let Some((index, handle, bounds)) = grab {
             self.pause();
-            if self.graphics[index].limit_at(time){
-                self.warning=Some(keyframes::limit().into());
-                ui.s.again=true;
+            if self.graphics[index].limit_at(time) {
+                self.warning = Some(keyframes::limit().into());
+                ui.s.again = true;
                 return true;
             }
             self.gesture = Some(self.snapshot());
             self.selected_layer = index;
-            self.moving_layer = Some(Placement { index, handle, bounds,time, size: self.graphics[index].pose(time).size });
+            self.moving_layer = Some(Placement { index, handle, bounds, time, size: self.graphics[index].pose(time).size });
             ui.s.again = true;
         }
         let Some(placement) = self.moving_layer else {
@@ -139,7 +139,7 @@ mod tests {
         let bounds = [0.3, 0.4, 0.4, 0.2];
         let mut g = Graphic::new(GraphicKind::Mask, 0., 2.);
         for j in 0..4 {
-            let placement = Placement { index: 0,time:0.,bounds, size: [0.4, 0.2], handle: Some(j) };
+            let placement = Placement { index: 0, time: 0., bounds, size: [0.4, 0.2], handle: Some(j) };
             let dx = if j & 1 == 0 { -0.1 } else { 0.1 };
             let dy = if j & 2 == 0 { -0.1 } else { 0.1 };
             placement.update(&mut g, [dx, dy], [1000., 500.], true);
@@ -147,7 +147,7 @@ mod tests {
             assert!((g.centre[0] - 0.5 - dx / 2.).abs() < 0.0001);
             assert!((g.centre[1] - 0.5 - dy / 2.).abs() < 0.0001);
         }
-        let placement = Placement { index: 0,time:0.,bounds, size: [0.4, 0.2], handle: None };
+        let placement = Placement { index: 0, time: 0., bounds, size: [0.4, 0.2], handle: None };
         assert_eq!(placement.update(&mut g, [0.003, 0.1], [1000., 500.], true), [true, false]);
         assert_eq!(g.centre, [0.5, 0.6]);
         assert_eq!(placement.update(&mut g, [0.003, 0.1], [1000., 500.], false), [false, false]);

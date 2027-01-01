@@ -4,7 +4,7 @@ use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-use std::{rc::Rc, cell::Cell};
+use std::{cell::Cell, rc::Rc};
 
 struct Pinned {
     shot: Rc<Shot>,
@@ -47,14 +47,29 @@ impl App for Pinned {
                     if ui.button(id("pin", 1), info, &zoom, None, Kind::Ghost) {
                         reset = true;
                     }
-                    ui.tip(id("zoom", 1), Touch { hot: info.has(ui.i.mouse), ..Default::default() }, info, tr("Колесо — масштаб, 0 — сброс", "Wheel to zoom, 0 to reset"));
+                    ui.tip(
+                        id("zoom", 1),
+                        Touch { hot: info.has(ui.i.mouse), ..Default::default() },
+                        info,
+                        tr("Колесо — масштаб, 0 — сброс", "Wheel to zoom, 0 to reset"),
+                    );
                     let info = bar.take_left(66.);
                     if ui.button(id("pin", 2), info, &alpha, Some('\u{e793}'), Kind::Ghost) {
                         opacity = if opacity > 40. { opacity - 20. } else { 100. };
                     }
-                    ui.tip(id("alpha", 2), Touch { hot: info.has(ui.i.mouse), ..Default::default() }, info, tr("Непрозрачность · Ctrl + колесо", "Opacity · Ctrl + wheel"));
+                    ui.tip(
+                        id("alpha", 2),
+                        Touch { hot: info.has(ui.i.mouse), ..Default::default() },
+                        info,
+                        tr("Непрозрачность · Ctrl + колесо", "Opacity · Ctrl + wheel"),
+                    );
                 }
-                compact |= ui.icon_button(id("pin", 3), bar.take_left(31.), if self.expanded.is_some() {'\u{e740}'} else {'\u{e73f}'}, tr("Миниатюра · Пробел", "Thumbnail · Space"));
+                compact |= ui.icon_button(
+                    id("pin", 3),
+                    bar.take_left(31.),
+                    if self.expanded.is_some() { '\u{e740}' } else { '\u{e73f}' },
+                    tr("Миниатюра · Пробел", "Thumbnail · Space"),
+                );
                 edit |= ui.icon_button(id("pin", 4), bar.take_left(31.), '\u{e70f}', tr("Редактировать · E", "Edit · E"));
                 close |= ui.icon_button(id("pin", 5), bar, '\u{e711}', tr("Закрыть · Esc", "Close · Esc"));
             }
@@ -112,7 +127,8 @@ pub fn pin(shot: Shot) -> Result<(), String> {
     let look = Look { class: "RePlayPinned", title: "RePlay".into(), size: (0., 0.), smallest: (0., 0.), resizable: false, cover: Some((x, y, w, h)) };
     let edit = Rc::new(Cell::new(false));
     let shot = Rc::new(shot);
-    window::run(look, |waker| Box::new(Pinned { shot: shot.clone(), scale, opacity: 100., expanded: None, edit: edit.clone(), waker, image: None })).map_err(|e| e.message())?;
+    window::run(look, |waker| Box::new(Pinned { shot: shot.clone(), scale, opacity: 100., expanded: None, edit: edit.clone(), waker, image: None }))
+        .map_err(|e| e.message())?;
     if edit.get() {
         let source = Rc::into_inner(shot).ok_or_else(|| tr("Снимок всё ещё занят", "Image still in use").to_owned())?;
         super::run(source, tr("Снимок", "Screenshot").into())?;
@@ -125,9 +141,9 @@ pub fn pin(shot: Shot) -> Result<(), String> {
 fn use_original_when_opening_a_translucent_thumbnail() {
     let mut stage = window::Stage::new((700., 300.), 1.).unwrap();
     stage.bare = true;
-    let shot = Rc::new(Shot {width:700, height:300, pixels: vec![235; 700*300*4]});
+    let shot = Rc::new(Shot { width: 700, height: 300, pixels: vec![235; 700 * 300 * 4] });
     let edit = Rc::new(Cell::new(false));
-    let mut p = Pinned { shot:shot.clone(), scale:1., opacity:100., expanded:None, edit:edit.clone(), waker:Waker::NONE, image:None };
+    let mut p = Pinned { shot: shot.clone(), scale: 1., opacity: 100., expanded: None, edit: edit.clone(), waker: Waker::NONE, image: None };
     stage.point(&mut p, 90., 120.);
     stage.input.ctrl = true;
     stage.input.wheel = -5.;
@@ -135,9 +151,9 @@ fn use_original_when_opening_a_translucent_thumbnail() {
     stage.input.ctrl = false;
     assert_eq!((p.opacity, p.scale), (50., 1.));
     stage.key(&mut p, VK_SPACE, false);
-    assert_eq!(p.scale, 164./700.);
+    assert_eq!(p.scale, 164. / 700.);
     stage.key(&mut p, VK_SPACE, false);
-    assert_eq!(p.scale,1.);
+    assert_eq!(p.scale, 1.);
     stage.input.wheel = -2.;
     stage.frame(&mut p);
     assert!(p.scale < 1.);
@@ -145,6 +161,6 @@ fn use_original_when_opening_a_translucent_thumbnail() {
     assert!(edit.get());
     drop(p);
     let source = Rc::into_inner(shot).unwrap();
-    assert_eq!((source.width,source.height),(700,300));
+    assert_eq!((source.width, source.height), (700, 300));
     assert!(source.pixels.iter().all(|p| *p == 235));
 }

@@ -77,7 +77,9 @@ pub(super) fn bar(ui: &mut Ui, s: &mut Shared, x: f32) {
         ui.c.stroke(r, 6., 1., ink);
     }
     ui.c.icon(rect(r.x + 6., r.y, 22., r.h), icon, Style::Icon, ink);
-    if r.w>60.{ui.c.text(rect(r.x + 33., r.y, r.w - 56., r.h), &label, Style::SmallStrong, t.text, Align::Left);}
+    if r.w > 60. {
+        ui.c.text(rect(r.x + 33., r.y, r.w - 56., r.h), &label, Style::SmallStrong, t.text, Align::Left);
+    }
     ui.c.icon(rect(r.right() - 20., r.y, 12., r.h), '\u{E70D}', Style::Icon, t.muted);
     if let Some(part) = progress {
         ui.c.fill(rect(r.x + 7., r.bottom() - 2., (r.w - 14.) * part as f32, 2.), 1., ink);

@@ -35,7 +35,14 @@ pub(crate) fn matches(query: &str) -> Vec<Hit> {
         }
     };
     entry(Video, "target", false, "Экран или окно игры", "Screen or game window", "снимать источник монитор видео screen capture display monitor");
-    entry(Video, "select source", false, "Запись области или окна", "Record an area or window", "фрагмент выделение кадр часть экрана источник регион source crop region display application");
+    entry(
+        Video,
+        "select source",
+        false,
+        "Запись области или окна",
+        "Record an area or window",
+        "фрагмент выделение кадр часть экрана источник регион source crop region display application",
+    );
     entry(Video, "size", false, "Разрешение видео", "Video resolution", "размер 4k 8k 16k 1080p 1440p ширина высота размер кадра size");
     entry(Video, "fps", false, "Частота кадров", "Frame rate", "кадров в секунду фпс fps 30 60 120 144 240 500 видео");
     entry(Video, "quality", false, "Качество и битрейт", "Quality and bitrate", "видео мбит качество сжатие mbps video recording");
@@ -54,7 +61,7 @@ pub(crate) fn matches(query: &str) -> Vec<Hit> {
     entry(Replay, "length", false, "Длительность повтора", "Replay length", "буфер секунды минуты клип длительность сохранить replay buffer 24 часа");
     entry(Replay, "run", false, "Когда работает повтор", "When replay runs", "автоматически ручной фон всегда только в игре automatic background game");
     entry(Replay, "short", false, "Вторая клавиша сохранения", "Second save shortcut", "короткий повтор буфер быстрый последние short clip");
-    entry(Replay,"lead",true,"Предзапись","Pre-roll","начинать раньше до нажатия lead");
+    entry(Replay, "lead", true, "Предзапись", "Pre-roll", "начинать раньше до нажатия lead");
     entry(
         Replay,
         "keep",
@@ -71,12 +78,26 @@ pub(crate) fn matches(query: &str) -> Vec<Hit> {
         "Audio sources and levels",
         "микрофон голос чат программы игра звук системы discord mic volume devices устройство наушники",
     );
-    entry(Sound, "sound mode", false, "Звук игры или окна", "Game or window audio", "только приложение вкладка звук игры режим process loopback game audio window app");
+    entry(
+        Sound,
+        "sound mode",
+        false,
+        "Звук игры или окна",
+        "Game or window audio",
+        "только приложение вкладка звук игры режим process loopback game audio window app",
+    );
     entry(Sound, "separate", false, "Звуковые дорожки", "Audio tracks", "раздельные микс separate tracks дорожка голос");
     entry(Sound, "gate", false, "Шум микрофона", "Microphone noise", "фильтр шумоподавление mic noise gate");
     entry(Sound, "sound codec", true, "Аудиокодек и качество", "Audio codec and quality", "звук аудио битрейт aac wav lossless flac pcm кбит");
     entry(Shots, "shot action", false, "Действие после снимка", "After capture", "скриншот editor редактор сохранить папка буфер обмена clipboard copy sharex");
-    entry(Shots, "shot hotkeys",false,"Линейка, палитра и снимки","Ruler, colour and screenshot tools","hex контраст пипетка цвет rgb ruler contrast picker scrolling прокрутка qr ocr горячие клавиши снимок");
+    entry(
+        Shots,
+        "shot hotkeys",
+        false,
+        "Линейка, палитра и снимки",
+        "Ruler, colour and screenshot tools",
+        "hex контраст пипетка цвет rgb ruler contrast picker scrolling прокрутка qr ocr горячие клавиши снимок",
+    );
     entry(Shots, "shot format", false, "Формат скриншота и курсор", "Screenshot format and cursor", "jpeg jpg png снимок картинка указатель");
     entry(Files, "folder", false, "Папка записей и скриншотов", "Save location", "сохранить путь файлы папка клипы каталог видео записи folder path clips");
     entry(Files, "container", false, "Формат видео", "Video file format", "контейнер mp4 mkv mov");
@@ -103,19 +124,21 @@ pub(crate) fn matches(query: &str) -> Vec<Hit> {
         "Recording diagnostics",
         "нагрузка потеря кадров ошибки отчет видеокарта диагностика тест test gpu support",
     );
-    entry(General,"drafts",false,"Черновики монтажа","Editor recovery","автосохранение проект сохранить черновик восстановление drafts autosave project");
+    entry(General, "drafts", false, "Черновики монтажа", "Editor recovery", "автосохранение проект сохранить черновик восстановление drafts autosave project");
     results
 }
 
 impl Settings {
-    pub(crate) fn reveal_key(&mut self,action:Action){
+    pub(crate) fn reveal_key(&mut self, action: Action) {
         self.select(Section::Keys);
-        self.seek=Action::ALL.iter().position(|a|*a==action).map(|n|id("key",n));
+        self.seek = Action::ALL.iter().position(|a| *a == action).map(|n| id("key", n));
     }
-    pub(crate) fn reveal(&mut self,hit:Hit){
+    pub(crate) fn reveal(&mut self, hit: Hit) {
         self.select(hit.section);
-        if hit.advanced{self.details[hit.section as usize]=true;}
-        self.seek=Some(hit.target);
+        if hit.advanced {
+            self.details[hit.section as usize] = true;
+        }
+        self.seek = Some(hit.target);
     }
     pub(crate) fn select(&mut self, section: Section) {
         self.section = section;
@@ -173,16 +196,18 @@ impl Settings {
                 ui.s.again = true;
             }
         }
-        if side.h>510.{
-            let help=rect(side.x+12.,side.bottom()-88.,side.w-24.,35.);
-            let t0=ui.control(id("settings reference",0),help);
-            if t0.hot||t0.focused{ui.c.fill(help,7.,t.raised);}
-            ui.c.icon(rect(help.x+12.,help.y,20.,help.h),'\u{e897}',Style::Icon,t.muted);
-            ui.text(rect(help.x+41.,help.y,108.,help.h),tr("Справка","Help"),Style::Body,t.muted);
-            ui.c.text(help.pad(13.,0.),"F1",Style::Small,t.muted,Align::Right);
-            if t0.clicked{
+        if side.h > 510. {
+            let help = rect(side.x + 12., side.bottom() - 88., side.w - 24., 35.);
+            let t0 = ui.control(id("settings reference", 0), help);
+            if t0.hot || t0.focused {
+                ui.c.fill(help, 7., t.raised);
+            }
+            ui.c.icon(rect(help.x + 12., help.y, 20., help.h), '\u{e897}', Style::Icon, t.muted);
+            ui.text(rect(help.x + 41., help.y, 108., help.h), tr("Справка", "Help"), Style::Body, t.muted);
+            ui.c.text(help.pad(13., 0.), "F1", Style::Small, t.muted, Align::Right);
+            if t0.clicked {
                 self.stop_waiting(s);
-                s.dialog=Some(Dialog::Reference(usize::from(self.section==Section::Shots)));
+                s.dialog = Some(Dialog::Reference(usize::from(self.section == Section::Shots)));
             }
         }
         if side.h > 510. {
@@ -205,7 +230,7 @@ impl Settings {
         for (n, hit) in found.into_iter().enumerate() {
             let r = rect(x, y + 52. + n as f32 * 58., w, 54.);
             let t = ui.control(id("settings hit", n), r);
-            let (_,icon,name)=sections()[hit.section as usize];
+            let (_, icon, name) = sections()[hit.section as usize];
             ui.c.fill(r, 7., if t.hot || t.focused { ui.t.raised } else { ui.t.panel });
             ui.c.icon(rect(x + 12., r.y, 24., r.h), icon, Style::Icon, ui.t.accent_text);
             ui.text(rect(x + 52., r.y, w - 271., r.h), hit.label, Style::Strong, ui.t.text);

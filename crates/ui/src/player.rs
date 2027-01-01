@@ -18,7 +18,7 @@ const RATE: u32 = replay_av::RATE;
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Mix {
-    pub cues:Vec<replay_av::dub::Cue>,
+    pub cues: Vec<replay_av::dub::Cue>,
     pub levels: std::collections::HashMap<std::path::PathBuf, Vec<f32>>,
     pub fade: f64,
     pub joins: replay_av::effects::Joins,
@@ -38,7 +38,7 @@ pub enum Cmd {
     Parts(Vec<Part>, f64, u64),
     Gains(Arc<Mix>),
     /// Position, exact (false during a drag), view revision.
-    Seek(f64,bool,u64),
+    Seek(f64, bool, u64),
     Play(bool),
     /// The largest size that pictures are shown in.
     Size(u32, u32),
@@ -47,7 +47,7 @@ pub enum Cmd {
 #[derive(Default)]
 pub struct View {
     revision: u64,
-    duration:f64,
+    duration: f64,
     pub picture: Option<(u32, u32, Vec<u8>)>,
     /// Seconds of the montage.
     pub time: f64,
@@ -131,7 +131,7 @@ impl Player {
     pub fn set_parts(&self, parts: Vec<Part>, time: f64) {
         let mut view = self.view.lock().unwrap();
         view.revision = view.revision.wrapping_add(1);
-        view.duration=length(&parts);
+        view.duration = length(&parts);
         view.time = time.clamp(0., view.duration);
         view.playing = false;
         view.picture = None;
@@ -139,17 +139,21 @@ impl Player {
         self.tell(Cmd::Parts(parts, view.time, view.revision));
     }
 
-    pub fn seek(&self,time:f64){self.position(time,true);}
-    pub fn drag(&self,time:f64){self.position(time,false);}
+    pub fn seek(&self, time: f64) {
+        self.position(time, true);
+    }
+    pub fn drag(&self, time: f64) {
+        self.position(time, false);
+    }
 
     /// The user's next edit can arrive before decoding completes. Move the
     /// playhead now and reject frames from older seeks or project revisions.
-    fn position(&self,time:f64,exact:bool){
-        let mut view=self.view.lock().unwrap();
-        view.revision=view.revision.wrapping_add(1);
-        view.time=time.clamp(0.,view.duration);
-        view.picture=None;
-        let cmd=Cmd::Seek(view.time,exact,view.revision);
+    fn position(&self, time: f64, exact: bool) {
+        let mut view = self.view.lock().unwrap();
+        view.revision = view.revision.wrapping_add(1);
+        view.time = time.clamp(0., view.duration);
+        view.picture = None;
+        let cmd = Cmd::Seek(view.time, exact, view.revision);
         drop(view);
         self.tell(cmd);
     }
@@ -244,11 +248,13 @@ impl Work {
             for c in list {
                 match c {
                     Cmd::Shutdown => return,
-                    Cmd::Release=>{
-                        play=false;
-                        if let Some((t,_))=go.take(){self.time=t;}
-                        self.open=None;
-                        self.gpu=None;
+                    Cmd::Release => {
+                        play = false;
+                        if let Some((t, _)) = go.take() {
+                            self.time = t;
+                        }
+                        self.open = None;
+                        self.gpu = None;
                     }
                     Cmd::Parts(p, t, revision) => {
                         self.revision = revision;
@@ -256,9 +262,9 @@ impl Work {
                         go = Some((t, true));
                     }
                     Cmd::Gains(g) => *self.gains.lock().unwrap() = g,
-                    Cmd::Seek(t,exact,revision)=>{
-                        self.revision=revision;
-                        go=Some((t,exact));
+                    Cmd::Seek(t, exact, revision) => {
+                        self.revision = revision;
+                        go = Some((t, exact));
                     }
                     Cmd::Play(on) => play = on,
                     Cmd::Size(w, h) => {
@@ -340,8 +346,8 @@ impl Work {
             return Ok(());
         };
         let path = self.parts[n].path.clone();
-        let at=self.parts[n].picture_time(at);
-        let exact=exact || self.parts[n].hold.is_some();
+        let at = self.parts[n].picture_time(at);
+        let exact = exact || self.parts[n].hold.is_some();
         let p = self.preview(&path)?;
         let shown = if exact {
             let mut alive = || {
@@ -373,7 +379,7 @@ impl Work {
         let speaker = Speaker::start(self.parts.clone(), self.time, self.gains.clone(), stop);
         let mut clock = Clock { from: self.time, begun: Instant::now(), shift: 0.0 };
         let mut next = self.time;
-        let mut held=None;
+        let mut held = None;
         let mut coming = self.prepare(n + 1);
         loop {
             while let Ok(c) = commands.try_recv() {
@@ -414,22 +420,24 @@ impl Work {
             }
             let path = self.parts[n].path.clone();
             let speed = self.parts[n].speed;
-            let at=self.parts[n].picture_time(at);
+            let at = self.parts[n].picture_time(at);
             // Update overlays and the playhead without decoding and
             // transferring the same still to the UI 60 times per second.
-            let repeat=held==Some(n);
-            let shown=if repeat{None}else{self.preview(&path)?.at(at,&mut ||true)?};
-            held=self.parts[n].hold.filter(|_|repeat||shown.is_some()).map(|_|n);
+            let repeat = held == Some(n);
+            let shown = if repeat { None } else { self.preview(&path)?.at(at, &mut || true)? };
+            held = self.parts[n].hold.filter(|_| repeat || shown.is_some()).map(|_| n);
             let wait = next - clock.now(speaker.as_ref());
             if wait > 0.0 {
                 std::thread::sleep(Duration::from_secs_f64(wait.min(0.5)));
             }
             if let Some(s) = shown {
                 self.show(s, next);
-            }else if repeat{
-                self.time=next;
-                let mut v=self.view.lock().unwrap();
-                if v.revision==self.revision{v.time=next;}
+            } else if repeat {
+                self.time = next;
+                let mut v = self.view.lock().unwrap();
+                if v.revision == self.revision {
+                    v.time = next;
+                }
                 drop(v);
                 self.waker.wake();
             }
@@ -596,7 +604,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
         let mut done: f64 = parts[..n].iter().map(Part::seconds).sum();
         let mut volumes = gains.lock().unwrap().clone();
         let mut source = PartSound::part(&parts[n], at, volumes.at(&parts[n])).map_err(words)?;
-        let mut dub=replay_av::dub::Mixer::default();
+        let mut dub = replay_av::dub::Mixer::default();
         let mut written = 0i64;
         let mut stream = OutputStream(client.clone(), false);
         let total = ((length(parts) - from).max(0.0) * RATE as f64).round() as i64;
@@ -636,14 +644,15 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
             if count == 0 || count > free || sound.len() % 2 != 0 {
                 return Err("invalid preview block".into());
             }
-            let origin=(from*RATE as f64).round() as i64;
-            if !volumes.joins.empty(){
-                for (n,frame) in sound.chunks_exact_mut(2).enumerate(){
-                    let dip=volumes.joins.level(from+(written+n as i64) as f64/RATE as f64);
-                    frame[0]*=dip;frame[1]*=dip;
+            let origin = (from * RATE as f64).round() as i64;
+            if !volumes.joins.empty() {
+                for (n, frame) in sound.chunks_exact_mut(2).enumerate() {
+                    let dip = volumes.joins.level(from + (written + n as i64) as f64 / RATE as f64);
+                    frame[0] *= dip;
+                    frame[1] *= dip;
                 }
             }
-            dub.mix(&volumes.cues,origin+written,origin+total,&mut sound).map_err(words)?;
+            dub.mix(&volumes.cues, origin + written, origin + total, &mut sound).map_err(words)?;
             let to = render.GetBuffer(count).map_err(text)? as *mut f32;
             for (i, s) in sound.iter().enumerate() {
                 let index = written + (i / 2) as i64;
@@ -697,7 +706,7 @@ mod tests {
         for _ in 0..500 {
             playback.command(&Cmd::Play(true));
             let first = playback.attach().unwrap();
-            playback.command(&Cmd::Seek(0.5,true,1));
+            playback.command(&Cmd::Seek(0.5, true, 1));
             assert!(first.load(Ordering::Acquire));
             let moved = playback.attach().unwrap();
             playback.command(&Cmd::Size(320, 180));
@@ -737,7 +746,7 @@ mod tests {
 
     #[test]
     fn moments_are_found_in_their_parts() {
-        let part = |from, to, speed| Part { hold:None, path: "a".into(), from, to, speed };
+        let part = |from, to, speed| Part { hold: None, path: "a".into(), from, to, speed };
         let parts = [part(10.0, 12.0, 1.0), part(20.0, 21.0, 0.5), part(5.0, 6.0, 1.0)];
         assert_eq!(length(&parts), 5.0);
         assert_eq!(locate(&parts, 1.5), Some((0, 11.5)));

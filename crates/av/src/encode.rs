@@ -147,13 +147,15 @@ impl Wish {
     /// Simultaneous displays on the same adapter share encoder capacity.
     /// Preserve the per-file size, bitrate and target quality. Only adjust
     /// the work spent on compression when the combined load is substantial.
-    pub fn share_adapter(&mut self, other_pixels_per_frame:u64){
-        let combined=self.pixels_per_second()+other_pixels_per_frame as f64*self.rate();
-        if other_pixels_per_frame==0 || self.offline{return;}
-        self.faster+=self.speed_for(combined).saturating_sub(self.speed());
+    pub fn share_adapter(&mut self, other_pixels_per_frame: u64) {
+        let combined = self.pixels_per_second() + other_pixels_per_frame as f64 * self.rate();
+        if other_pixels_per_frame == 0 || self.offline {
+            return;
+        }
+        self.faster += self.speed_for(combined).saturating_sub(self.speed());
     }
 
-    fn speed_for(&self, rate:f64) -> u32 {
+    fn speed_for(&self, rate: f64) -> u32 {
         let base = match rate / 1e6 {
             p if p <= 260.0 => 1,
             p if p <= 520.0 => 2,
@@ -317,7 +319,9 @@ impl VideoEncoder {
                     let intel = name.ends_with("_qsv");
                     let device = d3d11_device(device)?;
                     let frames = Shared((a().av_hwframe_ctx_alloc)(device.0));
-                    if frames.0.is_null() { return Err(Error::new("encoder frame allocation failed")); }
+                    if frames.0.is_null() {
+                        return Err(Error::new("encoder frame allocation failed"));
+                    }
                     let f = &mut *((*frames.0).data as *mut AVHWFramesContext);
                     (f.format, f.sw_format, f.width, f.height) = (AV_PIX_FMT_D3D11, memory, x.width, x.height);
                     // Without a fixed size every picture is a texture of its own, which every driver can draw on.
@@ -373,11 +377,7 @@ impl VideoEncoder {
         x.max_b_frames = 0;
         let async_depth = if w.offline { 8 } else { ((rate / 20.0) as u32).clamp(3, 16) };
         self.delay = async_depth;
-        let speed = if w.offline && !matches!(w.quality, Quality::Max | Quality::Lossless) {
-            w.speed().max(3)
-        } else {
-            w.speed()
-        };
+        let speed = if w.offline && !matches!(w.quality, Quality::Max | Quality::Lossless) { w.speed().max(3) } else { w.speed() };
         let name = self.name.clone();
         if name.ends_with("_nvenc") {
             self.set("preset", ["p6", "p5", "p4", "p3", "p2", "p1", "p1"][speed as usize]);
@@ -539,7 +539,8 @@ impl VideoEncoder {
     /// What a file needs to know. Some encoders only tell with their first keyframe.
     pub fn stream(&self, first: Option<&[u8]>) -> Stream {
         let x = unsafe { &*self.ctx };
-        let mut extradata = if x.extradata_size > 0 { unsafe { std::slice::from_raw_parts(x.extradata, x.extradata_size as usize).to_vec() } } else { Vec::new() };
+        let mut extradata =
+            if x.extradata_size > 0 { unsafe { std::slice::from_raw_parts(x.extradata, x.extradata_size as usize).to_vec() } } else { Vec::new() };
         if extradata.is_empty()
             && let Some(data) = first
         {
@@ -617,8 +618,8 @@ unsafe impl Send for SoundEncoder {}
 
 pub const RATE: u32 = 48_000;
 
-fn limited(sample:f32) -> f32 {
-    if sample.is_finite() { sample.clamp(-1.,1.) } else { 0. }
+fn limited(sample: f32) -> f32 {
+    if sample.is_finite() { sample.clamp(-1., 1.) } else { 0. }
 }
 
 impl SoundEncoder {
@@ -635,7 +636,9 @@ impl SoundEncoder {
                 return Err(Error::new(format!("FFmpeg has no {name:?}")));
             }
             let ctx = (a().avcodec_alloc_context3)(found);
-            if ctx.is_null() { return Err(Error::new("audio encoder allocation failed")); }
+            if ctx.is_null() {
+                return Err(Error::new("audio encoder allocation failed"));
+            }
             let mut e = SoundEncoder { ctx, frame: Frame::empty()?, packet: Pack::new()?, rest: Vec::new(), size: 1024, next: start, codec, kbps };
             let x = &mut *ctx;
             (x.sample_fmt, x.sample_rate, x.time_base) = (format, RATE as i32, q(1, RATE as i32));
@@ -748,25 +751,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn simultaneous_streams_share_a_speed_budget_only_under_load(){
-        let pixels=2560*1440;
-        let mut w=Wish{width:1440,height:2560,vendor:NVIDIA,..Default::default()};
-        let mut modest=Wish::default();
-        modest.share_adapter(1920*1080);
-        assert_eq!(modest,Wish::default());
+    fn simultaneous_streams_share_a_speed_budget_only_under_load() {
+        let pixels = 2560 * 1440;
+        let mut w = Wish { width: 1440, height: 2560, vendor: NVIDIA, ..Default::default() };
+        let mut modest = Wish::default();
+        modest.share_adapter(1920 * 1080);
+        assert_eq!(modest, Wish::default());
         w.share_adapter(pixels);
-        assert_eq!(w.speed(),2);
-        w.faster=0;
-        w.fps=(120,1);
-        let bits=w.limit(Codec::H264);
-        assert_eq!(w.speed(),2);
+        assert_eq!(w.speed(), 2);
+        w.faster = 0;
+        w.fps = (120, 1);
+        let bits = w.limit(Codec::H264);
+        assert_eq!(w.speed(), 2);
         w.share_adapter(pixels);
-        assert_eq!(w.speed(),4);
-        assert_eq!(w.limit(Codec::H264),bits);
-        assert_eq!((w.width,w.height,w.fps,w.quality),(1440,2560,(120,1),Quality::High));
-        let mut single=Wish{width:3840,height:2160,fps:(120,1),..Default::default()};
+        assert_eq!(w.speed(), 4);
+        assert_eq!(w.limit(Codec::H264), bits);
+        assert_eq!((w.width, w.height, w.fps, w.quality), (1440, 2560, (120, 1), Quality::High));
+        let mut single = Wish { width: 3840, height: 2160, fps: (120, 1), ..Default::default() };
         single.share_adapter(0);
-        assert_eq!(single.faster,0);
+        assert_eq!(single.faster, 0);
     }
 
     #[test]

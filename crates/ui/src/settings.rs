@@ -173,24 +173,49 @@ impl<'u, 'c> Form<'u, 'c> {
     }
 }
 
-pub fn lengths()->Vec<(u32,String)>{
-    lengths_up_to(LONGEST_REPLAY,0)
+pub fn lengths() -> Vec<(u32, String)> {
+    lengths_up_to(LONGEST_REPLAY, 0)
 }
 
 /// The buffer picker, second shortcut and Save menu all use the same
 /// durations. A previously configured custom span stays selectable.
-pub fn lengths_up_to(max:u32,current:u32)->Vec<(u32,String)>{
-    let mut times=vec![5,10,15,20,30,45,60,90,120,180,300,600,900,1200,1800,2700,3600,2*3600,4*3600,8*3600,12*3600,LONGEST_REPLAY,max,current];
+pub fn lengths_up_to(max: u32, current: u32) -> Vec<(u32, String)> {
+    let mut times = vec![
+        5,
+        10,
+        15,
+        20,
+        30,
+        45,
+        60,
+        90,
+        120,
+        180,
+        300,
+        600,
+        900,
+        1200,
+        1800,
+        2700,
+        3600,
+        2 * 3600,
+        4 * 3600,
+        8 * 3600,
+        12 * 3600,
+        LONGEST_REPLAY,
+        max,
+        current,
+    ];
     times.sort_unstable();
     times.dedup();
-    times.into_iter().filter(|n|(5..=max).contains(n)).map(|s|(s,i18n::duration(s as u64))).collect()
+    times.into_iter().filter(|n| (5..=max).contains(n)).map(|s| (s, i18n::duration(s as u64))).collect()
 }
 
-pub fn action_label(a:Action,p:&Replay)->String{
-    match a{
-        Action::Save=>i18n::save_last(p.seconds),
-        Action::SaveShort=>i18n::save_last(p.quick_seconds()),
-        _=>action_name(a).into(),
+pub fn action_label(a: Action, p: &Replay) -> String {
+    match a {
+        Action::Save => i18n::save_last(p.seconds),
+        Action::SaveShort => i18n::save_last(p.quick_seconds()),
+        _ => action_name(a).into(),
     }
 }
 
@@ -216,13 +241,13 @@ pub fn action_name(a: Action) -> &'static str {
         Action::ShotText => tr("Текст с экрана", "Read text on screen"),
         Action::ShotGif => tr("Запись области в GIF", "Record a GIF region"),
         Action::ShotScroll => tr("Снимок с прокруткой", "Scrolling capture"),
-        Action::ShotRuler => tr("Экранная линейка","Screen ruler"),
-        Action::ShotColour => tr("Палитра с экрана","Screen colour picker"),
+        Action::ShotRuler => tr("Экранная линейка", "Screen ruler"),
+        Action::ShotColour => tr("Палитра с экрана", "Screen colour picker"),
         Action::ShotTimer => tr("Снимок экрана через 3 секунды", "Screen capture after 3 seconds"),
         Action::Mic => tr("Выключить микрофон", "Mute the microphone"),
         Action::Share => tr("Последний клип для Discord", "Last clip for Discord"),
         Action::Open => tr("Открыть окно RePlay", "Open the window of RePlay"),
-        Action::Mini => tr("Показать мини-панель","Show mini controls"),
+        Action::Mini => tr("Показать мини-панель", "Show mini controls"),
     }
 }
 
@@ -303,15 +328,15 @@ impl Settings {
         (e.2, e.3)
     }
 
-    fn group_estimate(&mut self,c:&Config,screen:(u32,u32),screens:&[replay_core::ipc::Screen])->((u32,u32),i64){
-        let (size,mut bits)=self.estimate(c,screen);
-        if let Target::Screens(ids)=&c.video.target{
-            for id in ids.iter().skip(1){
-                let other=screens.iter().find(|d|&d.id==id).map_or(screen,|d|(d.width,d.height));
-                bits=bits.saturating_add(replay_engine::session::preview(c,other).1);
+    fn group_estimate(&mut self, c: &Config, screen: (u32, u32), screens: &[replay_core::ipc::Screen]) -> ((u32, u32), i64) {
+        let (size, mut bits) = self.estimate(c, screen);
+        if let Target::Screens(ids) = &c.video.target {
+            for id in ids.iter().skip(1) {
+                let other = screens.iter().find(|d| &d.id == id).map_or(screen, |d| (d.width, d.height));
+                bits = bits.saturating_add(replay_engine::session::preview(c, other).1);
             }
         }
-        (size,bits)
+        (size, bits)
     }
     fn available_space(&mut self, folder: &std::path::Path) -> Option<u64> {
         if self.free.as_ref().is_none_or(|(p, t, _)| p != folder || t.elapsed().as_secs() > 8) {
@@ -320,40 +345,38 @@ impl Settings {
         self.free.as_ref().and_then(|e| e.2)
     }
 
-    fn source_dimensions(s:&Shared, fallback:(u32,u32))->(u32,u32){
-        match &s.c.video.target{
-            Target::Region{crop,..} if crop.valid_for(crop.display)=>(crop.area.2,crop.area.3),
-            Target::Window(_)|Target::Game=>s.status.as_ref().map(|st|st.source_size).filter(|p|p.0>0 && p.1>0).unwrap_or(fallback),
-            _=>fallback
+    fn source_dimensions(s: &Shared, fallback: (u32, u32)) -> (u32, u32) {
+        match &s.c.video.target {
+            Target::Region { crop, .. } if crop.valid_for(crop.display) => (crop.area.2, crop.area.3),
+            Target::Window(_) | Target::Game => s.status.as_ref().map(|st| st.source_size).filter(|p| p.0 > 0 && p.1 > 0).unwrap_or(fallback),
+            _ => fallback,
         }
     }
 
     fn video(&mut self, f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
         let screens = devices.map(|d| d.screens.clone()).unwrap_or_default();
-        let main = screens
-            .iter()
-            .find(|x| s.c.video.target.screen()==Some(x.id.as_str()))
-            .or_else(|| screens.iter().find(|x| x.main))
-            .cloned()
-            .unwrap_or_default();
-        let screen=Self::source_dimensions(s,if main.width > 0 { (main.width, main.height) } else { (1920, 1080) });
+        let main =
+            screens.iter().find(|x| s.c.video.target.screen() == Some(x.id.as_str())).or_else(|| screens.iter().find(|x| x.main)).cloned().unwrap_or_default();
+        let screen = Self::source_dimensions(s, if main.width > 0 { (main.width, main.height) } else { (1920, 1080) });
         f.heading(tr("Запись видео", "Video recording"));
         self.profiles(f, &mut s.c.video, screen);
-        let (size,bits)=self.group_estimate(&s.c,screen,&screens);
-        let target=&s.c.video.target;
-        let note=match target{
-            Target::Window(_)=>tr("После закрытия окна выберите новое.","Choose another window if this one closes."),
-            Target::Region{..}=>tr("Всё, что видно внутри рамки.","Everything visible inside the rectangle."),
-            Target::Game=>tr("Только окно игры, когда она запущена.","Just the game window when a game is running."),
-            Target::Auto=>tr("Экран игры или основной монитор.","Display of the game or your main display."),
-            Target::Screen(_)=>tr("Можно выбрать сразу несколько экранов.","You can select several displays at once."),
-            Target::Screens(_)=>tr("Отдельные файлы с общими настройками качества и звука.","Separate files with the same quality and audio settings."),
+        let (size, bits) = self.group_estimate(&s.c, screen, &screens);
+        let target = &s.c.video.target;
+        let note = match target {
+            Target::Window(_) => tr("После закрытия окна выберите новое.", "Choose another window if this one closes."),
+            Target::Region { .. } => tr("Всё, что видно внутри рамки.", "Everything visible inside the rectangle."),
+            Target::Game => tr("Только окно игры, когда она запущена.", "Just the game window when a game is running."),
+            Target::Auto => tr("Экран игры или основной монитор.", "Display of the game or your main display."),
+            Target::Screen(_) => tr("Можно выбрать сразу несколько экранов.", "You can select several displays at once."),
+            Target::Screens(_) => tr("Отдельные файлы с общими настройками качества и звука.", "Separate files with the same quality and audio settings."),
         };
-        f.mark(id("select source",0));
-        let active=s.status.as_ref().is_some_and(|st|st.recording);
-        let label=if active&&matches!(target,Target::Screens(_)){tr("Управление","Manage")}else{tr("Выбрать…","Choose…")};
-        if f.button(id("target",0),&s.source_name(target),note,label){s.choose_displays(active);}
-        let v=&mut s.c.video;
+        f.mark(id("select source", 0));
+        let active = s.status.as_ref().is_some_and(|st| st.recording);
+        let label = if active && matches!(target, Target::Screens(_)) { tr("Управление", "Manage") } else { tr("Выбрать…", "Choose…") };
+        if f.button(id("target", 0), &s.source_name(target), note, label) {
+            s.choose_displays(active);
+        }
+        let v = &mut s.c.video;
         let custom = matches!(v.size, Size::Exact(..));
         let mut sizes = vec![(Size::Native, tr("Как на экране", "As on the screen").to_string())];
         for (h, name) in [(8640, "16K"), (4320, "8K"), (2160, "4K"), (1440, "1440p"), (1080, "1080p"), (720, "720p"), (480, "480p")] {
@@ -440,10 +463,12 @@ impl Settings {
             .unwrap_or_default();
         let note = match devices {
             None => String::new(),
-            Some(d) if !d.tested => format!("{}  ·  {}", d.card, tr("Проверка кодеков в разделе «Диагностика».","Check codecs in Diagnostics.")),
-            Some(_) if works.is_empty() => {
-                tr("Аппаратные кодировщики сейчас недоступны. Повторите проверку в диагностике.", "Hardware encoders unavailable. Retry the check in Diagnostics.").into()
-            }
+            Some(d) if !d.tested => format!("{}  ·  {}", d.card, tr("Проверка кодеков в разделе «Диагностика».", "Check codecs in Diagnostics.")),
+            Some(_) if works.is_empty() => tr(
+                "Аппаратные кодировщики сейчас недоступны. Повторите проверку в диагностике.",
+                "Hardware encoders unavailable. Retry the check in Diagnostics.",
+            )
+            .into(),
             Some(d) => format!("{}  ·  {}", d.card, works.join(", ")),
         };
         let codecs = named(&[
@@ -487,12 +512,18 @@ impl Settings {
                 &mut v.constant,
             );
         }
-        let methods =
-            named(&[(Method::Auto, tr("Автоматически", "Automatic")), (Method::Wgc, "Windows Capture · WGC"), (Method::Duplication, "Desktop Duplication · DXGI")]);
+        let methods = named(&[
+            (Method::Auto, tr("Автоматически", "Automatic")),
+            (Method::Wgc, "Windows Capture · WGC"),
+            (Method::Duplication, "Desktop Duplication · DXGI"),
+        ]);
         f.pick(
             id("method", 0),
             tr("Способ захвата", "Capture method"),
-            tr("Если курсор дёргается при записи экрана, выберите DXGI. Для окон используется WGC.", "If the desktop pointer stutters, try DXGI. Window capture uses WGC."),
+            tr(
+                "Если курсор дёргается при записи экрана, выберите DXGI. Для окон используется WGC.",
+                "If the desktop pointer stutters, try DXGI. Window capture uses WGC.",
+            ),
             &methods,
             &mut v.method,
         );
@@ -509,33 +540,37 @@ impl Settings {
 
     fn replay(&mut self, f: &mut Form, s: &mut Shared) {
         let devices = s.link.seen.lock().unwrap().devices.clone();
-        let screen = devices.as_ref()
+        let screen = devices
+            .as_ref()
             .and_then(|d| {
                 d.screens
                     .iter()
-                    .find(|x| s.c.video.target.screen()==Some(x.id.as_str()))
+                    .find(|x| s.c.video.target.screen() == Some(x.id.as_str()))
                     .or_else(|| d.screens.iter().find(|x| x.main))
                     .map(|x| (x.width, x.height))
             })
             .unwrap_or((1920, 1080));
-        let screens=devices.as_ref().map_or(&[][..],|d|d.screens.as_slice());
-        let (_,bits)=self.group_estimate(&s.c,Self::source_dimensions(s,screen),screens);
-        let count=match &s.c.video.target{Target::Screens(ids)=>ids.len().max(1),_=>1};
-        let tracks=(replay_engine::sound::titles(&s.c.audio).len()*count) as i64;
+        let screens = devices.as_ref().map_or(&[][..], |d| d.screens.as_slice());
+        let (_, bits) = self.group_estimate(&s.c, Self::source_dimensions(s, screen), screens);
+        let count = match &s.c.video.target {
+            Target::Screens(ids) => ids.len().max(1),
+            _ => 1,
+        };
+        let tracks = (replay_engine::sound::titles(&s.c.audio).len() * count) as i64;
         let bits = bits + tracks * s.c.audio.kbps as i64 * 1000;
         let plan = replay_engine::store::plan(&s.c, bits);
-        let history=s.c.buffer_seconds();
+        let history = s.c.buffer_seconds();
         let need = (bits as f64 / 8.0 * history as f64) as u64;
         let key = s.key_of(Action::Save);
         let short_key = s.key_of(Action::SaveShort);
         let p = &mut s.c.replay;
 
         f.heading(tr("Мгновенный повтор", "Instant replay"));
-        let explainer=tr(
+        let explainer = tr(
             "Новые кадры заменяют самые старые. Сохранённые клипы остаются в библиотеке.",
             "New frames replace the oldest ones. Saved clips stay in the library.",
         );
-        f.remark(explainer,f.ui.t.muted);
+        f.remark(explainer, f.ui.t.muted);
         let runs = named(&[
             (Run::Always, tr("Всегда", "Always")),
             (Run::InGame, tr("Только в играх", "Only in games")),
@@ -544,19 +579,19 @@ impl Settings {
         f.pick(id("run", 0), tr("Когда включать", "Start replay"), "", &runs, &mut p.run);
         let disk = matches!(plan.place, replay_core::ring::Place::Disk(_));
         let held = if disk { tr("на диске", "on the disk") } else { tr("в памяти", "in memory") };
-        let mut space=format!("{} {} {held}", tr("Около", "About"), i18n::bytes(need));
-        if !key.is_empty(){space=format!("{key} {}  ·  {space}",tr("сохранит весь повтор","saves the whole replay"));}
-        f.pick(
-            id("length", 0),
-            tr("Сколько хранить", "Replay history"),
-            &space,
-            &lengths_up_to(LONGEST_REPLAY,p.seconds),
-            &mut p.seconds,
-        );
+        let mut space = format!("{} {} {held}", tr("Около", "About"), i18n::bytes(need));
+        if !key.is_empty() {
+            space = format!("{key} {}  ·  {space}", tr("сохранит весь повтор", "saves the whole replay"));
+        }
+        f.pick(id("length", 0), tr("Сколько хранить", "Replay history"), &space, &lengths_up_to(LONGEST_REPLAY, p.seconds), &mut p.seconds);
         if history > p.seconds {
-            let duration=i18n::duration(history as u64);
-            let note=if i18n::is_russian(){format!("Для хайлайтов или предзаписи требуется {duration} буфера. Объём рассчитан с этим запасом.")}else{format!("Highlights or pre-roll require {duration} of history. The estimate includes this extra time.")};
-            f.remark(&note,f.ui.t.muted);
+            let duration = i18n::duration(history as u64);
+            let note = if i18n::is_russian() {
+                format!("Для хайлайтов или предзаписи требуется {duration} буфера. Объём рассчитан с этим запасом.")
+            } else {
+                format!("Highlights or pre-roll require {duration} of history. The estimate includes this extra time.")
+            };
+            f.remark(&note, f.ui.t.muted);
         }
         let free = if let replay_core::ring::Place::Disk(folder) = &plan.place { self.available_space(folder) } else { None };
         if let Some(free) = free
@@ -575,16 +610,23 @@ impl Settings {
             let note = format!("{} {}.", tr("С текущим лимитом поместится примерно", "The current limit holds roughly"), i18n::duration(seconds));
             f.remark(&note, f.ui.t.red);
         }
-        let mut effective=p.quick_seconds();
-        let short=lengths_up_to(p.seconds,effective);
-        let label=if short_key.is_empty(){tr("Вторая клавиша сохранения","Second save shortcut").into()}else{
-            format!("{} {short_key}",tr("Сохранить по","Save with"))
+        let mut effective = p.quick_seconds();
+        let short = lengths_up_to(p.seconds, effective);
+        let label = if short_key.is_empty() {
+            tr("Вторая клавиша сохранения", "Second save shortcut").into()
+        } else {
+            format!("{} {short_key}", tr("Сохранить по", "Save with"))
         };
-        let note=if short_key.is_empty(){tr("Назначьте сочетание в разделе «Горячие клавиши».","Assign it in Hotkeys.")}else{
-            tr("Сохраняет конец того же повтора. Второй буфер не нужен.","Saves the end of the same replay. Uses no extra buffer space.")
+        let note = if short_key.is_empty() {
+            tr("Назначьте сочетание в разделе «Горячие клавиши».", "Assign it in Hotkeys.")
+        } else {
+            tr("Сохраняет конец того же повтора. Второй буфер не нужен.", "Saves the end of the same replay. Uses no extra buffer space.")
         };
-        if f.pick(id("short",0),&label,note,&short,&mut effective){p.short_seconds=effective;}
-        if !f.more(Section::Replay, tr("Предзапись, место на диске и папка буфера", "Pre-roll, storage limits and buffer location"), &mut self.details) {
+        if f.pick(id("short", 0), &label, note, &short, &mut effective) {
+            p.short_seconds = effective;
+        }
+        if !f.more(Section::Replay, tr("Предзапись, место на диске и папка буфера", "Pre-roll, storage limits and buffer location"), &mut self.details)
+        {
             return;
         }
         let leads: Vec<(u32, String)> =
@@ -640,7 +682,7 @@ impl Settings {
                 ""
             };
             f.mark(id("key", n));
-            let b = f.row(&action_label(*a,&s.c.replay), note, WIDE);
+            let b = f.row(&action_label(*a, &s.c.replay), note, WIDE);
             let t = f.ui.t;
             let waits = self.waiting == Some(*a);
             let mut line = b;
@@ -776,21 +818,27 @@ pub fn choose(owner: crate::window::Waker, now: &std::path::Path) -> Option<Path
 }
 
 pub fn pick_path(owner: windows::Win32::Foundation::HWND, now: &std::path::Path, folder: bool, kinds: &[(&str, &str)]) -> Option<PathBuf> {
-    pick(owner,now,folder,false,kinds)?.into_iter().next()
+    pick(owner, now, folder, false, kinds)?.into_iter().next()
 }
 
-pub(crate) fn pick_many(owner:windows::Win32::Foundation::HWND,now:&std::path::Path,kinds:&[(&str,&str)])->Option<Vec<PathBuf>>{
-    pick(owner,now,false,true,kinds)
+pub(crate) fn pick_many(owner: windows::Win32::Foundation::HWND, now: &std::path::Path, kinds: &[(&str, &str)]) -> Option<Vec<PathBuf>> {
+    pick(owner, now, false, true, kinds)
 }
 
-fn pick(owner:windows::Win32::Foundation::HWND,now:&std::path::Path,folder:bool,many:bool,kinds:&[(&str,&str)])->Option<Vec<PathBuf>>{
+fn pick(owner: windows::Win32::Foundation::HWND, now: &std::path::Path, folder: bool, many: bool, kinds: &[(&str, &str)]) -> Option<Vec<PathBuf>> {
     use windows::Win32::System::Com::*;
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::*;
     use windows::core::{HSTRING, PCWSTR};
     unsafe {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let extra = if folder { FOS_PICKFOLDERS } else if many {FOS_FILEMUSTEXIST|FOS_ALLOWMULTISELECT} else { FOS_FILEMUSTEXIST };
+        let extra = if folder {
+            FOS_PICKFOLDERS
+        } else if many {
+            FOS_FILEMUSTEXIST | FOS_ALLOWMULTISELECT
+        } else {
+            FOS_FILEMUSTEXIST
+        };
         d.SetOptions(d.GetOptions().ok()? | extra | FOS_FORCEFILESYSTEM).ok()?;
         let names: Vec<(HSTRING, HSTRING)> = kinds.iter().map(|k| (k.0.into(), k.1.into())).collect();
         let filters: Vec<COMDLG_FILTERSPEC> =
@@ -802,15 +850,17 @@ fn pick(owner:windows::Win32::Foundation::HWND,now:&std::path::Path,folder:bool,
             let _ = d.SetFolder(&i);
         }
         d.Show(Some(owner)).ok()?;
-        let read=|item:IShellItem|{
-            let name=item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
-            let path=name.to_string().ok().map(PathBuf::from);
+        let read = |item: IShellItem| {
+            let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = name.to_string().ok().map(PathBuf::from);
             CoTaskMemFree(Some(name.0 as _));
             path
         };
-        if !many{return Some(vec![read(d.GetResult().ok()?)?]);}
-        let results=d.GetResults().ok()?;
-        (0..results.GetCount().ok()?).map(|i|read(results.GetItemAt(i).ok()?)).collect()
+        if !many {
+            return Some(vec![read(d.GetResult().ok()?)?]);
+        }
+        let results = d.GetResults().ok()?;
+        (0..results.GetCount().ok()?).map(|i| read(results.GetItemAt(i).ok()?)).collect()
     }
 }
 
@@ -931,7 +981,10 @@ impl Settings {
         if f.button(
             id("shot hotkeys", 0),
             tr("Комбинации клавиш", "Keyboard shortcuts"),
-            tr("Назначьте клавиши для линейки, палитры, снимка окна или последней области.", "Set shortcuts for the ruler, colour picker, a window or the last region."),
+            tr(
+                "Назначьте клавиши для линейки, палитры, снимка окна или последней области.",
+                "Set shortcuts for the ruler, colour picker, a window or the last region.",
+            ),
             tr("Настроить", "Configure"),
         ) {
             s.go = Some(Go::Settings(Section::Keys));
@@ -958,7 +1011,15 @@ fn general(f: &mut Form, s: &mut Shared) {
         tr("В трее, без окна. Ждёт и почти ничего не тратит.", "In the tray, without a window. It waits and needs next to nothing."),
         &mut s.c.autostart,
     );
-    f.toggle(id("drafts",0),tr("Черновики монтажа","Editor recovery"),tr("Сохранять правки и пути к файлам на этом ПК. Открыть черновики можно в разделе «Монтаж».","Store edits and file paths on this PC. Find drafts in the editor."),&mut s.c.remember_edits);
+    f.toggle(
+        id("drafts", 0),
+        tr("Черновики монтажа", "Editor recovery"),
+        tr(
+            "Сохранять правки и пути к файлам на этом ПК. Открыть черновики можно в разделе «Монтаж».",
+            "Store edits and file paths on this PC. Find drafts in the editor.",
+        ),
+        &mut s.c.remember_edits,
+    );
     if crate::updates::is_possible() {
         f.toggle(
             id("updates", 0),
@@ -1011,22 +1072,26 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
         );
         fact(f, tr("Захват", "Filming"), &format!("{} · {}×{}", st.source, st.width, st.height));
         fact(f, tr("Новых кадров в секунду", "New pictures per second"), &format!("{:.0} {} {}", st.fresh, tr("из", "of"), st.fps));
-        if st.requested_fps>st.fps{
-            fact(f,tr("Защита от перегрузки","Overload protection"),&format!("{} → {} FPS",st.requested_fps,st.fps));
+        if st.requested_fps > st.fps {
+            fact(f, tr("Защита от перегрузки", "Overload protection"), &format!("{} → {} FPS", st.requested_fps, st.fps));
         }
-        fact(f,tr("Повторённых кадров","Repeated frames"),&st.repeated.to_string());
+        fact(f, tr("Повторённых кадров", "Repeated frames"), &st.repeated.to_string());
         fact(f, tr("Потеряно кадров", "Frames lost"), &format!("{} {} {}", st.lost, tr("из", "of"), st.total));
     }
     if let Some(d) = devices {
         fact(f, tr("Видеокарта", "Graphics card"), &d.card);
-        let verify=if s.scanning_devices {tr("Проверяем…","Checking…")}else{tr("Проверить","Check")};
-        if f.button(id("verify codecs",0),tr("Доступные кодировщики","Available encoders"),
-            tr("Короткая проверка в 720p без записи экрана. Полный тест доступен ниже.","Short 720p check with no capture. A full test is available below."),verify)
-           && !s.scanning_devices {
+        let verify = if s.scanning_devices { tr("Проверяем…", "Checking…") } else { tr("Проверить", "Check") };
+        if f.button(
+            id("verify codecs", 0),
+            tr("Доступные кодировщики", "Available encoders"),
+            tr("Короткая проверка в 720p без записи экрана. Полный тест доступен ниже.", "Short 720p check with no capture. A full test is available below."),
+            verify,
+        ) && !s.scanning_devices
+        {
             s.devices(true);
         }
         for e in &d.encoders {
-            let mut about = format!("{} · 1280 × 720", if e.hardware {tr("Видеокарта","GPU")}else{"CPU"});
+            let mut about = format!("{} · 1280 × 720", if e.hardware { tr("Видеокарта", "GPU") } else { "CPU" });
             if e.ten_bit {
                 about += tr(", 10 бит", ", 10 bit");
             }
@@ -1090,7 +1155,10 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     if f.button(
         id("report", 0),
         tr("Отчёт для разработчика", "Report for the developer"),
-        tr("Тест основного экрана и кодировщиков. На диске останется только текстовый отчёт.", "Tests primary display capture and encoders. Only a text report is saved locally."),
+        tr(
+            "Тест основного экрана и кодировщиков. На диске останется только текстовый отчёт.",
+            "Tests primary display capture and encoders. Only a text report is saved locally.",
+        ),
         tr("Составить", "Make"),
     ) {
         let c = s.c.clone();
@@ -1098,10 +1166,11 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
             let mut step = 0.0;
             let text = replay_engine::diag::checked_report(&c, |phase| {
                 step += 1.0;
-                progress(if phase=="complete"{1.}else{step/14.0})
-            }).ok_or_else(String::new)?;
+                progress(if phase == "complete" { 1. } else { step / 14.0 })
+            })
+            .ok_or_else(String::new)?;
             let path = paths::cache().join("report.txt");
-            replay_core::files::replace_document(&path,text.as_bytes()).map_err(|e| e.to_string())?;
+            replay_core::files::replace_document(&path, text.as_bytes()).map_err(|e| e.to_string())?;
             Ok(Outcome { text: tr("Отчёт сохранён", "Report saved").into(), path: Some(path) })
         });
     }
@@ -1116,15 +1185,19 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     ) {
         s.dialog = Some(Dialog::Ask {
             title: tr("Сбросить все настройки?", "Reset all settings?").into(),
-            text: tr("Текущий источник видео, папка и сохранённые клипы останутся прежними.", "Your current capture source, folder and saved clips will stay the same.").into(),
+            text: tr(
+                "Текущий источник видео, папка и сохранённые клипы останутся прежними.",
+                "Your current capture source, folder and saved clips will stay the same.",
+            )
+            .into(),
             button: tr("Сбросить", "Reset").into(),
             danger: true,
             act: Some(Box::new(|s| {
                 let folder = s.c.output.folder.clone();
-                let source=s.c.video.target.clone();
+                let source = s.c.video.target.clone();
                 s.c = Config { first_run_done: true, ..Default::default() };
                 s.c.output.folder = folder;
-                s.c.video.target=source;
+                s.c.video.target = source;
             })),
         });
     }
@@ -1133,8 +1206,8 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     fact(f, "RePlay", env!("CARGO_PKG_VERSION"));
     f.remark(
         tr(
-            "Видео кодирует и режет FFmpeg (LGPL). Его библиотеки лежат рядом с программой, их можно заменить своими.",
-            "FFmpeg (LGPL) encodes and cuts the video. Its libraries lie next to the program and can be replaced with your own.",
+            "Видео кодирует и режет FFmpeg (LGPL 2.1+). Его библиотеки лежат рядом с программой, их можно заменить своими.",
+            "FFmpeg (LGPL 2.1+) encodes and cuts the video. Its libraries lie next to the program and can be replaced with your own.",
         ),
         f.ui.t.muted,
     );

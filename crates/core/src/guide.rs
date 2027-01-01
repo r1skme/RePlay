@@ -32,7 +32,9 @@ impl Point {
         Self { x: unit(x), y: unit(y), state: VISIBLE | (down & (LEFT | RIGHT)) }
     }
 
-    pub fn same_state(self,other:Self)->bool{self.state==other.state}
+    pub fn same_state(self, other: Self) -> bool {
+        self.state == other.state
+    }
 
     pub fn position(self) -> Option<[f32; 2]> {
         (self.state & VISIBLE != 0).then_some([self.x as f32 / 65535., self.y as f32 / 65535.])
@@ -58,43 +60,57 @@ impl Point {
 /// Mouse motion and short clicks between video frames. Intermediates stay
 /// in the local ring until the corresponding video packet is actually
 /// saved. Relative times survive encoder latency and replay trimming.
-#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
-    current:Point,
-    before:[(u16,Point);4],
-    count:u8,
+    current: Point,
+    before: [(u16, Point); 4],
+    count: u8,
 }
 
-impl From<Point> for Trace{
-    fn from(current:Point)->Self{Self{current,..Self::default()}}
+impl From<Point> for Trace {
+    fn from(current: Point) -> Self {
+        Self { current, ..Self::default() }
+    }
 }
 
 impl Trace {
-    pub const MAX:usize=4;
-    pub fn current(self)->Point{self.current}
+    pub const MAX: usize = 4;
+    pub fn current(self) -> Point {
+        self.current
+    }
     /// Add the oldest sample first. The current point is always last.
-    pub fn add(&mut self,age_ms:u16,p:Point)->bool{
-        let n=self.count as usize;
-        if n>=Self::MAX || !(1..=1000).contains(&age_ms) || n>0 && self.before[n-1].0<=age_ms{return false}
-        self.before[n]=(age_ms,p);
-        self.count+=1;
+    pub fn add(&mut self, age_ms: u16, p: Point) -> bool {
+        let n = self.count as usize;
+        if n >= Self::MAX || !(1..=1000).contains(&age_ms) || n > 0 && self.before[n - 1].0 <= age_ms {
+            return false;
+        }
+        self.before[n] = (age_ms, p);
+        self.count += 1;
         true
     }
-    pub fn earlier(&self)->&[(u16,Point)]{&self.before[..self.count as usize]}
-    pub(crate) fn packed_size(n:u8)->usize{5+n as usize*7}
-    pub(crate) fn pack(&self,buffer:&mut Vec<u8>){
-        for &(age,point) in self.earlier(){
+    pub fn earlier(&self) -> &[(u16, Point)] {
+        &self.before[..self.count as usize]
+    }
+    pub(crate) fn packed_size(n: u8) -> usize {
+        5 + n as usize * 7
+    }
+    pub(crate) fn pack(&self, buffer: &mut Vec<u8>) {
+        for &(age, point) in self.earlier() {
             buffer.extend_from_slice(&age.to_le_bytes());
             buffer.extend_from_slice(&point.bytes());
         }
         buffer.extend_from_slice(&self.current.bytes());
     }
-    pub(crate) fn unpack(n:u8,bytes:&[u8])->Option<Self>{
-        if n as usize>Self::MAX || bytes.len()!=Self::packed_size(n){return None}
-        let (early,current)=bytes.split_at(n as usize*7);
-        let mut trace=Self::from(Point::decode(current.try_into().ok()?)?);
-        for item in early.chunks_exact(7){
-            if !trace.add(u16::from_le_bytes([item[0],item[1]]),Point::decode(item[2..].try_into().ok()?)?){return None}
+    pub(crate) fn unpack(n: u8, bytes: &[u8]) -> Option<Self> {
+        if n as usize > Self::MAX || bytes.len() != Self::packed_size(n) {
+            return None;
+        }
+        let (early, current) = bytes.split_at(n as usize * 7);
+        let mut trace = Self::from(Point::decode(current.try_into().ok()?)?);
+        for item in early.chunks_exact(7) {
+            if !trace.add(u16::from_le_bytes([item[0], item[1]]), Point::decode(item[2..].try_into().ok()?)?) {
+                return None;
+            }
         }
         Some(trace)
     }
@@ -119,14 +135,16 @@ pub struct Writer {
 impl Writer {
     /// Exactly the same on-disk format as a frame-only track. Ignore
     /// anything before the first frame or from the paused interval.
-    pub fn push_trace(&mut self,clip:&Path,micros:i64,trace:Option<Trace>,resume:bool){
-        let Some(trace)=trace else{return};
-        if resume{
-            self.push(clip,micros-1000,Some(Point::HIDDEN));
-        }else{
-            for &(age,point) in trace.earlier(){self.push(clip,micros-1000*age as i64,Some(point));}
+    pub fn push_trace(&mut self, clip: &Path, micros: i64, trace: Option<Trace>, resume: bool) {
+        let Some(trace) = trace else { return };
+        if resume {
+            self.push(clip, micros - 1000, Some(Point::HIDDEN));
+        } else {
+            for &(age, point) in trace.earlier() {
+                self.push(clip, micros - 1000 * age as i64, Some(point));
+            }
         }
-        self.push(clip,micros,Some(trace.current));
+        self.push(clip, micros, Some(trace.current));
     }
     pub fn push(&mut self, clip: &Path, micros: i64, point: Option<Point>) {
         let Some(point) = point else { return };
@@ -167,21 +185,21 @@ impl Writer {
     }
 
     pub fn finish(self, movie_bytes: u64) -> io::Result<()> {
-        self.finish_at(movie_bytes,None)
+        self.finish_at(movie_bytes, None)
     }
 
-    pub fn finish_for(self, clip:&Path, movie_bytes:u64)->io::Result<()>{
-        self.finish_at(movie_bytes,Some(clip))
+    pub fn finish_for(self, clip: &Path, movie_bytes: u64) -> io::Result<()> {
+        self.finish_at(movie_bytes, Some(clip))
     }
 
-    fn finish_at(self,movie_bytes:u64,clip:Option<&Path>)->io::Result<()> {
+    fn finish_at(self, movie_bytes: u64, clip: Option<&Path>) -> io::Result<()> {
         if let Some((mut out, file)) = self.stream {
             out.write_all(&movie_bytes.to_le_bytes())?;
             out.flush()?;
             drop(out);
-            match clip{
-                Some(actual)=>file.publish_as(&sidecar(actual))?,
-                None=>file.publish()?,
+            match clip {
+                Some(actual) => file.publish_as(&sidecar(actual))?,
+                None => file.publish()?,
             }
         }
         Ok(())
@@ -300,17 +318,21 @@ impl Track {
     fn filtered(&self, t: f64, radius: f64, fallback: [f32; 2]) -> [f32; 2] {
         // Smoothing must not draw a sweep across a cut or across another
         // window. A hidden interval can be shorter than a filter tap.
-        let time=t*1000.;
-        let mid=self.samples.partition_point(|s|s.ms as f64<=time+0.0001);
-        if mid==0 || self.samples[mid-1].p==Point::HIDDEN{return fallback;}
-        let visible=|s:&Sample|s.p==Point::HIDDEN;
-        let lo=self.samples[..mid].iter().rev().take_while(|s|s.ms as f64>=time-radius*1000.).find(|s|visible(s)).map_or(-1.,|s|s.ms as f64);
-        let hi=self.samples[mid..].iter().take_while(|s|s.ms as f64<=time+radius*1000.).find(|s|visible(s)).map_or(f64::INFINITY,|s|s.ms as f64);
+        let time = t * 1000.;
+        let mid = self.samples.partition_point(|s| s.ms as f64 <= time + 0.0001);
+        if mid == 0 || self.samples[mid - 1].p == Point::HIDDEN {
+            return fallback;
+        }
+        let visible = |s: &Sample| s.p == Point::HIDDEN;
+        let lo = self.samples[..mid].iter().rev().take_while(|s| s.ms as f64 >= time - radius * 1000.).find(|s| visible(s)).map_or(-1., |s| s.ms as f64);
+        let hi = self.samples[mid..].iter().take_while(|s| s.ms as f64 <= time + radius * 1000.).find(|s| visible(s)).map_or(f64::INFINITY, |s| s.ms as f64);
         let mut centre = [0., 0.];
         let mut weight = 0.;
         for k in -4i32..=4 {
-            let sample=t+k as f64*radius/4.;
-            if sample*1000.<=lo || sample*1000.>=hi{continue}
+            let sample = t + k as f64 * radius / 4.;
+            if sample * 1000. <= lo || sample * 1000. >= hi {
+                continue;
+            }
             let Some(at) = self.raw(sample) else { continue };
             let w = (5 - k.abs()) as f32;
             weight += w;
@@ -343,21 +365,34 @@ pub struct Zoom {
     #[serde(default)]
     pub clicks_only: bool,
     /// Manual motion from focus to a second point within this interval.
-    #[serde(default,skip_serializing_if="Option::is_none")]
-    pub pan_to: Option<[f32;2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pan_to: Option<[f32; 2]>,
     #[serde(default)]
     pub disabled: bool,
     /// Edited and manually placed zooms survive a fresh round of suggestions.
     #[serde(default)]
     pub automatic: bool,
-    #[serde(default="normal_ramp")]
-    pub ramp:f32,
+    #[serde(default = "normal_ramp")]
+    pub ramp: f32,
 }
 
-fn normal_ramp()->f32{0.36}
+fn normal_ramp() -> f32 {
+    0.36
+}
 impl Zoom {
     pub fn new(time: f64, focus: [f32; 2], duration: f64, power: f32) -> Self {
-        Self { from: (time - 0.42).max(0.), to: (time + 1.65).min(duration), focus, power: power.clamp(1., 4.), follow: false,clicks_only:false,pan_to:None,disabled:false,automatic:false,ramp:normal_ramp() }
+        Self {
+            from: (time - 0.42).max(0.),
+            to: (time + 1.65).min(duration),
+            focus,
+            power: power.clamp(1., 4.),
+            follow: false,
+            clicks_only: false,
+            pan_to: None,
+            disabled: false,
+            automatic: false,
+            ramp: normal_ramp(),
+        }
     }
 
     pub fn contains(self, time: f64) -> bool {
@@ -366,36 +401,36 @@ impl Zoom {
 
     /// Smooth approach and return with zero velocity at the endpoints.
     fn strength(self, t: f64) -> f32 {
-        let (rise,fall)=self.ramps();
+        let (rise, fall) = self.ramps();
         let k = ((t - self.from) / rise).min((self.to - t) / fall);
         ease(k as f32)
     }
 
-    fn ramps(self)->(f64,f64) {
-        let span=(self.to-self.from).max(0.001);
-        let rise=(self.ramp as f64).clamp(0.08,1.2).min(span*0.40);
-        (rise,(rise*11./9.).min(span*0.45))
+    fn ramps(self) -> (f64, f64) {
+        let span = (self.to - self.from).max(0.001);
+        let rise = (self.ramp as f64).clamp(0.08, 1.2).min(span * 0.40);
+        (rise, (rise * 11. / 9.).min(span * 0.45))
     }
-    fn manual(self,t:f64)->[f32;2] {
-        let Some(to)=self.pan_to else{return self.focus};
-        let (rise,fall)=self.ramps();
-        let start=self.from+rise*0.65;
-        let span=(self.to-fall*0.65-start).max(0.0001);
-        mix(self.focus,to,ease(((t-start)/span) as f32))
+    fn manual(self, t: f64) -> [f32; 2] {
+        let Some(to) = self.pan_to else { return self.focus };
+        let (rise, fall) = self.ramps();
+        let start = self.from + rise * 0.65;
+        let span = (self.to - fall * 0.65 - start).max(0.0001);
+        mix(self.focus, to, ease(((t - start) / span) as f32))
     }
-    fn click_focus(self,track:&Track,t:f64)->[f32;2]{
-        let clicks=track.clicks();
-        let index=clicks.partition_point(|c|c.time<=t);
-        let left=index.checked_sub(1).and_then(|n|clicks.get(n)).filter(|c|self.contains(c.time));
-        let right=clicks.get(index).filter(|c|self.contains(c.time));
-        match (left,right){
-            (Some(a),Some(b))=>{
-                let span=(b.time-a.time).min(self.ramp.clamp(0.20,0.72) as f64*1.28).max(0.0001);
-                mix(a.at,b.at,ease((1.-(b.time-t)/span) as f32))
+    fn click_focus(self, track: &Track, t: f64) -> [f32; 2] {
+        let clicks = track.clicks();
+        let index = clicks.partition_point(|c| c.time <= t);
+        let left = index.checked_sub(1).and_then(|n| clicks.get(n)).filter(|c| self.contains(c.time));
+        let right = clicks.get(index).filter(|c| self.contains(c.time));
+        match (left, right) {
+            (Some(a), Some(b)) => {
+                let span = (b.time - a.time).min(self.ramp.clamp(0.20, 0.72) as f64 * 1.28).max(0.0001);
+                mix(a.at, b.at, ease((1. - (b.time - t) / span) as f32))
             }
-            (Some(a),None)=>a.at,
-            (None,Some(b))=>b.at,
-            _=>self.focus
+            (Some(a), None) => a.at,
+            (None, Some(b)) => b.at,
+            _ => self.focus,
         }
     }
 }
@@ -483,44 +518,52 @@ impl Style {
     /// Merge adjacent clicks into one camera motion. Avoid an endless closeup
     /// during repeated clicks and retain a little context at each end.
     pub fn suggest(&mut self, track: &Track, seconds: f64) {
-        let proposals=self.proposals(track,0.,seconds);
-        self.accept(0.,seconds,proposals);
+        let proposals = self.proposals(track, 0., seconds);
+        self.accept(0., seconds, proposals);
     }
 
     /// Only propose zooms in the selected source span. A suggested motion
     /// is clipped around any hand-placed intervals instead of replacing them.
-    pub fn proposals(&self,track:&Track,from:f64,to:f64)->Vec<Zoom>{
-        if !from.is_finite() || !to.is_finite() || to<=from {return vec![]}
-        let locked:Vec<_>=self.zooms.iter().filter(|z|!z.automatic || z.from<from || z.to>to).collect();
-        let mut list=Vec::<Zoom>::new();
-        let clicks=track.clicks();
-        let begin=clicks.partition_point(|c|c.time<from);
-        for click in clicks[begin..].iter().take_while(|c|c.time<to) {
-            let next=locked.partition_point(|z|z.to<=click.time);
-            if locked.get(next).is_some_and(|z|z.from<=click.time){continue}
-            let low=next.checked_sub(1).map_or(from,|n|locked[n].to.max(from));
-            let high=locked.get(next).map_or(to,|z|z.from.min(to));
-            let mut z=Zoom::new(click.time,click.at,high,self.power);
-            z.from=z.from.max(low);
-            z.follow=true;
-            z.automatic=true;
-            if let Some(prev)=list.last_mut()
-                && prev.from>=low && z.from<prev.to+0.18 {
-                    if z.to-prev.from<=9. {
-                        prev.to=z.to;
-                        continue
-                    }
-                    z.from=prev.to+0.25;
+    pub fn proposals(&self, track: &Track, from: f64, to: f64) -> Vec<Zoom> {
+        if !from.is_finite() || !to.is_finite() || to <= from {
+            return vec![];
+        }
+        let locked: Vec<_> = self.zooms.iter().filter(|z| !z.automatic || z.from < from || z.to > to).collect();
+        let mut list = Vec::<Zoom>::new();
+        let clicks = track.clicks();
+        let begin = clicks.partition_point(|c| c.time < from);
+        for click in clicks[begin..].iter().take_while(|c| c.time < to) {
+            let next = locked.partition_point(|z| z.to <= click.time);
+            if locked.get(next).is_some_and(|z| z.from <= click.time) {
+                continue;
             }
-            if z.to-z.from<0.30 || z.from>click.time || list.len()+locked.len()>=8192 {continue}
+            let low = next.checked_sub(1).map_or(from, |n| locked[n].to.max(from));
+            let high = locked.get(next).map_or(to, |z| z.from.min(to));
+            let mut z = Zoom::new(click.time, click.at, high, self.power);
+            z.from = z.from.max(low);
+            z.follow = true;
+            z.automatic = true;
+            if let Some(prev) = list.last_mut()
+                && prev.from >= low
+                && z.from < prev.to + 0.18
+            {
+                if z.to - prev.from <= 9. {
+                    prev.to = z.to;
+                    continue;
+                }
+                z.from = prev.to + 0.25;
+            }
+            if z.to - z.from < 0.30 || z.from > click.time || list.len() + locked.len() >= 8192 {
+                continue;
+            }
             list.push(z);
         }
         list
     }
-    pub fn accept(&mut self,from:f64,to:f64,selected:impl IntoIterator<Item=Zoom>){
-        self.zooms.retain(|z|!z.automatic || z.from<from || z.to>to);
+    pub fn accept(&mut self, from: f64, to: f64, selected: impl IntoIterator<Item = Zoom>) {
+        self.zooms.retain(|z| !z.automatic || z.from < from || z.to > to);
         self.zooms.extend(selected);
-        self.zooms.sort_by(|a,b|a.from.total_cmp(&b.from));
+        self.zooms.sort_by(|a, b| a.from.total_cmp(&b.from));
     }
 
     pub fn selected(&self, t: f64) -> Option<usize> {
@@ -563,11 +606,11 @@ impl Style {
                 view.pulse = Some(Pulse { at: click.at, age, right: click.right });
             }
         }
-        if let Some(n) = self.selected(time).filter(|&n|!self.zooms[n].disabled) {
+        if let Some(n) = self.selected(time).filter(|&n| !self.zooms[n].disabled) {
             let z = self.zooms[n];
             let k = z.strength(time);
             let extent = 1. / (1. + (z.power.clamp(1., 4.) - 1.) * k);
-            let mut focus = if z.clicks_only {z.click_focus(track,time)}else{z.manual(time)};
+            let mut focus = if z.clicks_only { z.click_focus(track, time) } else { z.manual(time) };
             if (!z.follow || z.clicks_only)
                 && let Some(frame) = view.framing
             {
@@ -584,9 +627,9 @@ impl Style {
                     focus[axis] += d * amount;
                     // Even when the pointer changes direction just before
                     // a click, keep the actual hot spot within the frame.
-                    if let Some(p)=pointer{
-                        let room=extent*0.405;
-                        focus[axis]=focus[axis].clamp(p[axis]-room,p[axis]+room);
+                    if let Some(p) = pointer {
+                        let room = extent * 0.405;
+                        focus[axis] = focus[axis].clamp(p[axis] - room, p[axis] + room);
                     }
                 }
             }
@@ -602,85 +645,87 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_short_hidden_interval_stops_smoothing_and_pause_drops_intermediate_clicks(){
-        let a=Point::at(0.05,0.2,0);
-        let b=Point::at(0.95,0.3,0);
-        let mut track=Track::default();
-        track.add(0,a).unwrap();
-        track.add(200,Point::HIDDEN).unwrap();
-        track.add(204,b).unwrap();
-        assert!(track.pointer(0.19,1.).unwrap()[0]<0.051);
-        assert!(track.pointer(0.21,1.).unwrap()[0]>0.949);
-        let path=std::env::temp_dir().join(format!("replay-resume-cursor-{}.mp4",std::process::id()));
+    fn a_short_hidden_interval_stops_smoothing_and_pause_drops_intermediate_clicks() {
+        let a = Point::at(0.05, 0.2, 0);
+        let b = Point::at(0.95, 0.3, 0);
+        let mut track = Track::default();
+        track.add(0, a).unwrap();
+        track.add(200, Point::HIDDEN).unwrap();
+        track.add(204, b).unwrap();
+        assert!(track.pointer(0.19, 1.).unwrap()[0] < 0.051);
+        assert!(track.pointer(0.21, 1.).unwrap()[0] > 0.949);
+        let path = std::env::temp_dir().join(format!("replay-resume-cursor-{}.mp4", std::process::id()));
         assert!(!sidecar(&path).exists());
         drop(std::fs::File::create_new(&path).unwrap());
-        let mut writer=Writer::default();
-        writer.push_trace(&path,0,Some(a.into()),false);
-        let mut trace=Trace::from(b);
-        assert!(trace.add(27,Point::at(0.73,0.44,LEFT)));
-        assert!(!trace.add(40,a));
-        writer.push_trace(&path,100_000,Some(trace),true);
+        let mut writer = Writer::default();
+        writer.push_trace(&path, 0, Some(a.into()), false);
+        let mut trace = Trace::from(b);
+        assert!(trace.add(27, Point::at(0.73, 0.44, LEFT)));
+        assert!(!trace.add(40, a));
+        writer.push_trace(&path, 100_000, Some(trace), true);
         writer.finish(0).unwrap();
-        let loaded=Track::read(&path).unwrap();
+        let loaded = Track::read(&path).unwrap();
         assert!(loaded.clicks().is_empty());
-        assert!(loaded.pointer(0.101,1.).unwrap()[0]>0.949);
+        assert!(loaded.pointer(0.101, 1.).unwrap()[0] > 0.949);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(sidecar(&path)).unwrap();
     }
     #[test]
-    fn proposals_respect_trims_manual_zooms_and_short_intervals(){
-        let track=mouse();
-        let mut style=Style::default();
-        let mut manual=Zoom::new(1.5,[0.5,0.5],7.,2.);
-        manual.from=1.3;
-        manual.to=1.9;
+    fn proposals_respect_trims_manual_zooms_and_short_intervals() {
+        let track = mouse();
+        let mut style = Style::default();
+        let mut manual = Zoom::new(1.5, [0.5, 0.5], 7., 2.);
+        manual.from = 1.3;
+        manual.to = 1.9;
         style.insert(manual);
-        let edits=style.proposals(&track,0.68,5.9);
-        assert_eq!(edits.len(),2);
-        assert_eq!(edits[0].to,1.3);
-        assert_eq!(edits[0].from,0.68);
-        assert_eq!(edits[1].to,5.9);
-        style.accept(0.68,5.9,edits);
-        assert_eq!(style.zooms[1],manual);
-        assert!(style.zooms[0].strength(1.)>0.99);
-        let old=style.clone();
-        style.accept(0.68,5.9,style.proposals(&track,0.68,5.9));
-        assert_eq!(old,style);
-        style.zooms[0].disabled=true;
-        assert_eq!(style.view(&track,1.).rect,WHOLE);
-        let legacy: Zoom=serde_json::from_str(r#"{"from":0.8,"to":1.5,"power":1.6,"focus":[0.4,0.7],"follow":false}"#).unwrap();
+        let edits = style.proposals(&track, 0.68, 5.9);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].to, 1.3);
+        assert_eq!(edits[0].from, 0.68);
+        assert_eq!(edits[1].to, 5.9);
+        style.accept(0.68, 5.9, edits);
+        assert_eq!(style.zooms[1], manual);
+        assert!(style.zooms[0].strength(1.) > 0.99);
+        let old = style.clone();
+        style.accept(0.68, 5.9, style.proposals(&track, 0.68, 5.9));
+        assert_eq!(old, style);
+        style.zooms[0].disabled = true;
+        assert_eq!(style.view(&track, 1.).rect, WHOLE);
+        let legacy: Zoom = serde_json::from_str(r#"{"from":0.8,"to":1.5,"power":1.6,"focus":[0.4,0.7],"follow":false}"#).unwrap();
         assert!(!legacy.disabled && !legacy.automatic);
-        assert_eq!(legacy.ramp,0.36);
+        assert_eq!(legacy.ramp, 0.36);
     }
 
     #[test]
-    fn a_camera_can_wait_for_clicks_or_track_the_pointer_at_either_edge(){
-        let mut track=Track::default();
-        for (ms,x,b) in [(0,0.03,0),(1100,0.03,LEFT),(1160,0.12,0),(1500,0.88,0),(1600,0.2,0),(1910,0.2,0),(1950,0.98,RIGHT),(2100,0.9,0)]{
-            track.add(ms,Point::at(x,0.5,b)).unwrap();
+    fn a_camera_can_wait_for_clicks_or_track_the_pointer_at_either_edge() {
+        let mut track = Track::default();
+        for (ms, x, b) in
+            [(0, 0.03, 0), (1100, 0.03, LEFT), (1160, 0.12, 0), (1500, 0.88, 0), (1600, 0.2, 0), (1910, 0.2, 0), (1950, 0.98, RIGHT), (2100, 0.9, 0)]
+        {
+            track.add(ms, Point::at(x, 0.5, b)).unwrap();
         }
-        let mut style=Style{power:4.,..Default::default()};
-        style.suggest(&track,4.);
-        assert_eq!(style.zooms.len(),1);
-        for n in 0..4000{
-            let v=style.view(&track,n as f64/1000.);
-            let [x,y]=transform(v.rect,v.pointer.unwrap());
+        let mut style = Style { power: 4., ..Default::default() };
+        style.suggest(&track, 4.);
+        assert_eq!(style.zooms.len(), 1);
+        for n in 0..4000 {
+            let v = style.view(&track, n as f64 / 1000.);
+            let [x, y] = transform(v.rect, v.pointer.unwrap());
             assert!((0.0..=1.).contains(&x) && (0.0..=1.).contains(&y));
         }
-        style.zooms[0].clicks_only=true;
-        assert_eq!(style.view(&track,1.4).rect[0],0.);
-        assert_eq!(style.view(&track,1.95).rect[0],0.75);
-        let mut prev=0.;
-        for n in 0..500{
-            let x=style.view(&track,1.45+n as f64/1000.).rect[0];
-            assert!(x>=prev && x-prev<0.01);
-            prev=x;
+        style.zooms[0].clicks_only = true;
+        assert_eq!(style.view(&track, 1.4).rect[0], 0.);
+        assert_eq!(style.view(&track, 1.95).rect[0], 0.75);
+        let mut prev = 0.;
+        for n in 0..500 {
+            let x = style.view(&track, 1.45 + n as f64 / 1000.).rect[0];
+            assert!(x >= prev && x - prev < 0.01);
+            prev = x;
         }
-        let mut z=Zoom::new(1.,[0.05,0.3],3.,2.);
-        z.pan_to=Some([0.95,0.7]);
-        assert_eq!(z.manual(z.from),z.focus);
-        assert!((z.manual((z.to+z.from)/2.)[0]-0.5).abs()<0.06);
-        assert!((z.manual(z.to)[0]-0.95).abs()<0.0001);
+        let mut z = Zoom::new(1., [0.05, 0.3], 3., 2.);
+        z.pan_to = Some([0.95, 0.7]);
+        assert_eq!(z.manual(z.from), z.focus);
+        assert!((z.manual((z.to + z.from) / 2.)[0] - 0.5).abs() < 0.06);
+        assert!((z.manual(z.to)[0] - 0.95).abs() < 0.0001);
     }
 
     fn mouse() -> Track {
@@ -758,17 +803,21 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_suffix_follows_the_clip_not_the_first_suggestion(){
-        let path=std::env::temp_dir().join(format!("replay-suffix-{}-{}.mp4",std::process::id(),crate::files::unix_ms()));
-        let actual=path.with_extension("2.mp4");
+    fn an_automatic_suffix_follows_the_clip_not_the_first_suggestion() {
+        let path = std::env::temp_dir().join(format!("replay-suffix-{}-{}.mp4", std::process::id(), crate::files::unix_ms()));
+        let actual = path.with_extension("2.mp4");
         File::create_new(&actual).unwrap().write_all(b"movie").unwrap();
         File::create_new(sidecar(&path)).unwrap().write_all(b"old").unwrap();
-        let mut writer=Writer::default();
-        for s in &mouse().samples{writer.push(&path,s.ms as i64*1000,Some(s.p));}
-        writer.finish_for(&actual,5).unwrap();
-        assert_eq!(Track::read(&actual).unwrap().clicks,mouse().clicks);
-        assert_eq!(std::fs::read(sidecar(&path)).unwrap(),b"old");
-        for p in [sidecar(&path),sidecar(&actual),actual]{std::fs::remove_file(p).unwrap();}
+        let mut writer = Writer::default();
+        for s in &mouse().samples {
+            writer.push(&path, s.ms as i64 * 1000, Some(s.p));
+        }
+        writer.finish_for(&actual, 5).unwrap();
+        assert_eq!(Track::read(&actual).unwrap().clicks, mouse().clicks);
+        assert_eq!(std::fs::read(sidecar(&path)).unwrap(), b"old");
+        for p in [sidecar(&path), sidecar(&actual), actual] {
+            std::fs::remove_file(p).unwrap();
+        }
     }
 
     #[test]

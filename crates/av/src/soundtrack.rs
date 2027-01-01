@@ -2,8 +2,8 @@
 //! is the stereo mix. Additional channels follow source names, so the mic
 //! stays on its own track when adjacent clips put it in different positions.
 use super::*;
+use crate::dub::{Cue, Mixer, Role};
 use crate::effects::AudioMode;
-use crate::dub::{Cue,Role,Mixer};
 use replay_core::ring::Stream;
 use std::collections::HashMap;
 
@@ -24,8 +24,8 @@ pub(super) struct AudioPlan {
     input: HashMap<PathBuf, Route>,
     labels: Vec<String>,
     audible: bool,
-    cues:Vec<Cue>,
-    extra:Vec<Role>,
+    cues: Vec<Cue>,
+    extra: Vec<Role>,
 }
 
 impl AudioPlan {
@@ -94,21 +94,24 @@ impl AudioPlan {
             plan.audible |= decode.iter().any(|g| *g > 0.);
             plan.input.insert(part.path.clone(), Route { mix, decode, extra });
         }
-        if !crate::dub::valid(&r.effects.cues){
-            return Err(Error::new(replay_core::tr("Проверьте положение аудиофайлов","Check audio clip placement")));
+        if !crate::dub::valid(&r.effects.cues) {
+            return Err(Error::new(replay_core::tr("Проверьте положение аудиофайлов", "Check audio clip placement")));
         }
-        let total=r.parts.iter().map(Part::seconds).sum::<f64>();
-        plan.cues=r.effects.cues.iter().filter(|c|c.volume>0. && c.at<total).cloned().collect();
-        if !plan.cues.is_empty(){
-            plan.audible=true;
-            if r.effects.audio==AudioMode::Separate{
-                for role in crate::dub::lanes(&plan.cues,total){
-                    if plan.labels.len()>=MAX_STEMS{
-                        return Err(Error::new(replay_core::tr("Больше 16 дорожек. Выберите общий звук.","Over 16 audio tracks. Choose stereo mix.")));
+        let total = r.parts.iter().map(Part::seconds).sum::<f64>();
+        plan.cues = r.effects.cues.iter().filter(|c| c.volume > 0. && c.at < total).cloned().collect();
+        if !plan.cues.is_empty() {
+            plan.audible = true;
+            if r.effects.audio == AudioMode::Separate {
+                for role in crate::dub::lanes(&plan.cues, total) {
+                    if plan.labels.len() >= MAX_STEMS {
+                        return Err(Error::new(replay_core::tr("Больше 16 дорожек. Выберите общий звук.", "Over 16 audio tracks. Choose stereo mix.")));
                     }
-                    let mut title=role.stem().to_owned();
-                    let mut n=1;
-                    while plan.labels.contains(&title){n+=1;title=format!("{} ({n})",role.stem());}
+                    let mut title = role.stem().to_owned();
+                    let mut n = 1;
+                    while plan.labels.contains(&title) {
+                        n += 1;
+                        title = format!("{} ({n})", role.stem());
+                    }
                     plan.labels.push(title);
                     plan.extra.push(role);
                 }
@@ -125,9 +128,9 @@ impl AudioPlan {
 pub(super) struct AudioBus {
     encoders: Vec<lanes::Encoder>,
     pub streams: Vec<Stream>,
-    mixer:Mixer,
-    cues:Vec<Cue>,
-    extra:Vec<Role>,
+    mixer: Mixer,
+    cues: Vec<Cue>,
+    extra: Vec<Role>,
 }
 
 impl AudioBus {
@@ -141,7 +144,7 @@ impl AudioBus {
             streams.push(encoder.stream(title));
             encoders.push(lanes::Encoder::new(encoder, n < workers, kbps)?);
         }
-        Ok(Self { encoders, streams,mixer:Default::default(),cues:plan.cues.clone(),extra:plan.extra.clone() })
+        Ok(Self { encoders, streams, mixer: Default::default(), cues: plan.cues.clone(), extra: plan.extra.clone() })
     }
 
     pub fn finish(&mut self, mut write: impl FnMut(u8, Out<'_>) -> Result<()>) -> Result<()> {
@@ -181,7 +184,7 @@ impl<'a> Segment<'a> {
         let end = ((offset + part.seconds()) * RATE as f64).round() as i64;
         let mut lanes = Vec::new();
         let mut raw = Vec::new();
-        for _ in 0..(plan.count()-plan.extra.len()) {
+        for _ in 0..(plan.count() - plan.extra.len()) {
             let tempo = if part.speed == 1. { None } else { Some(Tempo::new(filters()?, part.speed)?) };
             lanes.push(Lane { tempo, scaled: Vec::new(), cursor: start });
             raw.push(Vec::with_capacity(8192));
@@ -219,8 +222,8 @@ impl<'a> Segment<'a> {
                     v.resize(count * 2, 0.);
                 }
             }
-            let audible_lanes=self.lanes.len();
-            let (dry,extra)=bus.encoders.split_at_mut(audible_lanes);
+            let audible_lanes = self.lanes.len();
+            let (dry, extra) = bus.encoders.split_at_mut(audible_lanes);
             for (i, ((lane, source), encoder)) in self.lanes.iter_mut().zip(&mut self.raw).zip(dry).enumerate() {
                 if lane.cursor >= self.end {
                     continue;
@@ -245,8 +248,10 @@ impl<'a> Segment<'a> {
                     // Keep allocations bounded if a decoder returns too few samples.
                     values.resize(available.min(values.len() + 8192), 0.);
                 }
-                if values.is_empty(){continue}
-                let overlay=i==0 && !bus.cues.is_empty();
+                if values.is_empty() {
+                    continue;
+                }
+                let overlay = i == 0 && !bus.cues.is_empty();
                 for (n, frame) in values.chunks_exact_mut(2).enumerate() {
                     let sample = lane.cursor + n as i64;
                     let edge = ((sample - self.start).min(self.end - 1 - sample) as f32 / 240.).clamp(0., 1.);
@@ -254,26 +259,29 @@ impl<'a> Segment<'a> {
                     let fade = if self.fade > 0. { (t.min(self.total - t) / self.fade).clamp(0., 1.) as f32 } else { 1. };
                     let transition = if self.joins.empty() { 1. } else { self.joins.level(t) };
                     for s in frame {
-                        *s *= if overlay{edge*transition}else{edge * fade * transition};
+                        *s *= if overlay { edge * transition } else { edge * fade * transition };
                     }
                 }
-                if overlay{
-                    let total=(self.total*RATE as f64).round() as i64;
-                    bus.mixer.mix(&bus.cues,lane.cursor,total,values)?;
-                    let envelope=|audio:&mut[f32]| {
-                        if self.fade<=0.{return}
-                        let duration=self.fade*RATE as f64;
-                        for (k,pair) in audio.chunks_exact_mut(2).enumerate(){
-                            let sample=lane.cursor+k as i64;
-                            let gain=(sample.min(total-1-sample) as f64/duration).clamp(0.,1.) as f32;
-                            pair[0]*=gain;pair[1]*=gain;
+                if overlay {
+                    let total = (self.total * RATE as f64).round() as i64;
+                    bus.mixer.mix(&bus.cues, lane.cursor, total, values)?;
+                    let envelope = |audio: &mut [f32]| {
+                        if self.fade <= 0. {
+                            return;
+                        }
+                        let duration = self.fade * RATE as f64;
+                        for (k, pair) in audio.chunks_exact_mut(2).enumerate() {
+                            let sample = lane.cursor + k as i64;
+                            let gain = (sample.min(total - 1 - sample) as f64 / duration).clamp(0., 1.) as f32;
+                            pair[0] *= gain;
+                            pair[1] *= gain;
                         }
                     };
                     envelope(values);
-                    for (n,(&role,stem)) in bus.extra.iter().zip(extra.iter_mut()).enumerate(){
-                        let buffer=bus.mixer.stem(role);
+                    for (n, (&role, stem)) in bus.extra.iter().zip(extra.iter_mut()).enumerate() {
+                        let buffer = bus.mixer.stem(role);
                         envelope(buffer);
-                        stem.push(buffer,|p|write((audible_lanes+n+1) as u8,p))?;
+                        stem.push(buffer, |p| write((audible_lanes + n + 1) as u8, p))?;
                     }
                 }
                 lane.cursor += values.len() as i64 / 2;
@@ -296,7 +304,15 @@ pub(super) struct Passthrough {
 impl Passthrough {
     pub fn prepare(r: &Render) -> Result<Option<Self>> {
         let [p] = r.parts.as_slice() else { return Ok(None) };
-        if p.hold.is_some() || r.effects.audio == AudioMode::Silent || !r.effects.cues.is_empty() || r.most_bytes > 0 || !r.volumes(&p.path).is_empty() || p.from != 0. || p.speed != 1. || r.fade != 0. {
+        if p.hold.is_some()
+            || r.effects.audio == AudioMode::Silent
+            || !r.effects.cues.is_empty()
+            || r.most_bytes > 0
+            || !r.volumes(&p.path).is_empty()
+            || p.from != 0.
+            || p.speed != 1.
+            || r.fade != 0.
+        {
             return Ok(None);
         }
         let mut reader = Reader::open(&p.path)?;

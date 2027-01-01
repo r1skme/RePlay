@@ -187,7 +187,12 @@ impl Canvas {
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-            let caps = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+            let caps = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                ..Default::default()
+            };
             let round = factory.cast::<ID2D1Factory>()?.CreateStrokeStyle(&caps, None)?;
             let formats = formats(&write)?;
             let swap = match window {
@@ -244,7 +249,11 @@ impl Canvas {
                 }
             };
             let about = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: if self.swap.is_none() { BGRA } else { D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE } },
+                pixelFormat: if self.swap.is_none() {
+                    BGRA
+                } else {
+                    D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE }
+                },
                 dpiX: 96.0 * self.scale,
                 dpiY: 96.0 * self.scale,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
@@ -346,31 +355,35 @@ impl Canvas {
         unsafe { self.target.DrawEllipse(&D2D1_ELLIPSE { point: at(c.0, c.1), radiusX: radius, radiusY: radius }, self.paint(colour), width, None) };
     }
 
-    pub fn ellipse(&self, r:Rect, colour: Colour) {
-        let (x,y) = r.middle();
-        unsafe { self.target.FillEllipse(&D2D1_ELLIPSE { point: at(x,y), radiusX: r.w/2., radiusY:r.h/2. }, self.paint(colour)) };
+    pub fn ellipse(&self, r: Rect, colour: Colour) {
+        let (x, y) = r.middle();
+        unsafe { self.target.FillEllipse(&D2D1_ELLIPSE { point: at(x, y), radiusX: r.w / 2., radiusY: r.h / 2. }, self.paint(colour)) };
     }
 
     pub fn oval(&self, r: Rect, width: f32, colour: Colour) {
-        let (x,y) = r.middle();
-        unsafe { self.target.DrawEllipse(&D2D1_ELLIPSE { point: at(x,y), radiusX:r.w/2.0, radiusY:r.h/2.0 },self.paint(colour),width,None) };
+        let (x, y) = r.middle();
+        unsafe { self.target.DrawEllipse(&D2D1_ELLIPSE { point: at(x, y), radiusX: r.w / 2.0, radiusY: r.h / 2.0 }, self.paint(colour), width, None) };
     }
 
     /// Work in source pixels so the same drawing code can be used on screen and on export.
-    pub fn placed<T>(&self, x:f32,y:f32,scale:f32, draw:impl FnOnce()->T) -> T {
-        let mut before=Matrix3x2::identity();
+    pub fn placed<T>(&self, x: f32, y: f32, scale: f32, draw: impl FnOnce() -> T) -> T {
+        let mut before = Matrix3x2::identity();
         unsafe {
             self.target.GetTransform(&mut before);
-            self.target.SetTransform(&(Matrix3x2{M11:scale,M12:0.0,M21:0.0,M22:scale,M31:x,M32:y} * before));
+            self.target.SetTransform(&(Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: x, M32: y } * before));
         }
-        let v=draw();
-        unsafe {self.target.SetTransform(&before);}
+        let v = draw();
+        unsafe {
+            self.target.SetTransform(&before);
+        }
         v
     }
 
     /// Pixel-perfect magnified view for selection and colour sampling.
-    pub fn nearest(&self,image:&Image,part:Rect,dest:Rect) {
-        unsafe {self.target.DrawBitmap(&image.bitmap,Some(&dest.d2d()),1.0,D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,Some(&part.d2d()),None);}
+    pub fn nearest(&self, image: &Image, part: Rect, dest: Rect) {
+        unsafe {
+            self.target.DrawBitmap(&image.bitmap, Some(&dest.d2d()), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, Some(&part.d2d()), None);
+        }
     }
 
     /// A part of a circle. Degrees go clockwise from the top.
@@ -473,7 +486,9 @@ impl Canvas {
     /// Several lines from the top. Returns their height.
     pub fn paragraph(&self, x: f32, y: f32, width: f32, text: &str, style: Style, c: Colour) -> f32 {
         self.layout(text, style, width, true, |k| {
-            unsafe { self.target.DrawTextLayout(at(x, (y * self.scale).round() / self.scale), &k.layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT) };
+            unsafe {
+                self.target.DrawTextLayout(at(x, (y * self.scale).round() / self.scale), &k.layout, self.paint(c), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT)
+            };
             k.size.1
         })
         .unwrap_or(0.0)
@@ -518,23 +533,29 @@ impl Canvas {
 
     /// Imported pictures belong to the document. Keep at most one texture per
     /// picture on this device. An offscreen export has a different device.
-    pub(crate) fn photo(&self,width:u32,height:u32,pixels:&std::sync::Arc<Vec<u8>>)->Result<Image>{
-        let key=std::sync::Arc::as_ptr(pixels) as usize;
-        let mut cache=self.photos.borrow_mut();
-        if let Some((owner,i))=cache.get(&key)
-            && owner.strong_count()>0 && (i.width,i.height)==(width,height) {
-            return Ok(i.clone())
+    pub(crate) fn photo(&self, width: u32, height: u32, pixels: &std::sync::Arc<Vec<u8>>) -> Result<Image> {
+        let key = std::sync::Arc::as_ptr(pixels) as usize;
+        let mut cache = self.photos.borrow_mut();
+        if let Some((owner, i)) = cache.get(&key)
+            && owner.strong_count() > 0
+            && (i.width, i.height) == (width, height)
+        {
+            return Ok(i.clone());
         }
-        cache.retain(|_,(owner,_)|owner.strong_count()>0);
-        if cache.len()>=16{cache.clear();}
-        let image=self.load(width,height,pixels)?;
-        cache.insert(key,(std::sync::Arc::downgrade(pixels),image.clone()));
+        cache.retain(|_, (owner, _)| owner.strong_count() > 0);
+        if cache.len() >= 16 {
+            cache.clear();
+        }
+        let image = self.load(width, height, pixels)?;
+        cache.insert(key, (std::sync::Arc::downgrade(pixels), image.clone()));
         Ok(image)
     }
 
     /// Puts other pixels into a picture of the same size.
     pub fn refill(&self, i: &Image, pixels: &[u8]) -> Result<()> {
-        if pixels.len() < i.width as usize * i.height as usize * 4 { return Err(windows::core::Error::from(E_INVALIDARG)); }
+        if pixels.len() < i.width as usize * i.height as usize * 4 {
+            return Err(windows::core::Error::from(E_INVALIDARG));
+        }
         unsafe { i.bitmap.CopyFromMemory(None, pixels.as_ptr() as _, i.width * 4) }
     }
 
@@ -569,7 +590,12 @@ impl Canvas {
                 self.target.DrawBitmap(&i.bitmap, Some(&r.d2d()), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&part.d2d()), None);
                 return;
             }
-            let about = D2D1_IMAGE_BRUSH_PROPERTIES { sourceRectangle: part.d2d(), extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+            let about = D2D1_IMAGE_BRUSH_PROPERTIES {
+                sourceRectangle: part.d2d(),
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            };
             let (sx, sy) = (r.w / part.w, r.h / part.h);
             let turn = Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: r.x, M32: r.y };
             let how = D2D1_BRUSH_PROPERTIES { opacity, transform: turn };
@@ -581,45 +607,53 @@ impl Canvas {
 
     /// A three-stop ramp for a canvas or its small swatch. Draw it at
     /// the final resolution, with no intermediate background bitmap.
-    pub(crate) fn gradient(&self,r:Rect,radius:f32,colors:[u32;3],angle:f32){
-        unsafe{
-            let stops=[0.,0.5,1.].map(|p|D2D1_GRADIENT_STOP{position:p,color:d2d(hex(colors[(p*2.)as usize]))});
-            let (sin,cos)=angle.to_radians().sin_cos();
-            let reach=(r.w*cos.abs()+r.h*sin.abs())*0.5;
-            let (x,y)=r.middle();
-            let settings=D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES{
-                startPoint:at(x-reach*cos,y-reach*sin),endPoint:at(x+reach*cos,y+reach*sin)
-            };
-            let brush=ID2D1RenderTarget::CreateGradientStopCollection(&self.target,&stops,D2D1_GAMMA_2_2,D2D1_EXTEND_MODE_CLAMP)
-                .and_then(|stops|self.target.CreateLinearGradientBrush(&settings,None,&stops));
-            if let Ok(brush)=brush{
-                self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT{rect:r.d2d(),radiusX:radius,radiusY:radius},&brush);
-            }else{self.fill(r,radius,hex(colors[1]));}
+    pub(crate) fn gradient(&self, r: Rect, radius: f32, colors: [u32; 3], angle: f32) {
+        unsafe {
+            let stops = [0., 0.5, 1.].map(|p| D2D1_GRADIENT_STOP { position: p, color: d2d(hex(colors[(p * 2.) as usize])) });
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let reach = (r.w * cos.abs() + r.h * sin.abs()) * 0.5;
+            let (x, y) = r.middle();
+            let settings =
+                D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: at(x - reach * cos, y - reach * sin), endPoint: at(x + reach * cos, y + reach * sin) };
+            let brush = ID2D1RenderTarget::CreateGradientStopCollection(&self.target, &stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                .and_then(|stops| self.target.CreateLinearGradientBrush(&settings, None, &stops));
+            if let Ok(brush) = brush {
+                self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }, &brush);
+            } else {
+                self.fill(r, radius, hex(colors[1]));
+            }
         }
     }
 
     /// Clip the original pixels and every annotation to the very same
     /// outline. The rectangle is also enforced when no layer is available.
-    pub(crate) fn masked(&self,r:Rect,radius:f32,draw:impl FnOnce()){
+    pub(crate) fn masked(&self, r: Rect, radius: f32, draw: impl FnOnce()) {
         self.clip(r);
-        let layer=radius>0. && unsafe{
-            if let Ok(shape)=self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT{rect:r.d2d(),radiusX:radius,radiusY:radius}){
-                let mut options=D2D1_LAYER_PARAMETERS1{
-                    contentBounds:r.d2d(),
-                    geometricMask:std::mem::ManuallyDrop::new(Some(shape.into())),
-                    maskAntialiasMode:D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    maskTransform:Matrix3x2::identity(),
-                    opacity:1.,
-                    opacityBrush:std::mem::ManuallyDrop::new(None),
-                    layerOptions:D2D1_LAYER_OPTIONS1_NONE,
-                };
-                self.target.PushLayer(&options,None);
-                std::mem::ManuallyDrop::drop(&mut options.geometricMask);
-                true
-            }else{false}
-        };
+        let layer = radius > 0.
+            && unsafe {
+                if let Ok(shape) = self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }) {
+                    let mut options = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: r.d2d(),
+                        geometricMask: std::mem::ManuallyDrop::new(Some(shape.into())),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: 1.,
+                        opacityBrush: std::mem::ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    self.target.PushLayer(&options, None);
+                    std::mem::ManuallyDrop::drop(&mut options.geometricMask);
+                    true
+                } else {
+                    false
+                }
+            };
         draw();
-        if layer{unsafe{self.target.PopLayer();}}
+        if layer {
+            unsafe {
+                self.target.PopLayer();
+            }
+        }
         self.unclip();
     }
 
@@ -635,7 +669,11 @@ impl Canvas {
     pub fn shadow(&self, r: Rect, radius: f32, strength: f32) {
         for n in 0..10 {
             let d = n as f32 * 1.6;
-            self.fill(rect(r.x - d, r.y - d + 4.0, r.w + 2.0 * d, r.h + 2.0 * d), radius + d, Colour { r: 0.0, g: 0.0, b: 0.0, a: strength * 0.022 * (10 - n) as f32 / 5.0 });
+            self.fill(
+                rect(r.x - d, r.y - d + 4.0, r.w + 2.0 * d, r.h + 2.0 * d),
+                radius + d,
+                Colour { r: 0.0, g: 0.0, b: 0.0, a: strength * 0.022 * (10 - n) as f32 / 5.0 },
+            );
         }
     }
 }
@@ -650,7 +688,8 @@ fn formats(write: &IDWriteFactory) -> Result<HashMap<Style, IDWriteTextFormat>> 
         };
         // Windows 11 has newer cuts of the same letters and icons.
         let pick = |new: &'static str, old: &'static str| if has(new) { new } else { old };
-        let (text, display, icons) = (pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe UI Variable Display", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets"));
+        let (text, display, icons) =
+            (pick("Segoe UI Variable Text", "Segoe UI"), pick("Segoe UI Variable Display", "Segoe UI"), pick("Segoe Fluent Icons", "Segoe MDL2 Assets"));
         let (normal, medium, strong) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         let list = [
             (Style::Huge, display, medium, 46.0),

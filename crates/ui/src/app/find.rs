@@ -103,13 +103,20 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
     };
     if let Some(st) = status {
         if st.replay && st.held_secs > 0. {
-            let replay=&m.s.c.replay;
-            for (action, seconds) in [(Action::Save,replay.seconds),(Action::SaveShort,replay.quick_seconds())]{
-                if action==Action::SaveShort && seconds==replay.seconds{continue;}
-                let title=replay_core::i18n::save_last(seconds);
-                add(Task::SaveReplay(seconds),'\u{e74e}',&title,&title,
+            let replay = &m.s.c.replay;
+            for (action, seconds) in [(Action::Save, replay.seconds), (Action::SaveShort, replay.quick_seconds())] {
+                if action == Action::SaveShort && seconds == replay.seconds {
+                    continue;
+                }
+                let title = replay_core::i18n::save_last(seconds);
+                add(
+                    Task::SaveReplay(seconds),
+                    '\u{e74e}',
+                    &title,
+                    &title,
                     "сохранить повтор буфер клип минута последний момент save replay rewind clip",
-                    &key(action,tr("Повторы","Replay")));
+                    &key(action, tr("Повторы", "Replay")),
+                );
             }
         }
         if st.recording || st.replay {
@@ -174,9 +181,30 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
         let group = if matches!(mode, ShotMode::Colour | ShotMode::Ruler | ShotMode::Gif) { tool } else { shot };
         add(Task::Capture(mode), g, ru, en, tags, &key(a, group));
     }
-    add(Task::Mini,'\u{e8a7}',"Мини-панель поверх окон","Floating mini controls","мини компактное окно мини режим всегда сверху панель виджет compact mini controls widget always on top","Ctrl+M");
-    add(Task::Help,'\u{e897}',"Быстрая справка","Quick reference","справка помощь обучение сочетания горячие клавиши hotkey shortcuts keyboard help F1","F1");
-    add(Task::Displays,'\u{e7f4}',"Выбрать экраны для записи","Select recording displays","источник экраны мониторы сразу несколько по отдельности screen display monitors multiple",tr("Запись","Recording"));
+    add(
+        Task::Mini,
+        '\u{e8a7}',
+        "Мини-панель поверх окон",
+        "Floating mini controls",
+        "мини компактное окно мини режим всегда сверху панель виджет compact mini controls widget always on top",
+        "Ctrl+M",
+    );
+    add(
+        Task::Help,
+        '\u{e897}',
+        "Быстрая справка",
+        "Quick reference",
+        "справка помощь обучение сочетания горячие клавиши hotkey shortcuts keyboard help F1",
+        "F1",
+    );
+    add(
+        Task::Displays,
+        '\u{e7f4}',
+        "Выбрать экраны для записи",
+        "Select recording displays",
+        "источник экраны мониторы сразу несколько по отдельности screen display monitors multiple",
+        tr("Запись", "Recording"),
+    );
     add(Task::Qr, '\u{ed14}', "Создать QR-код", "Create QR code", "код генератор ссылка qr barcode", tool);
     add(Task::Page(Page::Home), '\u{e80f}', "Главная", "Home", "запись", "Ctrl+1");
     add(Task::Page(Page::Clips), '\u{e8b9}', "Библиотека", "Library", "мои избранное файлы клипы поиск tags favorites", "Ctrl+2");
@@ -257,9 +285,9 @@ impl Task {
         let s = &mut m.s;
         match self {
             Task::Open(pictures) => choose_files(s, pictures),
-            Task::Displays=>s.choose_displays(false),
-            Task::Mini=>s.mini(),
-            Task::Help=>s.dialog=Some(Dialog::Reference(help::topic(m.page,m.settings.section))),
+            Task::Displays => s.choose_displays(false),
+            Task::Mini => s.mini(),
+            Task::Help => s.dialog = Some(Dialog::Reference(help::topic(m.page, m.settings.section))),
             Task::Review => crate::home::open_image(s),
             Task::Project => {
                 s.go = Some(Go::Page(Page::Editor));
@@ -269,7 +297,7 @@ impl Task {
                 m.editor.save_project(s);
             }
             Task::Frame => m.editor.snapshot_frame(s, m.editor.time()),
-            Task::Choose(project)=>m.editor.choose_destination(s,project),
+            Task::Choose(project) => m.editor.choose_destination(s, project),
             Task::Export => m.editor.export(s),
             Task::Capture(mode) => m.home.capture(s, mode),
             Task::Qr => (s.launch)(&["--qr".into()]),

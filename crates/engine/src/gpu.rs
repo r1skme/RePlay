@@ -18,14 +18,14 @@ use windows::core::{Error, Interface, Result};
 /// WGC textures and DXGI output coordinates are physical pixels. Tests and
 /// embedders may not have the application's per-monitor-V2 manifest.
 pub struct PhysicalPixels(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
-pub fn physical_pixels()->PhysicalPixels{
+pub fn physical_pixels() -> PhysicalPixels {
     use windows::Win32::UI::HiDpi::*;
-    PhysicalPixels(unsafe{SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)})
+    PhysicalPixels(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
 }
 impl Drop for PhysicalPixels {
-    fn drop(&mut self){
-        if !self.0.0.is_null(){
-            let _ = unsafe {windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(self.0)};
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            let _ = unsafe { windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(self.0) };
         }
     }
 }
@@ -94,7 +94,17 @@ impl Gpu {
                 for flags in [flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, flags, D3D11_CREATE_DEVICE_BGRA_SUPPORT] {
                     let (mut device, mut context) = (None, None);
                     let levels = [D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
-                    let made = D3D11CreateDevice(adapter.as_ref(), *kind, HMODULE::default(), flags, Some(&levels), D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context));
+                    let made = D3D11CreateDevice(
+                        adapter.as_ref(),
+                        *kind,
+                        HMODULE::default(),
+                        flags,
+                        Some(&levels),
+                        D3D11_SDK_VERSION,
+                        Some(&mut device),
+                        None,
+                        Some(&mut context),
+                    );
                     match made {
                         Ok(()) => {
                             let (device, context) = (device.unwrap(), context.unwrap());
@@ -215,28 +225,41 @@ fn paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {
 fn path_of(paths: &[DISPLAYCONFIG_PATH_INFO], device: &str) -> Option<DISPLAYCONFIG_PATH_INFO> {
     paths.iter().copied().find(|p| unsafe {
         let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-        name.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of_val(&name) as u32, adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id };
+        name.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+            size: size_of_val(&name) as u32,
+            adapterId: p.sourceInfo.adapterId,
+            id: p.sourceInfo.id,
+        };
         DisplayConfigGetDeviceInfo(&mut name.header) == 0 && text(&name.viewGdiDeviceName) == device
     })
 }
 
 /// One snapshot of the physical display paths when opening a group.
 /// Do not assume every attached display uses the same card.
-pub(crate) fn screen_adapters(monitors:&[HMONITOR])->Vec<Option<((u32,i32),(u32,u32))>>{
-    let _scope=physical_pixels();
-    let active=paths();
-    monitors.iter().map(|m|{
-        let (rect,name,_)=info(*m)?;
-        let luid=path_of(&active,&name)?.sourceInfo.adapterId;
-        Some(((luid.LowPart,luid.HighPart),((rect.right-rect.left).try_into().ok()?,(rect.bottom-rect.top).try_into().ok()?)))
-    }).collect()
+pub(crate) fn screen_adapters(monitors: &[HMONITOR]) -> Vec<Option<((u32, i32), (u32, u32))>> {
+    let _scope = physical_pixels();
+    let active = paths();
+    monitors
+        .iter()
+        .map(|m| {
+            let (rect, name, _) = info(*m)?;
+            let luid = path_of(&active, &name)?.sourceInfo.adapterId;
+            Some(((luid.LowPart, luid.HighPart), ((rect.right - rect.left).try_into().ok()?, (rect.bottom - rect.top).try_into().ok()?)))
+        })
+        .collect()
 }
 
 fn white_level(monitor: HMONITOR) -> Option<f32> {
     let p = path_of(&paths(), &info(monitor)?.1)?;
     unsafe {
         let mut level = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
-        level.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size: size_of_val(&level) as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
+        level.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+            size: size_of_val(&level) as u32,
+            adapterId: p.targetInfo.adapterId,
+            id: p.targetInfo.id,
+        };
         (DisplayConfigGetDeviceInfo(&mut level.header) == 0).then_some(level.SDRWhiteLevel as f32 / 1000.0 * 80.0)
     }
 }
@@ -246,7 +269,9 @@ pub fn info(monitor: HMONITOR) -> Option<(RECT, String, bool)> {
     unsafe {
         let mut i = MONITORINFOEXW::default();
         i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        GetMonitorInfoW(monitor, &mut i as *mut _ as *mut MONITORINFO).as_bool().then(|| (i.monitorInfo.rcMonitor, text(&i.szDevice), i.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0))
+        GetMonitorInfoW(monitor, &mut i as *mut _ as *mut MONITORINFO)
+            .as_bool()
+            .then(|| (i.monitorInfo.rcMonitor, text(&i.szDevice), i.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0))
     }
 }
 
@@ -269,41 +294,60 @@ pub fn main_monitor() -> HMONITOR {
 /// with the driver on the same desktop as the capture session.
 fn identity(active: &[DISPLAYCONFIG_PATH_INFO], device: &str) -> (String, String) {
     let (mut id, mut name) = (device.to_owned(), String::new());
-    if let Some(p) = path_of(active,device) {
+    if let Some(p) = path_of(active, device) {
         unsafe {
             let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
-            t.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: size_of_val(&t) as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
+            t.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                size: size_of_val(&t) as u32,
+                adapterId: p.targetInfo.adapterId,
+                id: p.targetInfo.id,
+            };
             if DisplayConfigGetDeviceInfo(&mut t.header) == 0 {
                 name = text(&t.monitorFriendlyDeviceName);
                 let path = text(&t.monitorDevicePath);
-                if !path.is_empty() { id = path; }
+                if !path.is_empty() {
+                    id = path;
+                }
             }
         }
     }
     if name.is_empty() {
         name = device.trim_start_matches(r"\\.\").into();
     }
-    (id,name)
+    (id, name)
 }
 
-pub fn find_screen(id:&str) -> Option<HMONITOR> {
-    let active=paths();
+pub fn find_screen(id: &str) -> Option<HMONITOR> {
+    let active = paths();
     monitors().into_iter().find(|m| {
-        let Some((_, device, _)) = info(*m) else {return false};
-        device.eq_ignore_ascii_case(id) || identity(&active,&device).0.eq_ignore_ascii_case(id)
+        let Some((_, device, _)) = info(*m) else { return false };
+        device.eq_ignore_ascii_case(id) || identity(&active, &device).0.eq_ignore_ascii_case(id)
     })
 }
 
 /// Screens with a name that stays the same when another one is plugged in.
 pub fn screens() -> Vec<(HMONITOR, Screen)> {
-    let _coordinates=physical_pixels();
-    let active=paths();
+    let _coordinates = physical_pixels();
+    let active = paths();
     monitors()
         .into_iter()
         .filter_map(|m| {
             let (r, device, main) = info(m)?;
-            let (id,name) = identity(&active,&device);
-            Some((m, Screen { origin:(r.left,r.top), id, name, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, hz: refresh_of(&device), main, hdr: hdr_of(m).0 }))
+            let (id, name) = identity(&active, &device);
+            Some((
+                m,
+                Screen {
+                    origin: (r.left, r.top),
+                    id,
+                    name,
+                    width: (r.right - r.left) as u32,
+                    height: (r.bottom - r.top) as u32,
+                    hz: refresh_of(&device),
+                    main,
+                    hdr: hdr_of(m).0,
+                },
+            ))
         })
         .collect()
 }
@@ -312,7 +356,11 @@ pub fn refresh_of(device: &str) -> u32 {
     let wide: Vec<u16> = device.encode_utf16().chain([0]).collect();
     let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
     unsafe {
-        if EnumDisplaySettingsW(windows::core::PCWSTR(wide.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool() && mode.dmDisplayFrequency > 1 { mode.dmDisplayFrequency } else { 60 }
+        if EnumDisplaySettingsW(windows::core::PCWSTR(wide.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool() && mode.dmDisplayFrequency > 1 {
+            mode.dmDisplayFrequency
+        } else {
+            60
+        }
     }
 }
 
@@ -422,7 +470,12 @@ impl Converter {
                 ..Default::default()
             };
             d.CreateSamplerState(&about, Some(&mut smooth))?;
-            let about = D3D11_BUFFER_DESC { ByteWidth: size_of::<Settings>() as u32, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+            let about = D3D11_BUFFER_DESC {
+                ByteWidth: size_of::<Settings>() as u32,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                ..Default::default()
+            };
             d.CreateBuffer(&about, None, Some(&mut settings))?;
             let about = D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, DepthClipEnable: true.into(), ..Default::default() };
             d.CreateRasterizerState(&about, Some(&mut raster))?;
@@ -483,7 +536,8 @@ impl Converter {
         }
         unsafe {
             let texture = ID3D11Texture2D::from_raw_borrowed(&raw).ok_or(Error::from(E_POINTER))?.clone();
-            let formats = if self.ten_bit || self.hdr { [DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM] } else { [DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM] };
+            let formats =
+                if self.ten_bit || self.hdr { [DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_UNORM] } else { [DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM] };
             let plane = |format| -> Result<ID3D11RenderTargetView> {
                 let mut about = D3D11_RENDER_TARGET_VIEW_DESC { Format: format, ViewDimension: D3D11_RTV_DIMENSION_TEXTURE2D, ..Default::default() };
                 if slice > 0 {
@@ -601,7 +655,14 @@ impl Converter {
     /// The picture as an ordinary BGRA texture, for screenshots.
     pub fn plain(&mut self, picture: &ID3D11Texture2D, look: &Look, pointer: Option<(&Pointer, (i32, i32))>) -> Result<ID3D11Texture2D> {
         self.prepare(picture, look, pointer, false)?;
-        let out = self.gpu.texture(self.size.0, self.size.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0, 0)?;
+        let out = self.gpu.texture(
+            self.size.0,
+            self.size.1,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            D3D11_USAGE_DEFAULT,
+            D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0,
+            0,
+        )?;
         let mut view = None;
         unsafe { self.gpu.device.CreateRenderTargetView(&out, None, Some(&mut view))? };
         self.draw(&view.unwrap(), &self.plain, self.size.0, self.size.1);
@@ -641,17 +702,17 @@ mod tests {
     }
 
     #[test]
-    fn private_border_cannot_bleed_into_a_scaled_selection(){
-        let gpu=Gpu::on(None).unwrap();
+    fn private_border_cannot_bleed_into_a_scaled_selection() {
+        let gpu = Gpu::on(None).unwrap();
         // A red field surrounds a black selection with odd offsets.
-        let t=colour(&gpu,100,80,|x,y|if (13..77).contains(&x)&&(17..49).contains(&y){[0,0,0,255]}else{[0,0,255,255]});
-        let mut src=look(100,80);
-        src.part=(13,17,64,32);
-        for size in [(64,32),(320,168),(160,80),(40,20)]{
-            for stretch in [true,false]{
-                let (y,uv)=convert(&gpu,&t,&src,size,stretch,(false,false));
-                assert!(y.iter().all(|&v|v==16),"luma leaked {size:?}");
-                assert!(uv.iter().all(|&v|v==(128,128)),"chroma leaked {size:?}");
+        let t = colour(&gpu, 100, 80, |x, y| if (13..77).contains(&x) && (17..49).contains(&y) { [0, 0, 0, 255] } else { [0, 0, 255, 255] });
+        let mut src = look(100, 80);
+        src.part = (13, 17, 64, 32);
+        for size in [(64, 32), (320, 168), (160, 80), (40, 20)] {
+            for stretch in [true, false] {
+                let (y, uv) = convert(&gpu, &t, &src, size, stretch, (false, false));
+                assert!(y.iter().all(|&v| v == 16), "luma leaked {size:?}");
+                assert!(uv.iter().all(|&v| v == (128, 128)), "chroma leaked {size:?}");
             }
         }
     }
@@ -661,7 +722,13 @@ mod tests {
         let gpu = Gpu::on(None).unwrap();
         println!("  > {} (software: {})", gpu.name, gpu.software);
         // The values of the standard: white, black, red, green, blue.
-        for (bgra, want) in [([255, 255, 255, 255], (235, 128, 128)), ([0, 0, 0, 255], (16, 128, 128)), ([0, 0, 255, 255], (63, 102, 240)), ([0, 255, 0, 255], (173, 42, 26)), ([255, 0, 0, 255], (32, 240, 118))] {
+        for (bgra, want) in [
+            ([255, 255, 255, 255], (235, 128, 128)),
+            ([0, 0, 0, 255], (16, 128, 128)),
+            ([0, 0, 255, 255], (63, 102, 240)),
+            ([0, 255, 0, 255], (173, 42, 26)),
+            ([255, 0, 0, 255], (32, 240, 118)),
+        ] {
             let t = colour(&gpu, 16, 16, |_, _| bgra);
             let (y, uv) = convert(&gpu, &t, &look(16, 16), (16, 16), false, (false, false));
             let close = |a: u16, b: u16| a.abs_diff(b) <= 1;

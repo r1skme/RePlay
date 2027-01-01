@@ -39,7 +39,12 @@ pub(super) fn audio_only(r: &Render) -> Result<bool> {
         || r.quality != Quality::High
         || r.most_bytes != 0
         || r.shape != Shape::Bars
-        || (r.codec != CodecWish::Auto && r.gains.is_empty() && r.effects.mixes.is_empty() && r.effects.cues.is_empty() && r.fade == 0.0 && r.effects.audio == effects::AudioMode::Mix)
+        || (r.codec != CodecWish::Auto
+            && r.gains.is_empty()
+            && r.effects.mixes.is_empty()
+            && r.effects.cues.is_empty()
+            && r.fade == 0.0
+            && r.effects.audio == effects::AudioMode::Mix)
         || r.fps.1 == 0
     {
         return Ok(false);

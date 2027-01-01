@@ -94,7 +94,7 @@ impl Editor {
             size = (even(i.width as f64), even(i.height as f64));
         }
         if self.product == Product::Gif {
-            let width = self.gif_width.min(size.0)&!1;
+            let width = self.gif_width.min(size.0) & !1;
             return ((width, even(width as f64 / shape)), self.gif_fps as f64);
         }
         if self.bounded {
@@ -138,7 +138,9 @@ impl Editor {
             let cell = rect(tabs.x + 10. + w * n as f32, tabs.y, w, tabs.h);
             let selected = self.panel == *panel;
             if ui.button_on(id("inspector", n), cell.pad(1., 2.), label, None, Kind::Ghost, true) {
-                if *panel==Panel::Audio{self.selected_cue=None;}
+                if *panel == Panel::Audio {
+                    self.selected_cue = None;
+                }
                 self.panel = *panel;
                 ui.s.again = true;
             }
@@ -151,11 +153,11 @@ impl Editor {
         ui.c.hair(r.x, r.bottom(), r.w, 0., theme.line);
         let settings = bottom.take_top(34.);
         bottom.take_top(8.);
-        let more=bottom.take_right(38.);
+        let more = bottom.take_right(38.);
         bottom.take_right(6.);
         let save = bottom;
         let active = self.panel as usize;
-        let scroll_id=if self.cue_index().is_some(){id("audio clip scroll",0)}else{id("inspector scroll",active)};
+        let scroll_id = if self.cue_index().is_some() { id("audio clip scroll", 0) } else { id("inspector scroll", active) };
         let scroll = ui.begin_scroll(scroll_id, r, self.heights[active]);
         let mut col = Column { x: r.x + 18., y: r.y + 13. - scroll, width: r.w - 36. };
         if ui.i.pressed && r.has(ui.i.mouse) {
@@ -164,8 +166,8 @@ impl Editor {
         let keyboard = (ui.is_editing() || ui.has_key_focus()) && (!ui.i.text.is_empty() || !ui.i.keys.is_empty());
         let before = (keyboard || ui.i.released || ui.i.pressed || ui.i.down || ui.s.has_popup() || ui.s.has_choice()).then(|| self.snapshot());
         match self.panel {
-            Panel::Clip => self.clip_panel(ui, &mut col,time),
-            Panel::Audio => self.audio_panel(ui,s, &mut col, time),
+            Panel::Clip => self.clip_panel(ui, &mut col, time),
+            Panel::Audio => self.audio_panel(ui, s, &mut col, time),
             Panel::Zoom => self.zoom_panel(ui, &mut col, time),
             Panel::Layers => self.layer_panel(ui, s, &mut col, time),
             Panel::Output => self.output_panel(ui, &mut col),
@@ -220,25 +222,44 @@ impl Editor {
         if ui.button(id("export", 0), save, name, Some('\u{E74E}'), Kind::Primary) {
             self.export(s);
         }
-        let menu=id("export menu",0);
-        if ui.button(id("more exports",0),more,"",Some('\u{e70d}'),Kind::Plain){
-            ui.open_menu(menu,more,vec![
-                tr("Экспортировать как…   Ctrl+Shift+E","Export as…   Ctrl+Shift+E").into(),
-                tr("Сохранить проект как…   Ctrl+Shift+S","Save project as…   Ctrl+Shift+S").into()
-            ],usize::MAX);
+        let menu = id("export menu", 0);
+        if ui.button(id("more exports", 0), more, "", Some('\u{e70d}'), Kind::Plain) {
+            ui.open_menu(
+                menu,
+                more,
+                vec![
+                    tr("Экспортировать как…   Ctrl+Shift+E", "Export as…   Ctrl+Shift+E").into(),
+                    tr("Сохранить проект как…   Ctrl+Shift+S", "Save project as…   Ctrl+Shift+S").into(),
+                ],
+                usize::MAX,
+            );
         }
-        if let Some(n)=ui.chosen(menu){self.choose_destination(s,n==1);}
+        if let Some(n) = ui.chosen(menu) {
+            self.choose_destination(s, n == 1);
+        }
     }
 
-    fn clip_panel(&mut self, ui: &mut Ui, c: &mut Column,time:f64) {
-        let current=locate(&self.parts,time).map(|(n,_)|n);
-        if let Some(i)=current && let Some(at)=self.parts[i].hold{
-            let mut row=c.row(34.);
-            let area=row.take_right(100.);
-            ui.text(row,tr("Стоп-кадр","Freeze frame"),Style::Strong,ui.t.text);
-            self.hold_menu_with_id(ui,area,i,id("hold settings",i));
-            c.note(ui,&format!("{} {}. {}",tr("Кадр из видео","Video frame at"),precise(at),
-                tr("Потяните за край на шкале, чтобы задать длительность. Озвучка продолжится.","Drag either edge to adjust duration. Voiceover keeps playing.")));
+    fn clip_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
+        let current = locate(&self.parts, time).map(|(n, _)| n);
+        if let Some(i) = current
+            && let Some(at) = self.parts[i].hold
+        {
+            let mut row = c.row(34.);
+            let area = row.take_right(100.);
+            ui.text(row, tr("Стоп-кадр", "Freeze frame"), Style::Strong, ui.t.text);
+            self.hold_menu_with_id(ui, area, i, id("hold settings", i));
+            c.note(
+                ui,
+                &format!(
+                    "{} {}. {}",
+                    tr("Кадр из видео", "Video frame at"),
+                    precise(at),
+                    tr(
+                        "Потяните за край на шкале, чтобы задать длительность. Озвучка продолжится.",
+                        "Drag either edge to adjust duration. Voiceover keeps playing."
+                    )
+                ),
+            );
             c.gap(ui);
         }
         c.label(ui, tr("Формат кадра", "Aspect ratio"));
@@ -314,11 +335,12 @@ impl Editor {
                 );
             }
         }
-        if current.is_some_and(|i|self.parts[i].hold.is_none()){
-            if ui.button(id("freeze",0),c.row(34.),tr("Вставить стоп-кадр · F","Insert freeze frame · F"),Some('\u{E722}'),Kind::Plain){
+        if current.is_some_and(|i| self.parts[i].hold.is_none()) {
+            if ui.button(id("freeze", 0), c.row(34.), tr("Вставить стоп-кадр · F", "Insert freeze frame · F"), Some('\u{E722}'), Kind::Plain)
+            {
                 self.freeze(time);
             }
-            c.y+=7.;
+            c.y += 7.;
         }
         if ui.button(id("duplicate", 0), c.row(34.), tr("Дублировать фрагмент", "Duplicate segment"), Some('\u{E8C8}'), Kind::Plain) {
             self.duplicate();
@@ -333,9 +355,9 @@ impl Editor {
         );
     }
 
-    fn audio_panel(&mut self, ui: &mut Ui,s:&Shared, c: &mut Column, time: f64) {
-        if let Some(i)=self.cue_index(){
-            self.cue_panel(ui,s,c,time,i);
+    fn audio_panel(&mut self, ui: &mut Ui, s: &Shared, c: &mut Column, time: f64) {
+        if let Some(i) = self.cue_index() {
+            self.cue_panel(ui, s, c, time, i);
             return;
         }
         let Some((n, _)) = locate(&self.parts, time) else { return };
@@ -365,13 +387,13 @@ impl Editor {
             );
             return;
         }
-        let mut row=c.row(32.);
-        let add=row.take_right(32.);
-        self.add_sound_menu(ui,s,add,time);
-        let levels=self.volumes.entry(part.path.clone()).or_insert_with(||default_mixer(&info).0);
-        let routes=self.included.entry(part.path.clone()).or_insert_with(||default_mixer(&info).1);
+        let mut row = c.row(32.);
+        let add = row.take_right(32.);
+        self.add_sound_menu(ui, s, add, time);
+        let levels = self.volumes.entry(part.path.clone()).or_insert_with(|| default_mixer(&info).0);
+        let routes = self.included.entry(part.path.clone()).or_insert_with(|| default_mixer(&info).1);
         if ui.icon_button(id("reset audio", 0), row.take_right(32.), '\u{E72C}', tr("Вернуть исходный звук", "Restore original sound")) {
-            (*levels,*routes)=default_mixer(&info);
+            (*levels, *routes) = default_mixer(&info);
         }
         ui.text(row, tr("Дорожки источника", "Source tracks"), Style::Strong, ui.t.text);
         if levels.is_empty() {
@@ -391,18 +413,22 @@ impl Editor {
                     "System" | "Система" => tr("Система", "System").to_owned(),
                     "Game" | "Игра" => tr("Игра", "Game").to_owned(),
                     "Chat" | "Чат" | "Voice chat" | "Голосовой чат" => tr("Чат", "Chat").to_owned(),
-                    "Window app" | "Приложение окна"=>tr("Приложение","Window app").to_owned(),
+                    "Window app" | "Приложение окна" => tr("Приложение", "Window app").to_owned(),
                     _ => a.title.clone(),
                 })
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| format!("{} {}", tr("Дорожка", "Track"), n + 1));
             let mut head = c.row(28.);
             ui.c.text(head.take_right(48.), &format!("{:.0} %", *v * 100.), Style::SmallStrong, ui.t.muted, Align::Right);
-            if let Some(route)=routes.get_mut(n){
-                let label=if *route{tr("В миксе","In mix")}
-                    else if self.effects.audio==AudioMode::Separate{tr("Отдельно","Separate")}
-                    else{tr("Вне микса","Excluded")};
-                if ui.button(id("in mix",n),head.take_right(94.),label,None,if *route{Kind::Plain}else{Kind::Ghost}){
+            if let Some(route) = routes.get_mut(n) {
+                let label = if *route {
+                    tr("В миксе", "In mix")
+                } else if self.effects.audio == AudioMode::Separate {
+                    tr("Отдельно", "Separate")
+                } else {
+                    tr("Вне микса", "Excluded")
+                };
+                if ui.button(id("in mix", n), head.take_right(94.), label, None, if *route { Kind::Plain } else { Kind::Ghost }) {
                     *route = !*route;
                 }
             }
@@ -419,12 +445,18 @@ impl Editor {
                 *v = if (*v - 1.).abs() < 0.05 { 1. } else { (*v * 20.).round() / 20. };
             }
         }
-        if info.sound.iter().skip(offset).any(|s|matches!(s.title.as_str(),"System"|"Система"))
-            && info.sound.iter().skip(offset).any(|s|!matches!(s.title.as_str(),"System"|"Система"|"Микрофон"|"Microphone")){
-            c.note(ui,tr("Система уже содержит звуки приложений. Чтобы оставить только игру, исключите систему из микса и включите игру.",
-                "System audio includes the apps. Exclude System from the mix and include Game to hear the game alone."));
+        if info.sound.iter().skip(offset).any(|s| matches!(s.title.as_str(), "System" | "Система"))
+            && info.sound.iter().skip(offset).any(|s| !matches!(s.title.as_str(), "System" | "Система" | "Микрофон" | "Microphone"))
+        {
+            c.note(
+                ui,
+                tr(
+                    "Система уже содержит звуки приложений. Чтобы оставить только игру, исключите систему из микса и включите игру.",
+                    "System audio includes the apps. Exclude System from the mix and include Game to hear the game alone.",
+                ),
+            );
         }
-        self.added_sounds(ui,s,c,time);
+        self.added_sounds(ui, s, c, time);
         c.gap(ui);
         c.seconds(ui, id("sound fade", 0), tr("Плавный вход и выход", "Audio fade in and out"), &mut self.fade, 3.);
         c.note(
@@ -442,10 +474,20 @@ impl Editor {
     fn zoom_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
         let Some((n, at)) = locate(&self.parts, time) else { return };
         let part = &self.parts[n];
-        if let Some(at)=part.hold{
-            c.label(ui,tr("Стоп-кадр","Freeze frame"));
-            c.note(ui,&format!("{} {}. {}",tr("Исходный кадр","Source frame"),precise(at),
-                tr("Камера и курсор остановлены. Чтобы изменить приближение, выберите соседний фрагмент.","The camera and pointer are paused. Select an adjacent clip to adjust its zoom.")));
+        if let Some(at) = part.hold {
+            c.label(ui, tr("Стоп-кадр", "Freeze frame"));
+            c.note(
+                ui,
+                &format!(
+                    "{} {}. {}",
+                    tr("Исходный кадр", "Source frame"),
+                    precise(at),
+                    tr(
+                        "Камера и курсор остановлены. Чтобы изменить приближение, выберите соседний фрагмент.",
+                        "The camera and pointer are paused. Select an adjacent clip to adjust its zoom."
+                    )
+                ),
+            );
             return;
         }
         let seconds = self.infos[&part.path].seconds;
@@ -454,7 +496,7 @@ impl Editor {
         let g = self.effects.guides.entry(part.path.clone()).or_insert_with(|| Guide { track: Default::default(), style: Default::default() });
         let style = &mut g.style;
         let clicks = g.track.clicks();
-        let hits=clicks.partition_point(|c|c.time<part.to)-clicks.partition_point(|c|c.time<part.from);
+        let hits = clicks.partition_point(|c| c.time < part.to) - clicks.partition_point(|c| c.time < part.from);
         if !g.track.is_empty() {
             c.label(ui, tr("Курсор в видео", "Recorded pointer"));
             c.toggle(ui, "use pointer", tr("Показать курсор", "Show pointer"), &mut style.show);
@@ -465,34 +507,36 @@ impl Editor {
             }
             c.gap(ui);
         }
-        if hits>0 {
-            let mut heading=c.row(24.);
-            let name=format!("{} · {hits}",tr("Кликов","Clicks"));
-            ui.c.text(heading.take_right(96.),&name,Style::Small,ui.t.muted,Align::Right);
-            ui.text(heading,tr("Приближения","Zooms"),Style::Strong,ui.t.text);
-            let mut choices=c.row(36.);
-            let view=choices.take_right((choices.w*0.43).min(123.));
+        if hits > 0 {
+            let mut heading = c.row(24.);
+            let name = format!("{} · {hits}", tr("Кликов", "Clicks"));
+            ui.c.text(heading.take_right(96.), &name, Style::Small, ui.t.muted, Align::Right);
+            ui.text(heading, tr("Приближения", "Zooms"), Style::Strong, ui.t.text);
+            let mut choices = c.row(36.);
+            let view = choices.take_right((choices.w * 0.43).min(123.));
             choices.take_right(6.);
-            let new=style.zooms.iter().all(|z|z.from>=part.to || z.to<=part.from);
-            let text=if new{tr("Добавить все","Add all")}else{tr("Пересобрать","Regenerate")};
-            let add=ui.button(id("suggest zooms", 0), choices, text, Some('\u{E945}'), Kind::Plain);
-            let preview=ui.button(id("review zooms",0),view,tr("Просмотр","Preview"),Some('\u{e890}'),Kind::Plain);
-            if preview || (add && !new){
-                self.review_zooms(n,time);
-                ui.s.again=true;
-                return
+            let new = style.zooms.iter().all(|z| z.from >= part.to || z.to <= part.from);
+            let text = if new { tr("Добавить все", "Add all") } else { tr("Пересобрать", "Regenerate") };
+            let add = ui.button(id("suggest zooms", 0), choices, text, Some('\u{E945}'), Kind::Plain);
+            let preview = ui.button(id("review zooms", 0), view, tr("Просмотр", "Preview"), Some('\u{e890}'), Kind::Plain);
+            if preview || (add && !new) {
+                self.review_zooms(n, time);
+                ui.s.again = true;
+                return;
             }
             if add {
-                let proposed=style.proposals(&g.track,part.from,part.to);
-                if let Some(z)=proposed.first(){
-                    self.player.seek(global((z.from+0.42).min((z.from+z.to)*0.5)));
-                    style.accept(part.from,part.to,proposed);
-                }else{
-                    self.warning=Some(tr("Фрагмент слишком короткий для приближения","Clip too short for zoom").into());
+                let proposed = style.proposals(&g.track, part.from, part.to);
+                if let Some(z) = proposed.first() {
+                    self.player.seek(global((z.from + 0.42).min((z.from + z.to) * 0.5)));
+                    style.accept(part.from, part.to, proposed);
+                } else {
+                    self.warning = Some(tr("Фрагмент слишком короткий для приближения", "Clip too short for zoom").into());
                 }
             }
-            c.y+=8.;
-        }else{c.label(ui,tr("Приближения","Zooms"));}
+            c.y += 8.;
+        } else {
+            c.label(ui, tr("Приближения", "Zooms"));
+        }
         let mut row = c.row(34.);
         if !style.zooms.is_empty() {
             if ui.icon_button(id("zoom clear", 0), row.take_right(34.), '\u{E74D}', tr("Снять все приближения", "Clear zooms")) {
@@ -516,19 +560,33 @@ impl Editor {
             style.power = (power * 10.).round() / 10.;
             if let Some(i) = selected {
                 style.zooms[i].power = style.power;
-                style.zooms[i].automatic=false;
+                style.zooms[i].automatic = false;
             }
         }
         if let Some(i) = selected {
             let next = style.zooms.get(i + 1).map_or(seconds, |z| z.from);
             let z = &mut style.zooms[i];
-            let before=*z;
-            if !g.track.is_empty(){
-                let mut mode=if z.clicks_only {1}else if z.follow{0}else{2};
-                c.pick(ui,"camera follow",tr("Центр","Focus"),&[(0,tr("За курсором","Follow pointer")),(1,tr("По кликам","Clicks only")),(2,tr("Вручную","Manual"))],&mut mode);
-                z.clicks_only=mode==1;
-                z.follow=mode<2;
-                if z.follow{z.pan_to=None;}
+            let before = *z;
+            if !g.track.is_empty() {
+                let mut mode = if z.clicks_only {
+                    1
+                } else if z.follow {
+                    0
+                } else {
+                    2
+                };
+                c.pick(
+                    ui,
+                    "camera follow",
+                    tr("Центр", "Focus"),
+                    &[(0, tr("За курсором", "Follow pointer")), (1, tr("По кликам", "Clicks only")), (2, tr("Вручную", "Manual"))],
+                    &mut mode,
+                );
+                z.clicks_only = mode == 1;
+                z.follow = mode < 2;
+                if z.follow {
+                    z.pan_to = None;
+                }
             }
             let mut duration = z.to - z.from;
             let max = (next - z.from).min(12.);
@@ -538,16 +596,23 @@ impl Editor {
                 duration = ((f * 10.).round() / 10.) as f64;
                 z.to = (z.from + duration).min(next);
             }
-            let ramp=format!("{} {}",decimal(z.ramp),tr("с","s"));
-            if c.slide(ui,id("zoom ramp",i),tr("Время входа","Ease in"),&ramp,&mut z.ramp,0.08,1.2){
-                z.ramp=(z.ramp*100.).round()/100.;
+            let ramp = format!("{} {}", decimal(z.ramp), tr("с", "s"));
+            if c.slide(ui, id("zoom ramp", i), tr("Время входа", "Ease in"), &ramp, &mut z.ramp, 0.08, 1.2) {
+                z.ramp = (z.ramp * 100.).round() / 100.;
             }
-            let mut on=!z.disabled;
-            if c.toggle(ui,"zoom active",tr("Применять приближение","Enable zoom"),&mut on){z.disabled = !on;}
-            if !z.follow && z.pan_to.is_some() && ui.button(id("remove pan",i),c.row(32.),tr("Убрать движение камеры","Remove camera motion"),None,Kind::Plain){
-                z.pan_to=None;
+            let mut on = !z.disabled;
+            if c.toggle(ui, "zoom active", tr("Применять приближение", "Enable zoom"), &mut on) {
+                z.disabled = !on;
             }
-            if before!=*z{z.automatic=false;}
+            if !z.follow
+                && z.pan_to.is_some()
+                && ui.button(id("remove pan", i), c.row(32.), tr("Убрать движение камеры", "Remove camera motion"), None, Kind::Plain)
+            {
+                z.pan_to = None;
+            }
+            if before != *z {
+                z.automatic = false;
+            }
             if ui.button(id("zoom remove", i), c.row(33.), tr("Убрать это приближение", "Remove this zoom"), None, Kind::Ghost) {
                 style.zooms.remove(i);
             }
@@ -599,13 +664,16 @@ impl Editor {
     pub(super) fn duplicate_layer(&mut self) {
         let i = self.selected_layer;
         let mut copy = self.graphics[i].clone();
-        if copy.video.is_some() && !movies::active(&self.graphics,usize::MAX,&copy){
-            self.warning=Some(inset::limit().into());
+        if copy.video.is_some() && !movies::active(&self.graphics, usize::MAX, &copy) {
+            self.warning = Some(inset::limit().into());
             return;
         }
-        let offset=if copy.pose(copy.from).centre[1]>0.5{-0.14}else{0.14};
-        copy.centre[1]=(copy.centre[1]+offset).clamp(0.,1.);
-        copy.path=copy.path.map(|mut k|{k.centre[1]=(k.centre[1]+offset).clamp(0.,1.);k});
+        let offset = if copy.pose(copy.from).centre[1] > 0.5 { -0.14 } else { 0.14 };
+        copy.centre[1] = (copy.centre[1] + offset).clamp(0., 1.);
+        copy.path = copy.path.map(|mut k| {
+            k.centre[1] = (k.centre[1] + offset).clamp(0., 1.);
+            k
+        });
         self.graphics.insert(i + 1, copy);
         self.selected_layer = i + 1;
     }
@@ -613,18 +681,33 @@ impl Editor {
     fn layer_panel(&mut self, ui: &mut Ui, s: &mut Shared, c: &mut Column, time: f64) {
         use GraphicKind::*;
         let total = length(&self.parts);
-        let mut add_layer=c.row(27.);
-        if ui.button_on(id("add inset",0),add_layer.take_right(111.),tr("Видео / GIF","Video / GIF"),Some('\u{E710}'),Kind::Ghost,self.graphics.len()<assets::MAX_LAYERS){
-            self.pick_inset(s,time,None);
+        let mut add_layer = c.row(27.);
+        if ui.button_on(
+            id("add inset", 0),
+            add_layer.take_right(111.),
+            tr("Видео / GIF", "Video / GIF"),
+            Some('\u{E710}'),
+            Kind::Ghost,
+            self.graphics.len() < assets::MAX_LAYERS,
+        ) {
+            self.pick_inset(s, time, None);
         }
-        if ui.button_on(id("add effect",0),add_layer,tr("Эффекты","Effects"),Some('\u{E945}'),Kind::Ghost,self.graphics.len()<assets::MAX_LAYERS){
-            ui.open_menu(id("region effect",0),add_layer,vec![tr("Подсветить область","Spotlight an area").into(),tr("Мозаика на видео","Pixelate a region").into()],usize::MAX);
+        if ui.button_on(id("add effect", 0), add_layer, tr("Эффекты", "Effects"), Some('\u{E945}'), Kind::Ghost, self.graphics.len() < assets::MAX_LAYERS)
+        {
+            ui.open_menu(
+                id("region effect", 0),
+                add_layer,
+                vec![tr("Подсветить область", "Spotlight an area").into(), tr("Мозаика на видео", "Pixelate a region").into()],
+                usize::MAX,
+            );
         }
-        if let Some(n)=ui.chosen(id("region effect",0)) && self.graphics.len()<assets::MAX_LAYERS {
-            let from=time.min((total-0.3).max(0.));
-            self.graphics.push(Graphic::new(if n==0{Focus}else{Mosaic},from,total));
-            self.selected_layer=self.graphics.len()-1;
-            self.pause_at(from+(total-from).min(0.2));
+        if let Some(n) = ui.chosen(id("region effect", 0))
+            && self.graphics.len() < assets::MAX_LAYERS
+        {
+            let from = time.min((total - 0.3).max(0.));
+            self.graphics.push(Graphic::new(if n == 0 { Focus } else { Mosaic }, from, total));
+            self.selected_layer = self.graphics.len() - 1;
+            self.pause_at(from + (total - from).min(0.2));
         }
         let choices = [
             (Title, tr("Текст", "Text"), '\u{E8D2}'),
@@ -712,24 +795,26 @@ impl Editor {
             }
             return;
         }
-        let affects_video=matches!(self.graphics[i].kind,Mosaic|Focus);
-        if i < last && !affects_video && ui.icon_button(id("raise layer", 0), tools.take_right(32.), '\u{E74A}', tr("Переместить выше", "Bring forward")) {
+        let affects_video = matches!(self.graphics[i].kind, Mosaic | Focus);
+        if i < last && !affects_video && ui.icon_button(id("raise layer", 0), tools.take_right(32.), '\u{E74A}', tr("Переместить выше", "Bring forward"))
+        {
             self.graphics.swap(i, i + 1);
             self.selected_layer += 1;
             return;
         }
-        if i > 0 && !affects_video && ui.icon_button(id("lower layer", 0), tools.take_right(32.), '\u{E74B}', tr("Переместить ниже", "Send backward")) {
+        if i > 0 && !affects_video && ui.icon_button(id("lower layer", 0), tools.take_right(32.), '\u{E74B}', tr("Переместить ниже", "Send backward"))
+        {
             self.graphics.swap(i, i - 1);
             self.selected_layer -= 1;
             return;
         }
-        if self.graphics[i].video.is_some(){
-            ui.text(tools,&format!("{}  –  {}",fine(self.graphics[i].from),fine(self.graphics[i].to)),Style::Small,ui.t.muted);
-            self.video_panel(ui,s,c,time,i,total);
+        if self.graphics[i].video.is_some() {
+            ui.text(tools, &format!("{}  –  {}", fine(self.graphics[i].from), fine(self.graphics[i].to)), Style::Small, ui.t.muted);
+            self.video_panel(ui, s, c, time, i, total);
             return;
         }
-        let (size,_)=self.output();
-        let source_side=size.0.min(size.1);
+        let (size, _) = self.output();
+        let source_side = size.0.min(size.1);
         let g = &mut self.graphics[i];
         ui.text(tools, &format!("{}  –  {}", fine(g.from), fine(g.to)), Style::Small, ui.t.muted);
         c.y += 9.;
@@ -739,21 +824,27 @@ impl Editor {
             }
             c.y += 6.;
         }
-        if g.kind==Mosaic{
-            let mut strength=g.block as f32;
-            let size=(strength*source_side as f32/1000.)as u32;
-            let label=format!("{} px",(size+1).max(4)&!1);
-            if c.slide(ui,id("mosaic size",i),tr("Размер блока","Block size"),&label,&mut strength,8.,100.){
-                g.block=strength.round() as u8;
+        if g.kind == Mosaic {
+            let mut strength = g.block as f32;
+            let size = (strength * source_side as f32 / 1000.) as u32;
+            let label = format!("{} px", (size + 1).max(4) & !1);
+            if c.slide(ui, id("mosaic size", i), tr("Размер блока", "Block size"), &label, &mut strength, 8., 100.) {
+                g.block = strength.round() as u8;
             }
-            c.note(ui,tr("Только на исходном видео. Для паролей и личных данных используйте «Скрыть».","Affects the main video. Use Cover for passwords and personal details."));
-        }else if g.kind==Focus{
-            c.percent(ui,"focus strength",tr("Затемнение фона","Dim background"),&mut g.opacity,0.02,1.);
-            c.note(ui,tr("Добавьте ещё одну подсветку, чтобы выделить сразу несколько мест.","Add more spotlights to highlight several areas together."));
-        }else if g.kind != Picture {
+            c.note(
+                ui,
+                tr(
+                    "Только на исходном видео. Для паролей и личных данных используйте «Скрыть».",
+                    "Affects the main video. Use Cover for passwords and personal details.",
+                ),
+            );
+        } else if g.kind == Focus {
+            c.percent(ui, "focus strength", tr("Затемнение фона", "Dim background"), &mut g.opacity, 0.02, 1.);
+            c.note(ui, tr("Добавьте ещё одну подсветку, чтобы выделить сразу несколько мест.", "Add more spotlights to highlight several areas together."));
+        } else if g.kind != Picture {
             let mut palette = c.row(35.);
-            if let Some(custom)=ui.colour_button(id("layer custom",i),palette.take_right(32.),g.rgb(),g.custom.is_some()){
-                g.custom=Some(custom);
+            if let Some(custom) = ui.colour_button(id("layer custom", i), palette.take_right(32.), g.rgb(), g.custom.is_some()) {
+                g.custom = Some(custom);
             }
             palette.take_right(5.);
             for (n, hex_code) in preview::COLOURS.into_iter().enumerate() {
@@ -762,7 +853,7 @@ impl Editor {
                 let hit = ui.touch(id("ink", n), rect(x - 14., palette.y, 28., 34.));
                 if hit.clicked {
                     g.colour = n as u8;
-                    g.custom=None;
+                    g.custom = None;
                 }
                 if (g.custom.is_none() && g.colour == n as u8) || hit.hot {
                     ui.c.disc(circle, 13., ui.t.accent);
@@ -772,13 +863,19 @@ impl Editor {
             }
             c.y += 7.;
         }
-        g.key_controls(ui,c.row(33.),time,&self.player);
-        c.y+=6.;
-        if !g.path.is_empty(){
-            c.note(ui,tr("Выберите другое время и передвиньте слой на кадре. Ромб на шкале отмечает точку.","Seek, then move the layer on the picture. A diamond marks each key."));
+        g.key_controls(ui, c.row(33.), time, &self.player);
+        c.y += 6.;
+        if !g.path.is_empty() {
+            c.note(
+                ui,
+                tr(
+                    "Выберите другое время и передвиньте слой на кадре. Ромб на шкале отмечает точку.",
+                    "Seek, then move the layer on the picture. A diamond marks each key.",
+                ),
+            );
         }
-        let old=g.pose(time);
-        let mut pose=old;
+        let old = g.pose(time);
+        let mut pose = old;
         if !matches!(g.kind, Title | Picture) {
             c.percent(ui, "layer w", tr("Ширина", "Width"), &mut pose.size[0], 0.02, 1.);
         }
@@ -790,9 +887,11 @@ impl Editor {
             0.02,
             if g.kind == Title { 0.36 } else { 1. },
         );
-        if pose!=old{
+        if pose != old {
             self.player.tell(Cmd::Play(false));
-            if !g.set_pose(pose){self.warning=Some(keyframes::limit().into());}
+            if !g.set_pose(pose) {
+                self.warning = Some(keyframes::limit().into());
+            }
         }
         if g.kind == Title {
             c.pick(
@@ -803,8 +902,10 @@ impl Editor {
                 &mut g.lettering,
             );
         }
-        if !matches!(g.kind,Mask|Mosaic) {
-            if g.kind!=Focus{c.percent(ui, "opacity", tr("Непрозрачность", "Opacity"), &mut g.opacity, 0.02, 1.);}
+        if !matches!(g.kind, Mask | Mosaic) {
+            if g.kind != Focus {
+                c.percent(ui, "opacity", tr("Непрозрачность", "Opacity"), &mut g.opacity, 0.02, 1.);
+            }
             let mut animation = g.motion();
             c.pick(
                 ui,
@@ -871,8 +972,20 @@ impl Editor {
                 ui,
                 tr("Анимация без звука до 60 секунд. Для длинного видео лучше подходит MP4.", "Silent animation up to 60 seconds. For longer clips use MP4."),
             );
-            c.pick(ui, "gif width", tr("Ширина", "Width"), &[(320, "320 px"), (480, "480 px"), (640, "640 px"), (800, "800 px"),(960,"960 px")], &mut self.gif_width);
-            c.pick(ui, "gif fps", tr("Частота кадров", "Frame rate"), &[(5,"5 FPS"),(10, "10 FPS"), (12,"12 FPS"),(15, "15 FPS"),(20,"20 FPS"), (24, "24 FPS"), (30, "30 FPS")], &mut self.gif_fps);
+            c.pick(
+                ui,
+                "gif width",
+                tr("Ширина", "Width"),
+                &[(320, "320 px"), (480, "480 px"), (640, "640 px"), (800, "800 px"), (960, "960 px")],
+                &mut self.gif_width,
+            );
+            c.pick(
+                ui,
+                "gif fps",
+                tr("Частота кадров", "Frame rate"),
+                &[(5, "5 FPS"), (10, "10 FPS"), (12, "12 FPS"), (15, "15 FPS"), (20, "20 FPS"), (24, "24 FPS"), (30, "30 FPS")],
+                &mut self.gif_fps,
+            );
             return;
         }
         c.toggle(ui, "limit size", tr("Ограничить размер", "Limit file size"), &mut self.bounded);
@@ -947,15 +1060,15 @@ impl Editor {
         );
     }
 
-    pub(super) fn export_name(&self)->String{
-        let first=self.first();
-        let stem=first.path.file_stem().unwrap_or_default().to_string_lossy();
-        files::clean(&format!("{} - {}",stem.chars().take(60).collect::<String>(),tr("монтаж","edit")))
+    pub(super) fn export_name(&self) -> String {
+        let first = self.first();
+        let stem = first.path.file_stem().unwrap_or_default().to_string_lossy();
+        files::clean(&format!("{} - {}", stem.chars().take(60).collect::<String>(), tr("монтаж", "edit")))
     }
     pub(crate) fn export(&mut self, s: &mut Shared) {
-        self.export_to(s,None);
+        self.export_to(s, None);
     }
-    pub(super) fn export_to(&mut self,s:&mut Shared,chosen:Option<PathBuf>){
+    pub(super) fn export_to(&mut self, s: &mut Shared, chosen: Option<PathBuf>) {
         self.pause();
         if self.parts.is_empty() {
             return;
@@ -967,13 +1080,13 @@ impl Editor {
         }
         let first = self.first();
         let folder = first.path.parent().map(Path::to_path_buf).unwrap_or_else(|| s.c.output.folder.clone());
-        let name=self.export_name();
+        let name = self.export_name();
         let parts = self.parts.clone();
         let seconds = length(&parts);
         let (size, fps) = self.output();
         let shape = self.composition();
         let gif = self.product == Product::Gif;
-        if gif && (seconds > 60. || u64::from(size.0)*u64::from(size.1)>8_847_360) {
+        if gif && (seconds > 60. || u64::from(size.0) * u64::from(size.1) > 8_847_360) {
             s.complain(tr("Для GIF оставьте до 60 секунд или уменьшите размер кадра.", "Trim the GIF to 60 seconds or reduce its dimensions."));
             return;
         }
@@ -1014,10 +1127,12 @@ impl Editor {
                     if !mixed(info) {
                         return None;
                     }
-                    let stems=effects.stems.get(path)?;
-                    if stems.iter().any(|g|*g!=0. && *g!=1.){return None;}
+                    let stems = effects.stems.get(path)?;
+                    if stems.iter().any(|g| *g != 0. && *g != 1.) {
+                        return None;
+                    }
                     let mut list = vec![0];
-                    list.extend(stems.iter().enumerate().filter_map(|(i,g)|(*g>0.).then_some(i)));
+                    list.extend(stems.iter().enumerate().filter_map(|(i, g)| (*g > 0.).then_some(i)));
                     Some(list)
                 };
                 tracks(&first.path).filter(|v| parts.iter().all(|part| tracks(&part.path).as_ref() == Some(v) && self.infos[&part.path].sound == first.sound))
@@ -1041,7 +1156,7 @@ impl Editor {
             && quality == Quality::High;
         s.jobs.add(tr("Экспорт", "Exporting"), move |p| {
             let extension = if gif { "gif" } else { replay_av::extension(container) };
-            let to=chosen.unwrap_or_else(||files::free(&folder,&name,extension));
+            let to = chosen.unwrap_or_else(|| files::free(&folder, &name, extension));
             let text = |e: replay_av::Error| e.to_string();
             if gif {
                 replay_av::gif_edited(&parts, &to, size, fps as u32, shape, &effects, p).map_err(text)?;

@@ -297,7 +297,7 @@ pub struct SoundDecoder {
     tick: AVRational,
     start: f64,
     pub stream: usize,
-    samples:Vec<f32>,
+    samples: Vec<f32>,
 }
 
 unsafe impl Send for SoundDecoder {}
@@ -311,7 +311,15 @@ impl SoundDecoder {
                 return Err(Error::new("RePlay can't decode this sound"));
             }
             let ctx = (a().avcodec_alloc_context3)(codec);
-            let d = SoundDecoder { ctx, convert: std::ptr::null_mut(), frame: Frame::empty()?, tick: st.time_base, start: -reader.seconds(stream, 0), stream,samples:vec![] };
+            let d = SoundDecoder {
+                ctx,
+                convert: std::ptr::null_mut(),
+                frame: Frame::empty()?,
+                tick: st.time_base,
+                start: -reader.seconds(stream, 0),
+                stream,
+                samples: vec![],
+            };
             check((a().avcodec_parameters_to_context)(ctx, st.codecpar), "sound decoder")?;
             (*ctx).pkt_timebase = st.time_base;
             check((a().avcodec_open2)(ctx, codec, std::ptr::null_mut()), "sound decoder")?;
@@ -346,8 +354,8 @@ impl SoundDecoder {
                     check((a().swr_init)(self.convert), "sound converter")?;
                 }
                 let room = (f.nb_samples as i64 * RATE as i64 / f.sample_rate.max(1) as i64 + 64) as usize;
-                self.samples.resize(room*2,0.);
-                let samples=&mut self.samples;
+                self.samples.resize(room * 2, 0.);
+                let samples = &mut self.samples;
                 let to = [samples.as_mut_ptr() as *mut u8];
                 let count =
                     check((a().swr_convert)(self.convert, to.as_ptr(), room as i32, f.extended_data as *const *const u8, f.nb_samples), "sound converter")?;

@@ -133,8 +133,8 @@ pub fn devices() -> Devices {
     Devices {
         tested: true,
         screens: vec![
-            Screen { origin:(0,0), id: "a".into(), name: "XG27AQ".into(), width: 2560, height: 1440, hz: 165, main: true, hdr: false },
-            Screen { origin:(2560,-280), id: "b".into(), name: "VG248".into(), width: 1920, height: 1080, hz: 144, main: false, hdr: true },
+            Screen { origin: (0, 0), id: "a".into(), name: "XG27AQ".into(), width: 2560, height: 1440, hz: 165, main: true, hdr: false },
+            Screen { origin: (2560, -280), id: "b".into(), name: "VG248".into(), width: 1920, height: 1080, hz: 144, main: false, hdr: true },
         ],
         microphones: vec![("m".into(), "HyperX QuadCast".into()), ("n".into(), "Arctis 7".into())],
         outputs: vec![("o".into(), "Arctis 7".into())],

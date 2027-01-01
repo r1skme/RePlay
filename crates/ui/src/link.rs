@@ -69,8 +69,8 @@ impl Link {
 
     /// Observe commands from an offscreen UI without contacting the recorder.
     pub fn observe(&mut self) -> std::sync::mpsc::Receiver<Command> {
-        let (send,receive)=channel();
-        self.send=Some(send);
+        let (send, receive) = channel();
+        self.send = Some(send);
         receive
     }
 

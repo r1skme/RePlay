@@ -137,32 +137,32 @@ pub fn welcome(ui: &mut Ui, s: &mut Shared, r: Rect, line: Rect) -> bool {
 pub struct Home {
     delay: usize,
     height: f32,
-    details:bool,
+    details: bool,
 }
 
 impl Home {
     pub fn page(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect) {
-        let dy=ui.begin_scroll(id("home scroll",0),r,self.height);
-        let status=s.status.clone();
-        let width=(r.w-74.).min(936.);
+        let dy = ui.begin_scroll(id("home scroll", 0), r, self.height);
+        let status = s.status.clone();
+        let width = (r.w - 74.).min(936.);
         // Always lay out the whole page, even if banners push it below
         // the fold. Limit drawing and hit testing with the viewport above.
-        let mut area=rect(r.x+(r.w-width)/2.,r.y+16.-dy,width,r.h+720.);
-        banners(ui,s,&mut area,status.as_ref());
-        let list=s.library.list();
-        let tail=if list.is_empty(){0.}else{80.};
-        let h=if self.details{454.}else{384.};
-        let headroom=(r.bottom()-16.-dy-area.y-tail-h).max(0.);
-        let above=(headroom*0.48).round();
+        let mut area = rect(r.x + (r.w - width) / 2., r.y + 16. - dy, width, r.h + 720.);
+        banners(ui, s, &mut area, status.as_ref());
+        let list = s.library.list();
+        let tail = if list.is_empty() { 0. } else { 80. };
+        let h = if self.details { 454. } else { 384. };
+        let headroom = (r.bottom() - 16. - dy - area.y - tail - h).max(0.);
+        let above = (headroom * 0.48).round();
         area.take_top(above);
-        let main=area.take_top(h).centred(652.,h);
-        self.studio(ui,s,status.as_ref(),main);
-        area.take_top(headroom-above);
-        if let Some(last)=list.first(){
-            let block=area.take_top(80.).centred(main.w,80.);
-            recent(ui,s,last,block);
+        let main = area.take_top(h).centred(652., h);
+        self.studio(ui, s, status.as_ref(), main);
+        area.take_top(headroom - above);
+        if let Some(last) = list.first() {
+            let block = area.take_top(80.).centred(main.w, 80.);
+            recent(ui, s, last, block);
         }
-        self.height=area.y+dy-r.y+16.;
+        self.height = area.y + dy - r.y + 16.;
         ui.end_scroll();
     }
 
@@ -183,39 +183,44 @@ impl Home {
         let delay_ms = [350, 3000, 5000, 10000][self.delay];
         s.link.tell(Command::Capture { mode, delay_ms });
     }
-
 }
 
-fn recent(ui:&mut Ui,s:&mut Shared,clip:&crate::library::Clip,mut r:Rect){
-    ui.c.hair(r.x,r.y,r.w,0.,ui.t.line);
+fn recent(ui: &mut Ui, s: &mut Shared, clip: &crate::library::Clip, mut r: Rect) {
+    ui.c.hair(r.x, r.y, r.w, 0., ui.t.line);
     r.take_top(12.);
-    let folder=r.take_right(40.).centred(36.,36.);
-    if ui.icon_button(id("show recent",0),folder,'\u{e838}',tr("Показать в папке","Show in folder")){
+    let folder = r.take_right(40.).centred(36., 36.);
+    if ui.icon_button(id("show recent", 0), folder, '\u{e838}', tr("Показать в папке", "Show in folder")) {
         clips::show_in_folder(&clip.path);
     }
-    let all=r.take_right(139.).centred(132.,36.);
-    if ui.button(id("all clips",0),all,tr("Библиотека","Library"),Some('\u{e8f1}'),Kind::Ghost){
-        s.go=Some(Go::Page(Page::Clips));
+    let all = r.take_right(139.).centred(132., 36.);
+    if ui.button(id("all clips", 0), all, tr("Библиотека", "Library"), Some('\u{e8f1}'), Kind::Ghost) {
+        s.go = Some(Go::Page(Page::Clips));
     }
     r.take_right(12.);
-    let t=ui.control(id("latest file",0),r);
-    if t.hot||t.focused{ui.c.fill(r.pad(0.,4.),8.,ui.t.panel);}
-    let picture=r.take_left(84.).centred(80.,45.);
-    let mut duration=String::new();
-    match s.thumbs.of(clip){
-        Some((Some(i),inside))=>{
-            ui.c.image(i,picture,5.,1.);
-            if inside.seconds>0.{duration=format!("  ·  {}",i18n::clock(inside.seconds));}
+    let t = ui.control(id("latest file", 0), r);
+    if t.hot || t.focused {
+        ui.c.fill(r.pad(0., 4.), 8., ui.t.panel);
+    }
+    let picture = r.take_left(84.).centred(80., 45.);
+    let mut duration = String::new();
+    match s.thumbs.of(clip) {
+        Some((Some(i), inside)) => {
+            ui.c.image(i, picture, 5., 1.);
+            if inside.seconds > 0. {
+                duration = format!("  ·  {}", i18n::clock(inside.seconds));
+            }
         }
-        _=>ui.c.icon(picture,'\u{e8b2}',Style::IconLarge,ui.t.muted),
+        _ => ui.c.icon(picture, '\u{e8b2}', Style::IconLarge, ui.t.muted),
     }
     r.take_left(12.);
-    let mut copy=r.centred(r.w-4.,44.);
-    let small=format!("{}{duration}  ·  {}",tr("Последний файл","Latest"),i18n::bytes(clip.bytes));
-    ui.text(copy.take_top(22.),&small,Style::Small,ui.t.muted);
-    ui.text(copy,&clip.title,Style::Strong,if t.hot{ui.t.accent_text}else{ui.t.text});
-    ui.tip(id("open latest",0),t,copy,tr("Открыть в редакторе","Open in editor"));
-    if t.clicked{clips::open(s,clip);}
+    let mut copy = r.centred(r.w - 4., 44.);
+    let small = format!("{}{duration}  ·  {}", tr("Последний файл", "Latest"), i18n::bytes(clip.bytes));
+    ui.text(copy.take_top(22.), &small, Style::Small, ui.t.muted);
+    ui.text(copy, &clip.title, Style::Strong, if t.hot { ui.t.accent_text } else { ui.t.text });
+    ui.tip(id("open latest", 0), t, copy, tr("Открыть в редакторе", "Open in editor"));
+    if t.clicked {
+        clips::open(s, clip);
+    }
 }
 
 fn metrics(ui: &mut Ui, s: &Status, r: Rect) {
@@ -239,7 +244,7 @@ fn metrics(ui: &mut Ui, s: &Status, r: Rect) {
     }
 }
 
-pub(crate) fn open_image(s:&Shared){
+pub(crate) fn open_image(s: &Shared) {
     let (waker, path) = (s.waker, s.c.output.folder.clone());
     s.aside(
         move || settings::pick_path(waker.handle(), &path, false, &[(tr("Изображения", "Images"), "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp")]),
@@ -251,10 +256,10 @@ pub(crate) fn open_image(s:&Shared){
     );
 }
 
-fn displays_icon(c:&Canvas,r:Rect,ink:Colour){
-    let (x,y)=r.middle();
-    c.stroke(rect(x-9.,y-6.,11.,9.),1.25,1.2,ink);
-    c.stroke(rect(x+5.,y-7.,5.,12.),1.,1.2,ink);
-    c.line((x-4.,y+3.),(x-4.,y+6.),1.2,ink);
-    c.line((x-7.,y+6.),(x-1.,y+6.),1.2,ink);
+fn displays_icon(c: &Canvas, r: Rect, ink: Colour) {
+    let (x, y) = r.middle();
+    c.stroke(rect(x - 9., y - 6., 11., 9.), 1.25, 1.2, ink);
+    c.stroke(rect(x + 5., y - 7., 5., 12.), 1., 1.2, ink);
+    c.line((x - 4., y + 3.), (x - 4., y + 6.), 1.2, ink);
+    c.line((x - 7., y + 6.), (x - 1., y + 6.), 1.2, ink);
 }

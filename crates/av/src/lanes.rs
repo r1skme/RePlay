@@ -12,8 +12,10 @@ unsafe extern "system" {
     fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
 }
 
-pub(crate) fn gently(){
-    unsafe{SetThreadPriority(GetCurrentThread(),-1);}
+pub(crate) fn gently() {
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), -1);
+    }
 }
 
 pub(super) fn budget() -> usize {

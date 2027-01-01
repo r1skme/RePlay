@@ -61,7 +61,7 @@ pub struct Save {
 
 #[derive(Clone)]
 pub struct Record {
-    pub ticket:u64,
+    pub ticket: u64,
     pub title: String,
     pub output: Output,
     pub audio: Audio,
@@ -73,12 +73,29 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Recoverable(f64),
-    Checkpoint(i64,Option<String>),
-    Saved { path: PathBuf, seconds: f64, bytes: u64 },
-    Recorded { path: PathBuf, seconds: f64, bytes: u64 },
-    Shot { path: Option<PathBuf>, copied: bool },
-    Failed { what: &'static str, why: String },
-    WriteFailed { ticket:u64, why:String },
+    Checkpoint(i64, Option<String>),
+    Saved {
+        path: PathBuf,
+        seconds: f64,
+        bytes: u64,
+    },
+    Recorded {
+        path: PathBuf,
+        seconds: f64,
+        bytes: u64,
+    },
+    Shot {
+        path: Option<PathBuf>,
+        copied: bool,
+    },
+    Failed {
+        what: &'static str,
+        why: String,
+    },
+    WriteFailed {
+        ticket: u64,
+        why: String,
+    },
     /// The drive of the replay does not work, and the last minutes are kept in memory instead.
     Memory(String),
 }
@@ -94,7 +111,7 @@ pub struct Stats {
 }
 
 pub struct Store {
-    last_take:AtomicU64,
+    last_take: AtomicU64,
     pub send: Sender<Msg>,
     pub stats: Arc<Stats>,
     thread: Option<JoinHandle<()>>,
@@ -106,26 +123,28 @@ impl Store {
         let stats = Arc::new(Stats::default());
         let inner = stats.clone();
         let thread = std::thread::Builder::new().name("store".into()).spawn(move || Keeper::new(inner, events).run(receive)).unwrap();
-        Store { last_take:AtomicU64::new(0),send, stats, thread: Some(thread) }
+        Store { last_take: AtomicU64::new(0), send, stats, thread: Some(thread) }
     }
 
     /// A late write failure belongs to one display and one take. A
     /// previous recording finishing cannot stop a newer recording.
-    pub(crate) fn begin(&self,mut record:Record)->bool{
-        static NEXT:AtomicU64=AtomicU64::new(1);
-        let ticket=NEXT.fetch_add(1,Ordering::Relaxed);
-        record.ticket=ticket;
-        if self.send.send(Msg::Record(record)).is_err(){return false;}
-        self.last_take.store(ticket,Ordering::Release);
+    pub(crate) fn begin(&self, mut record: Record) -> bool {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
+        record.ticket = ticket;
+        if self.send.send(Msg::Record(record)).is_err() {
+            return false;
+        }
+        self.last_take.store(ticket, Ordering::Release);
         true
     }
 
     #[cfg(test)]
-    pub(crate) fn current_ticket(&self)->u64{
+    pub(crate) fn current_ticket(&self) -> u64 {
         self.last_take.load(Ordering::Acquire)
     }
-    pub(crate) fn owns(&self,ticket:u64)->bool{
-        ticket!=0 && self.last_take.load(Ordering::Acquire)==ticket
+    pub(crate) fn owns(&self, ticket: u64) -> bool {
+        ticket != 0 && self.last_take.load(Ordering::Acquire) == ticket
     }
 
     /// Finishes every file before it returns.
@@ -217,22 +236,24 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
 
     /// No future packet can help once the old ring is detached or trimmed.
     /// Acquire snapshots while its packet references are still valid.
-    fn finish_requests(&mut self){
-        for save in std::mem::take(&mut self.waiting){self.save(save);}
+    fn finish_requests(&mut self) {
+        for save in std::mem::take(&mut self.waiting) {
+            self.save(save);
+        }
     }
 
     fn take(&mut self, m: Msg) {
         match m {
-            Msg::SourceChanged=>{
+            Msg::SourceChanged => {
                 // Complete earlier hotkeys before dropping references to the
                 // previous target. Existing saved clips are never modified.
                 self.finish_requests();
                 self.markers.clear();
-                self.stats.markers.store(0,Ordering::Relaxed);
-                self.ring=None;
-                self.format=None;
+                self.stats.markers.store(0, Ordering::Relaxed);
+                self.ring = None;
+                self.format = None;
                 self.early.clear();
-                self.newest=0;
+                self.newest = 0;
                 self.count();
             }
             Msg::Start => {
@@ -263,26 +284,35 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
                 self.count();
             }
             Msg::Ring(Some(s)) => {
-                if self.ring.is_some(){self.finish_requests();}
-                let place=s.place.clone();
-                if let Some(r)=&mut self.ring {
-                    if let Err(e)=r.reconfigure(s){
+                if self.ring.is_some() {
+                    self.finish_requests();
+                }
+                let place = s.place.clone();
+                if let Some(r) = &mut self.ring {
+                    if let Err(e) = r.reconfigure(s) {
                         // Keep the intact buffer and report the failed move.
                         log!("Buffer settings could not be applied: {e}");
-                        (self.events)(Event::Failed{what:tr("Сохранены предыдущие параметры буфера","Kept previous buffer settings"),why:e.to_string()});
+                        (self.events)(Event::Failed {
+                            what: tr("Сохранены предыдущие параметры буфера", "Kept previous buffer settings"), why: e.to_string()
+                        });
                         return;
                     }
-                }else{
+                } else {
                     match Ring::new(s) {
                         Ok(mut r) => {
-                            if let Some(f)=&self.format{let _=r.set_format(f.clone());}
-                            self.ring=Some(r);
+                            if let Some(f) = &self.format {
+                                let _ = r.set_format(f.clone());
+                            }
+                            self.ring = Some(r);
                         }
-                        Err(e)=>{self.disk_failed(e);return;},
+                        Err(e) => {
+                            self.disk_failed(e);
+                            return;
+                        }
                     }
                 }
-                self.stats.on_disk.store(place!=Place::Memory,Ordering::Relaxed);
-                self.place=place;
+                self.stats.on_disk.store(place != Place::Memory, Ordering::Relaxed);
+                self.place = place;
                 self.count();
             }
             Msg::Save(s) => self.waiting.push(s),
@@ -308,8 +338,12 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
             Msg::Recover(folder, output, audio) => {
                 let found = replay_core::ring::leftovers(&folder);
                 for s in found {
-                    let title = if s.format.game.is_empty() { tr("Восстановлено", "Recovered").to_string() } else { format!("{} ({})", s.format.game, tr("восстановлено", "recovered")) };
-                    self.hand_over(Job { ticket:None, snapshots: vec![s], markers: Vec::new(), title, output: output.clone(), audio: audio.clone() });
+                    let title = if s.format.game.is_empty() {
+                        tr("Восстановлено", "Recovered").to_string()
+                    } else {
+                        format!("{} ({})", s.format.game, tr("восстановлено", "recovered"))
+                    };
+                    self.hand_over(Job { ticket: None, snapshots: vec![s], markers: Vec::new(), title, output: output.clone(), audio: audio.clone() });
                 }
             }
             Msg::Quit => {}
@@ -389,15 +423,17 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
         match taken {
             Some(Ok(snapshots)) if !snapshots.is_empty() => {
                 let markers = self.markers.iter().map(|m| (m.1, m.2, m.3.clone())).collect();
-                self.hand_over(Job { ticket:s.ticket,snapshots, markers, title: s.title, output: s.output, audio: s.audio });
+                self.hand_over(Job { ticket: s.ticket, snapshots, markers, title: s.title, output: s.output, audio: s.audio });
             }
             other => {
-                let why=match other {
-                    Some(Err(e))=>e.to_string(),
-                    _=>tr("Записи ещё нет", "There is nothing recorded yet").into(),
+                let why = match other {
+                    Some(Err(e)) => e.to_string(),
+                    _ => tr("Записи ещё нет", "There is nothing recorded yet").into(),
                 };
-                if let Some(ticket)=s.ticket{(self.events)(Event::Checkpoint(ticket,Some(why.clone())));}
-                (self.events)(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"),why });
+                if let Some(ticket) = s.ticket {
+                    (self.events)(Event::Checkpoint(ticket, Some(why.clone())));
+                }
+                (self.events)(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"), why });
             }
         }
     }
@@ -431,12 +467,14 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
         self.finish_recording(None);
     }
 
-    fn finish_recording(&mut self,error:Option<String>){
-        let Some(r)=self.recorder.take()else{return;};
-        let ticket=r.ticket;
-        let failure=r.stop();
-        if let Some(why)=error.or(failure){
-            (self.events)(Event::WriteFailed{ticket,why});
+    fn finish_recording(&mut self, error: Option<String>) {
+        let Some(r) = self.recorder.take() else {
+            return;
+        };
+        let ticket = r.ticket;
+        let failure = r.stop();
+        if let Some(why) = error.or(failure) {
+            (self.events)(Event::WriteFailed { ticket, why });
         }
     }
 }
@@ -446,7 +484,7 @@ fn folder_of(output: &Output, title: &str) -> PathBuf {
 }
 
 fn save_job<E: Fn(Event)>(job: Job, events: &E) {
-    let mut error=None;
+    let mut error = None;
     for s in &job.snapshots {
         match write_snapshot(s, &job) {
             Ok((path, seconds, bytes)) => {
@@ -454,20 +492,24 @@ fn save_job<E: Fn(Event)>(job: Job, events: &E) {
                 events(Event::Saved { path, seconds, bytes });
             }
             Err(e) => {
-                error.get_or_insert_with(||e.to_string());
+                error.get_or_insert_with(|| e.to_string());
                 log!("Saving failed: {e}");
-                if s.is_recovery(){events(Event::Recoverable(s.seconds()));}
+                if s.is_recovery() {
+                    events(Event::Recoverable(s.seconds()));
+                }
                 events(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"), why: e.to_string() });
             }
         }
     }
-    if let Some(ticket)=job.ticket {events(Event::Checkpoint(ticket,error));}
+    if let Some(ticket) = job.ticket {
+        events(Event::Checkpoint(ticket, error));
+    }
 }
 
 fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64)> {
     let folder = folder_of(&job.output, &job.title);
     let container = job.output.container;
-    let pending=files::Pending::automatic(&folder,&job.title,extension(container))?;
+    let pending = files::Pending::automatic(&folder, &job.title, extension(container))?;
     let options = FileOptions { container, survives: false, title: job.title.clone(), streams: Vec::new() };
     let mut muxer: Option<Muxer> = None;
     let mut guide = replay_core::guide::Writer::default();
@@ -478,7 +520,7 @@ fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64
         }
         let m = muxer.as_mut().unwrap();
         if p.stream == 0 {
-            guide.push_trace(pending.suggested(), s.format.streams[0].micros(p.pts) - m.base, p.pointer,false);
+            guide.push_trace(pending.suggested(), s.format.streams[0].micros(p.pts) - m.base, p.pointer, false);
         }
         Ok(m.write(&p)?)
     });
@@ -494,12 +536,16 @@ fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64
     }
     let seconds = m.seconds();
     m.finish()?;
-    let path=pending.publish_numbered()?;
+    let path = pending.publish_numbered()?;
     let bytes = std::fs::metadata(&path)?.len();
-    if let Err(e) = guide.finish_for(&path,bytes) { log!("Replay mouse data: {e}"); }
+    if let Err(e) = guide.finish_for(&path, bytes) {
+        log!("Replay mouse data: {e}");
+    }
     if job.audio.files {
         for n in separate_tracks(&s.format) {
-            if let Err(e) = sound_file(&path, &s.format, n, |out| s.read(out).map(|_| ())) { log!("Separate audio track: {e}"); }
+            if let Err(e) = sound_file(&path, &s.format, n, |out| s.read(out).map(|_| ())) {
+                log!("Separate audio track: {e}");
+            }
         }
     }
     Ok((path, seconds, bytes))
@@ -511,14 +557,19 @@ fn separate_tracks(f: &Format) -> std::ops::Range<usize> {
 }
 
 /// One track as a file of its own next to the clip, for editors that only see the first one.
-fn sound_file(clip: &Path, format: &Format, track: usize, read: impl Fn(&mut dyn FnMut(Packet) -> std::io::Result<()>) -> std::io::Result<()>) -> std::io::Result<()> {
+fn sound_file(
+    clip: &Path,
+    format: &Format,
+    track: usize,
+    read: impl Fn(&mut dyn FnMut(Packet) -> std::io::Result<()>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use replay_core::config::Container;
     use replay_core::ring::Codec;
     let aac = format.streams[track].codec == Codec::Aac;
     let container = if aac { Container::Mp4 } else { Container::Mkv };
     let name = format!("{} - {}", clip.file_stem().unwrap_or_default().to_string_lossy(), files::clean(&format.streams[track].title));
     let path = files::free(clip.parent().unwrap(), &name, if aac { "m4a" } else { "mka" });
-    let pending=files::Pending::new(&path)?;
+    let pending = files::Pending::new(&path)?;
     let mut muxer: Option<Muxer> = None;
     read(&mut |p| {
         if muxer.is_none() {
@@ -545,7 +596,7 @@ enum Rec {
 
 /// A recording of any length. Has its own thread, because a slow drive must not hold up the replay.
 struct Recorder {
-    ticket:u64,
+    ticket: u64,
     send: Sender<Rec>,
     queued: Arc<AtomicU64>,
     failed: Arc<Mutex<Option<String>>>,
@@ -558,7 +609,7 @@ const MOST_QUEUED: u64 = 768 << 20;
 impl Recorder {
     fn start<E: Fn(Event) + Send + 'static>(about: Record, format: Option<Format>, lead: Option<Snapshot>, stats: Arc<Stats>, events: E) -> Self {
         let (send, receive) = channel();
-        let ticket=about.ticket;
+        let ticket = about.ticket;
         let queued = Arc::new(AtomicU64::new(0));
         let failed = Arc::new(Mutex::new(None));
         let (q, f) = (queued.clone(), failed.clone());
@@ -602,7 +653,7 @@ impl Recorder {
             }
         };
         let thread = std::thread::Builder::new().name("recorder".into()).spawn(work).unwrap();
-        Recorder { ticket,send, queued, failed, thread }
+        Recorder { ticket, send, queued, failed, thread }
     }
 
     fn send(&self, r: Rec) {
@@ -619,10 +670,10 @@ impl Recorder {
         self.failed.lock().unwrap().clone()
     }
 
-    fn stop(self)->Option<String> {
+    fn stop(self) -> Option<String> {
         let _ = self.send.send(Rec::Stop);
-        if self.thread.join().is_err(){
-            return Some(tr("Поток записи прерван","File writer stopped unexpectedly").to_string());
+        if self.thread.join().is_err() {
+            return Some(tr("Поток записи прерван", "File writer stopped unexpectedly").to_string());
         }
         self.failed.lock().unwrap().take()
     }
@@ -662,7 +713,7 @@ impl<E: Fn(Event)> Tape<E> {
         let Some(stream) = format.streams.get(p.stream as usize) else { return Ok(()) };
         let t = stream.micros(p.pts);
         let video = stream.is_video();
-        let resume=matches!(self.state,State::WaitsForKey);
+        let resume = matches!(self.state, State::WaitsForKey);
         match self.state {
             State::Paused => return Ok(()),
             State::WaitsForKey if video && p.key => {
@@ -680,10 +731,12 @@ impl<E: Fn(Event)> Tape<E> {
             let container = self.about.output.container;
             let path = files::claim_recording(&folder, &self.about.title, extension(container))?;
             let options = FileOptions { container, survives: true, title: self.about.title.clone(), streams: Vec::new() };
-            let mux=match Muxer::create(&path,format,&options,t){
-                Ok(m)=>m,
-                Err(e)=>{
-                    if path.metadata().is_ok_and(|m|m.len()==0){let _=std::fs::remove_file(path);}
+            let mux = match Muxer::create(&path, format, &options, t) {
+                Ok(m) => m,
+                Err(e) => {
+                    if path.metadata().is_ok_and(|m| m.len() == 0) {
+                        let _ = std::fs::remove_file(path);
+                    }
                     return Err(e.into());
                 }
             };
@@ -699,10 +752,10 @@ impl<E: Fn(Event)> Tape<E> {
         }
         m.write(&Packet { pts: p.pts - cut, dts: p.dts - cut, ..*p })?;
         if video {
-            self.guide.push_trace(path, t - self.cut - m.base, p.pointer,resume);
+            self.guide.push_trace(path, t - self.cut - m.base, p.pointer, resume);
             self.last = self.last.max(t + 1_000_000 * stream.fps.1 as i64 / stream.fps.0.max(1) as i64);
             // Sampling once per GOP leaves the timer at zero for short clips.
-            if p.key || p.pts % (stream.fps.0.max(1) as i64 / stream.fps.1.max(1) as i64 / 5).max(1)==0 {
+            if p.key || p.pts % (stream.fps.0.max(1) as i64 / stream.fps.1.max(1) as i64 / 5).max(1) == 0 {
                 self.stats.recorded_ms.store((m.seconds() * 1000.0) as u64, Ordering::Relaxed);
                 self.stats.recorded_bytes.store(m.bytes(), Ordering::Relaxed);
             }
@@ -714,7 +767,7 @@ impl<E: Fn(Event)> Tape<E> {
         self.finalize(true)
     }
 
-    fn finalize(&mut self,success:bool)->std::io::Result<()>{
+    fn finalize(&mut self, success: bool) -> std::io::Result<()> {
         let Some((m, path)) = self.file.take() else { return Ok(()) };
         let seconds = m.seconds();
         m.finish()?;
@@ -729,8 +782,12 @@ impl<E: Fn(Event)> Tape<E> {
             }
         }
         let bytes = std::fs::metadata(&path)?.len();
-        if let Err(e) = std::mem::take(&mut self.guide).finish(bytes) { log!("Recording mouse data: {e}"); }
-        if success{(self.events)(Event::Recorded { path, seconds, bytes });}
+        if let Err(e) = std::mem::take(&mut self.guide).finish(bytes) {
+            log!("Recording mouse data: {e}");
+        }
+        if success {
+            (self.events)(Event::Recorded { path, seconds, bytes });
+        }
         Ok(())
     }
 }
@@ -754,71 +811,81 @@ pub fn plan(c: &Config, bits_per_second: i64) -> Settings {
 }
 
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
     #[test]
-    fn late_file_failure_is_reported_once_and_attached_only_to_its_take(){
-        let path=std::env::temp_dir().join(format!("replay-occupied-{}-{}",std::process::id(),files::unix_ms()));
+    fn late_file_failure_is_reported_once_and_attached_only_to_its_take() {
+        let path = std::env::temp_dir().join(format!("replay-occupied-{}-{}", std::process::id(), files::unix_ms()));
         std::fs::File::create_new(&path).unwrap();
-        let (tx,rx)=channel();
-        let mut store=Store::start(move|e|{let _=tx.send(e);});
-        let mut config=Config::default();
-        config.output.folder=path.clone();
-        let request=Record{ticket:0,title:"Test".into(),audio:config.audio,output:config.output,lead_in:0.};
-        let format=Format{streams:vec![replay_core::ring::Stream{tick:(1,30),fps:(30,1),width:64,height:64,..Default::default()}],..Default::default()};
-        store.send.send(Msg::Begin(format,0)).unwrap();
-        for _ in 0..2{
+        let (tx, rx) = channel();
+        let mut store = Store::start(move |e| {
+            let _ = tx.send(e);
+        });
+        let mut config = Config::default();
+        config.output.folder = path.clone();
+        let request = Record { ticket: 0, title: "Test".into(), audio: config.audio, output: config.output, lead_in: 0. };
+        let format = Format {
+            streams: vec![replay_core::ring::Stream { tick: (1, 30), fps: (30, 1), width: 64, height: 64, ..Default::default() }],
+            ..Default::default()
+        };
+        store.send.send(Msg::Begin(format, 0)).unwrap();
+        for _ in 0..2 {
             assert!(store.begin(request.clone()));
-            store.send.send(Msg::Packet(Owned{stream:0,pointer:None,key:true,pts:0,dts:0,data:vec![1]})).unwrap();
+            store.send.send(Msg::Packet(Owned { stream: 0, pointer: None, key: true, pts: 0, dts: 0, data: vec![1] })).unwrap();
             // No later packet can discover the failure.
             store.send.send(Msg::StopRecord).unwrap();
         }
         store.stop();
-        let events=rx.try_iter().collect::<Vec<_>>();
-        let [Event::WriteFailed{ticket:first,..},Event::WriteFailed{ticket:last,..}]=&events[..] else{panic!("unexpected results {events:?}")};
+        let events = rx.try_iter().collect::<Vec<_>>();
+        let [Event::WriteFailed { ticket: first, .. }, Event::WriteFailed { ticket: last, .. }] = &events[..] else { panic!("unexpected results {events:?}") };
         assert!(!store.owns(*first));
         assert!(store.owns(*last));
         std::fs::remove_file(path).unwrap();
     }
 
     #[test]
-    fn a_failed_recovery_export_can_be_retried(){
-        use replay_core::ring::{Stream,leftovers,leftovers_seconds};
-        let root=std::env::temp_dir().join(format!("replay-recovery-attempt-{}-{}",std::process::id(),files::unix_ms()));
-        let active=root.join("active");
-        let recovered=root.join("recovered");
+    fn a_failed_recovery_export_can_be_retried() {
+        use replay_core::ring::{Stream, leftovers, leftovers_seconds};
+        let root = std::env::temp_dir().join(format!("replay-recovery-attempt-{}-{}", std::process::id(), files::unix_ms()));
+        let active = root.join("active");
+        let recovered = root.join("recovered");
         std::fs::create_dir_all(&recovered).unwrap();
-        let mut ring=Ring::new(Settings{place:Place::Disk(active.clone()),keep_secs:60,max_bytes:0}).unwrap();
-        ring.set_format(Format{
-            streams:vec![Stream{tick:(1,1),fps:(1,1),width:320,height:200,..Default::default()}],
-            ..Default::default()
-        }).unwrap();
-        for t in 0..15{
-            ring.push(&Packet{stream:0,pts:t,dts:t,key:true,pointer:None,data:b"sample"}).unwrap();
+        let mut ring = Ring::new(Settings { place: Place::Disk(active.clone()), keep_secs: 60, max_bytes: 0 }).unwrap();
+        ring.set_format(Format { streams: vec![Stream { tick: (1, 1), fps: (1, 1), width: 320, height: 200, ..Default::default() }], ..Default::default() })
+            .unwrap();
+        for t in 0..15 {
+            ring.push(&Packet { stream: 0, pts: t, dts: t, key: true, pointer: None, data: b"sample" }).unwrap();
         }
-        let _=ring.snapshot(None).unwrap();
-        for entry in std::fs::read_dir(&active).unwrap().flatten(){
-            std::fs::copy(entry.path(),recovered.join(entry.file_name())).unwrap();
+        let _ = ring.snapshot(None).unwrap();
+        for entry in std::fs::read_dir(&active).unwrap().flatten() {
+            std::fs::copy(entry.path(), recovered.join(entry.file_name())).unwrap();
         }
         drop(ring);
-        let mut output=Config::default().output;
-        output.folder=root.join("occupied");
-        std::fs::write(&output.folder,"occupied").unwrap();
-        assert_eq!(leftovers_seconds(&recovered),15.);
-        let job=Job{ticket:None,snapshots:leftovers(&recovered),markers:vec![],title:"Demo".into(),output:output.clone(),audio:Audio::default()};
-        let errors=Mutex::new(Vec::new());
-        save_job(job,&|e|errors.lock().unwrap().push(e));
-        let observed=errors.into_inner().unwrap();
-        assert!(observed.iter().any(|e|matches!(e,Event::Failed{..})));
-        assert!(observed.iter().any(|e|matches!(e,Event::Recoverable(s) if *s==15.)));
-        assert_eq!(leftovers_seconds(&recovered),15.);
-        let mut packets=0;
-        for s in leftovers(&recovered){
-            s.read(|_|{packets+=1; Ok(())}).unwrap();
+        let mut output = Config::default().output;
+        output.folder = root.join("occupied");
+        std::fs::write(&output.folder, "occupied").unwrap();
+        assert_eq!(leftovers_seconds(&recovered), 15.);
+        let job =
+            Job { ticket: None, snapshots: leftovers(&recovered), markers: vec![], title: "Demo".into(), output: output.clone(), audio: Audio::default() };
+        let errors = Mutex::new(Vec::new());
+        save_job(job, &|e| errors.lock().unwrap().push(e));
+        let observed = errors.into_inner().unwrap();
+        assert!(observed.iter().any(|e| matches!(e, Event::Failed { .. })));
+        assert!(observed.iter().any(|e| matches!(e,Event::Recoverable(s) if *s==15.)));
+        assert_eq!(leftovers_seconds(&recovered), 15.);
+        let mut packets = 0;
+        for s in leftovers(&recovered) {
+            s.read(|_| {
+                packets += 1;
+                Ok(())
+            })
+            .unwrap();
             s.remove_after_use();
         }
-        assert_eq!(packets,15);
+        assert_eq!(packets, 15);
         std::fs::remove_file(output.folder).unwrap();
-        for folder in [&active,&recovered,&root]{std::fs::remove_dir(folder).unwrap();}
+        for folder in [&active, &recovered, &root] {
+            std::fs::remove_dir(folder).unwrap();
+        }
     }
 }

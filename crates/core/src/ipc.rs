@@ -10,32 +10,47 @@ pub fn pipe_name() -> String {
     let user: String = std::env::var("USERNAME").unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
     // Isolated workspaces must not send commands to one another during
     // concurrent test runs. The pipe ACL still enforces access control.
-    let test=std::env::var_os("REPLAY_HOME").map(|path|{
-        use std::hash::{DefaultHasher,Hash,Hasher};
-        let mut id=DefaultHasher::new();
-        path.hash(&mut id);
-        format!("-test-{:016x}",id.finish())
-    }).unwrap_or_default();
+    let test = std::env::var_os("REPLAY_HOME")
+        .map(|path| {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut id = DefaultHasher::new();
+            path.hash(&mut id);
+            format!("-test-{:016x}", id.finish())
+        })
+        .unwrap_or_default();
     format!(r"\\.\pipe\RePlay-{user}{test}")
 }
 
 /// Only explicit screenshot commands can capture other displays or the focused window.
-#[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
-pub enum ShotMode { Default, Screen, Window, All, Area, Again, Markup, Pin, Text, Scroll, Gif, Ruler, Colour }
+pub enum ShotMode {
+    Default,
+    Screen,
+    Window,
+    All,
+    Area,
+    Again,
+    Markup,
+    Pin,
+    Text,
+    Scroll,
+    Gif,
+    Ruler,
+    Colour,
+}
 
-#[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Selection {
-    pub origin:(i32,i32),
-    pub size:(u32,u32),
-    pub area:(u32,u32,u32,u32),
+    pub origin: (i32, i32),
+    pub size: (u32, u32),
+    pub area: (u32, u32, u32, u32),
 }
 
 impl Selection {
     pub fn valid(&self) -> bool {
-        let (x,y,w,h)=self.area;
-        w>0 && h>0 && x.checked_add(w).is_some_and(|r|r<=self.size.0)
-        && y.checked_add(h).is_some_and(|b|b<=self.size.1)
+        let (x, y, w, h) = self.area;
+        w > 0 && h > 0 && x.checked_add(w).is_some_and(|r| r <= self.size.0) && y.checked_add(h).is_some_and(|b| b <= self.size.1)
     }
 }
 
@@ -44,32 +59,63 @@ impl Selection {
 pub enum Command {
     Status,
     /// The last `seconds`, or as many as the settings say.
-    Save { seconds: Option<u32>, title: Option<String> },
+    Save {
+        seconds: Option<u32>,
+        title: Option<String>,
+    },
     /// Asynchronously keep the whole current buffer before a UI source change.
-    KeepBeforeSwitch { ticket: i64 },
+    KeepBeforeSwitch {
+        ticket: i64,
+    },
     Record,
     Pause,
     /// The persistent id, never the enumeration index. Stale buttons must
     /// not control a different output if a display is reconnected.
-    Display { id:String, action:DisplayAction },
+    Display {
+        id: String,
+        action: DisplayAction,
+    },
     Replay,
-    Marker { text: Option<String> },
-    Shot { region: bool },
-    Capture { mode: ShotMode, delay_ms:u32 },
+    Marker {
+        text: Option<String>,
+    },
+    Shot {
+        region: bool,
+    },
+    Capture {
+        mode: ShotMode,
+        delay_ms: u32,
+    },
     CancelCapture,
-    Remember { selection: Selection },
+    Remember {
+        selection: Selection,
+    },
     Mic,
-    Share { path: Option<PathBuf> },
+    Share {
+        path: Option<PathBuf>,
+    },
     /// The settings changed.
     Reload,
     /// Hotkeys rest while the user presses a new one.
-    Keys { on: bool },
-    Recover { keep: bool },
+    Keys {
+        on: bool,
+    },
+    Recover {
+        keep: bool,
+    },
     Devices,
     /// A screenshot was taken by the window that chooses a part of the screen.
-    Taken { path: Option<PathBuf>, #[serde(default)] copied: bool },
+    Taken {
+        path: Option<PathBuf>,
+        #[serde(default)]
+        copied: bool,
+    },
     /// Shows a message, for parts of the program that are gone before anybody could read it.
-    Tell { title: String, text: String, bad: bool },
+    Tell {
+        title: String,
+        text: String,
+        bad: bool,
+    },
     Quit,
 }
 
@@ -85,7 +131,7 @@ pub enum Answer {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Status {
-    pub displays:Vec<DisplayStatus>,
+    pub displays: Vec<DisplayStatus>,
     pub replay: bool,
     /// Replay is on but waits for its source.
     pub waiting: bool,
@@ -102,7 +148,7 @@ pub struct Status {
     pub on_disk: bool,
     pub game: String,
     pub source: String,
-    pub source_size: (u32,u32),
+    pub source_size: (u32, u32),
     pub encoder: String,
     pub hardware: bool,
     pub width: u32,
@@ -126,7 +172,7 @@ pub struct Status {
     pub mic_level: f32,
     pub sound_level: f32,
     /// In enabled track order. Empty when the sound worker is idle.
-    pub inputs:Vec<InputReading>,
+    pub inputs: Vec<InputReading>,
     pub markers: u32,
     /// Seconds that a crash left behind.
     pub recoverable: f64,
@@ -142,33 +188,39 @@ pub struct Status {
     pub capture_in_ms: u32,
 }
 
-#[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
-#[serde(rename_all="snake_case")]
-pub enum DisplayAction { Start, Finish, Pause, Resume, Save }
-#[derive(Serialize,Deserialize,Clone,Default,PartialEq,Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayAction {
+    Start,
+    Finish,
+    Pause,
+    Resume,
+    Save,
+}
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
 pub struct DisplayStatus {
-    pub id:String,
-    pub recording:bool,
-    pub paused:bool,
-    pub recorded_secs:f64,
-    pub recorded_bytes:u64,
-    pub held_secs:f64,
-    pub held_bytes:u64,
-    pub width:u32,
-    pub height:u32,
-    pub fps:u32,
-    pub encoder:String,
-    pub source:String,
-    pub lost:u64,
-    pub repeated:u64,
-    pub total:u64,
-    pub mbps:f32,
+    pub id: String,
+    pub recording: bool,
+    pub paused: bool,
+    pub recorded_secs: f64,
+    pub recorded_bytes: u64,
+    pub held_secs: f64,
+    pub held_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub encoder: String,
+    pub source: String,
+    pub lost: u64,
+    pub repeated: u64,
+    pub total: u64,
+    pub mbps: f32,
 }
 
-#[derive(Serialize,Deserialize,Clone,Copy,Default,PartialEq,Eq,Debug)]
-#[serde(rename_all="snake_case")]
-pub enum InputState{
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum InputState {
     #[default]
     Waiting,
     Opening,
@@ -178,12 +230,12 @@ pub enum InputState{
     Unavailable,
 }
 
-#[derive(Serialize,Deserialize,Clone,Copy,Default,PartialEq,Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
 #[serde(default)]
-pub struct InputReading{
-    pub state:InputState,
-    pub peak:f32,
-    pub in_mix:bool,
+pub struct InputReading {
+    pub state: InputState,
+    pub peak: f32,
+    pub in_mix: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -195,7 +247,7 @@ pub struct Devices {
     /// Encoders that open on this PC, best first.
     pub encoders: Vec<Encoder>,
     /// True only after a user-initiated capability test.
-    pub tested:bool,
+    pub tested: bool,
     pub card: String,
 }
 

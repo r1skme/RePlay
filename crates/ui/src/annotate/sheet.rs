@@ -41,9 +41,11 @@ impl Tool {
         !matches!(self, Self::Select | Self::Crop | Self::Dropper | Self::Focus | Self::Stamp | Self::Photo | Self::Emoji | Self::Cursor) && !self.filter()
     }
     pub fn movable_layer(self) -> bool {
-        !self.filter() && !matches!(self,Self::Focus | Self::Crop | Self::Dropper | Self::Select)
+        !self.filter() && !matches!(self, Self::Focus | Self::Crop | Self::Dropper | Self::Select)
     }
-    pub fn caption(self)->bool{matches!(self,Self::Text|Self::Bubble)}
+    pub fn caption(self) -> bool {
+        matches!(self, Self::Text | Self::Bubble)
+    }
     pub fn single(self) -> bool {
         matches!(self, Self::Step | Self::Text | Self::Emoji | Self::Cursor)
     }
@@ -76,7 +78,7 @@ pub(super) struct Mark {
 
 impl Mark {
     pub fn new(tool: Tool, a: Point, colour: u32, weight: f32) -> Self {
-        Self { tool, a, b: a, weight, colour, points: Arc::new(vec![(0., 0.)]), label: String::new(), filled:false, photo:None, sample:None }
+        Self { tool, a, b: a, weight, colour, points: Arc::new(vec![(0., 0.)]), label: String::new(), filled: false, photo: None, sample: None }
     }
     pub fn area(&self) -> Rect {
         between(self.a, self.b)
@@ -94,11 +96,13 @@ impl Mark {
             if (prev.0 - x).hypot(prev.1 - y) >= 0.75 && points.len() < 100_000 {
                 points.push((x, y));
             }
-        } else if let Some(pic)=&self.photo && !lock {
-            let aspect=pic.width as f32/pic.height as f32;
-            let w=x.abs().max(y.abs()*aspect);
-            to=(self.a.0+w*x.signum(),self.a.1+(w/aspect)*y.signum());
-        } else if lock && self.tool!=Tool::Bubble {
+        } else if let Some(pic) = &self.photo
+            && !lock
+        {
+            let aspect = pic.width as f32 / pic.height as f32;
+            let w = x.abs().max(y.abs() * aspect);
+            to = (self.a.0 + w * x.signum(), self.a.1 + (w / aspect) * y.signum());
+        } else if lock && self.tool != Tool::Bubble {
             if matches!(self.tool, Tool::Line | Tool::Arrow | Tool::Measure) {
                 let snap = std::f32::consts::FRAC_PI_4;
                 let angle = (y.atan2(x) / snap).round() * snap;
@@ -128,11 +132,11 @@ impl Mark {
         match self.tool {
             Tool::Text => self.caption_box(c),
             Tool::Bubble => {
-                let r=self.caption_box(c);
-                between((r.x.min(self.b.0),r.y.min(self.b.1)),(r.right().max(self.b.0),r.bottom().max(self.b.1)))
+                let r = self.caption_box(c);
+                between((r.x.min(self.b.0), r.y.min(self.b.1)), (r.right().max(self.b.0), r.bottom().max(self.b.1)))
             }
-            Tool::Emoji =>rect(x-26.*k,y-26.*k,52.*k,52.*k),
-            Tool::Cursor=>rect(x-8.*k,y-8.*k,44.*k,52.*k),
+            Tool::Emoji => rect(x - 26. * k, y - 26. * k, 52. * k, 52. * k),
+            Tool::Cursor => rect(x - 8. * k, y - 8. * k, 44. * k, 52. * k),
             Tool::Step => rect(x - 17. * k, y - 17. * k, 34. * k, 34. * k),
             Tool::Pen => {
                 let mut b = rect(x, y, 0., 0.);
@@ -156,7 +160,7 @@ impl Mark {
             (p.0 - a.0 - x * t).hypot(p.1 - a.1 - y * t) <= epsilon
         };
         match self.tool {
-            Tool::Bubble=>self.caption_box(c).inset(-epsilon).has(p)||near(self.caption_box(c).middle(),self.b),
+            Tool::Bubble => self.caption_box(c).inset(-epsilon).has(p) || near(self.caption_box(c).middle(), self.b),
             Tool::Line | Tool::Arrow | Tool::Measure => near(self.a, self.b),
             Tool::Pen => {
                 let add = |q: Point| (self.a.0 + q.0, self.a.1 + q.1);
@@ -165,12 +169,12 @@ impl Mark {
             _ => true,
         }
     }
-    fn draw(&self, c: &Canvas, background: &Image, number: usize,crop:Rect) {
+    fn draw(&self, c: &Canvas, background: &Image, number: usize, crop: Rect) {
         use Tool::*;
         let (ink, w, r) = (hex(self.colour), self.weight, self.area());
         match self.tool {
             Line => c.line(self.a, self.b, w, ink),
-            Measure => super::callouts::measure(c,crop,self),
+            Measure => super::callouts::measure(c, crop, self),
             Arrow => {
                 let (x, y) = (self.b.0 - self.a.0, self.b.1 - self.a.1);
                 let d = x.hypot(y).max(0.1);
@@ -180,8 +184,8 @@ impl Mark {
                 c.line(self.a, (mid.0 + s * u * 0.2, mid.1 + s * v * 0.2), w, ink);
                 c.shape(&[self.b, (mid.0 + s * v * 0.49, mid.1 - s * u * 0.49), (mid.0 - s * v * 0.49, mid.1 + s * u * 0.49)], ink);
             }
-            Frame if self.filled => c.fill(r,2.,ink),
-            Oval if self.filled => c.ellipse(r,ink),
+            Frame if self.filled => c.fill(r, 2., ink),
+            Oval if self.filled => c.ellipse(r, ink),
             Frame => c.stroke(r, 2., w, ink),
             Oval => c.oval(r, w, ink),
             Pen => {
@@ -194,13 +198,23 @@ impl Mark {
             Highlight => c.fill(r, 1., ink.fade(0.38)),
             Text | Bubble if !self.label.trim().is_empty() => {
                 let b = self.caption_box(c);
-                if self.tool==Bubble{self.tail(c,b,ink)}
-                if !self.filled{ c.fill(b, 5. * self.scale(), ink); }
+                if self.tool == Bubble {
+                    self.tail(c, b, ink)
+                }
+                if !self.filled {
+                    c.fill(b, 5. * self.scale(), ink);
+                }
                 c.placed(b.x, b.y, self.scale(), || {
-                    c.text(rect(9., 0., b.w / self.scale() - 18., 34.), &self.label, Style::Heading, if self.filled {ink}else{contrast(ink)}, Align::Centre)
+                    c.text(
+                        rect(9., 0., b.w / self.scale() - 18., 34.),
+                        &self.label,
+                        Style::Heading,
+                        if self.filled { ink } else { contrast(ink) },
+                        Align::Centre,
+                    )
                 });
             }
-            Photo|Stamp|Cursor|Emoji=> self.overlay(c,background),
+            Photo | Stamp | Cursor | Emoji => self.overlay(c, background),
             Step => {
                 c.disc(self.a, 17. * self.scale(), ink);
                 c.ring(self.a, 17. * self.scale(), 1.8 * self.scale(), hex(0xffffff));
@@ -227,54 +241,61 @@ impl Mark {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sheet {
-    pub frame:Option<super::design::Frame>,
-    pub shade:f32,
+    pub frame: Option<super::design::Frame>,
+    pub shade: f32,
     pub crop: Rect,
     pub marks: Vec<Mark>,
 }
 impl Sheet {
     pub fn new(s: &Shot) -> Self {
-        Self { frame:None,shade:0.58,crop: rect(0., 0., s.width as f32, s.height as f32), marks: vec![] }
+        Self { frame: None, shade: 0.58, crop: rect(0., 0., s.width as f32, s.height as f32), marks: vec![] }
     }
-    pub fn draw(&self, c: &Canvas, background: &Image,preview:Option<&Mark>,stale:Option<(&[Mark],f32)>) {
+    pub fn draw(&self, c: &Canvas, background: &Image, preview: Option<&Mark>, stale: Option<(&[Mark], f32)>) {
         c.image_part(background, self.crop, self.crop, 0., 1.);
         // A previous blur or mosaic can include pixels now covered. Hide
         // affected pixels before drawing any adornment over the old image.
-        if let Some((previous,guard))=stale{
-            for m in previous.iter().chain(&self.marks).chain(preview).filter(|m|m.tool.filter()) {
-                c.fill(filters::solid_bounds(m.area()).inset(-guard),0.,hex(0x18191c));
+        if let Some((previous, guard)) = stale {
+            for m in previous.iter().chain(&self.marks).chain(preview).filter(|m| m.tool.filter()) {
+                c.fill(filters::solid_bounds(m.area()).inset(-guard), 0., hex(0x18191c));
             }
         }
-        super::callouts::shade(c,self.crop,self.shade,&self.marks,preview);
+        super::callouts::shade(c, self.crop, self.shade, &self.marks, preview);
         let mut number = 0;
-        let marks=self.marks.iter().chain(preview);
+        let marks = self.marks.iter().chain(preview);
         for m in marks.clone().filter(|m| m.tool != Tool::Cover).chain(marks.filter(|m| m.tool == Tool::Cover)) {
             if m.tool == Tool::Step {
                 number += 1;
             }
-            if stale.is_some() && matches!(m.tool, Tool::Lens|Tool::Stamp) {
-                c.fill(m.area(),6.,hex(0x18191c));
-                c.stroke(m.area(),6.,m.weight,hex(m.colour));
-            }else{ m.draw(c, background, number,self.crop); }
+            if stale.is_some() && matches!(m.tool, Tool::Lens | Tool::Stamp) {
+                c.fill(m.area(), 6., hex(0x18191c));
+                c.stroke(m.area(), 6., m.weight, hex(m.colour));
+            } else {
+                m.draw(c, background, number, self.crop);
+            }
         }
     }
     pub fn render(&self, source: &Shot, percent: u32) -> windows::core::Result<Shot> {
-        self.render_image(source,percent,false,None)
+        self.render_image(source, percent, false, None)
     }
-    pub fn render_image(&self,source:&Shot,percent:u32,transparent:bool,cached:Option<&[u8]>)->windows::core::Result<Shot>{
+    pub fn render_image(&self, source: &Shot, percent: u32, transparent: bool, cached: Option<&[u8]>) -> windows::core::Result<Shot> {
         let p = percent as f32 / 100.;
-        let bounds=self.bounds();
+        let bounds = self.bounds();
         let width = (bounds.w * p).round().max(1.) as u32;
         let height = (bounds.h * p).round().max(1.) as u32;
-        if !replay_engine::picture::valid_size(width,height){
-            return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG,replay_core::tr("Уменьшите масштаб или отступ","Reduce the size or padding")));
+        if !replay_engine::picture::valid_size(width, height) {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_INVALIDARG,
+                replay_core::tr("Уменьшите масштаб или отступ", "Reduce the size or padding"),
+            ));
         }
         let c = Canvas::new(None, (width, height), 1.)?;
         let filtered = cached.map(std::borrow::Cow::Borrowed).unwrap_or_else(|| filters::apply(source, &self.marks));
         let image = c.load(source.width, source.height, &filtered)?;
-        for photo in self.marks.iter().filter_map(|m|m.photo.as_ref()){photo.texture(&c)?;}
-        c.begin(if transparent{hex(0).fade(0.)}else{hex(0xffffff)});
-        c.placed(-bounds.x * p, -bounds.y * p, p, || self.composed(&c, &image,None,None));
+        for photo in self.marks.iter().filter_map(|m| m.photo.as_ref()) {
+            photo.texture(&c)?;
+        }
+        c.begin(if transparent { hex(0).fade(0.) } else { hex(0xffffff) });
+        c.placed(-bounds.x * p, -bounds.y * p, p, || self.composed(&c, &image, None, None));
         c.end()?;
         Ok(Shot { width, height, pixels: c.read()? })
     }

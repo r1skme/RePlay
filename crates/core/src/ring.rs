@@ -14,7 +14,7 @@ use std::io::{self, Read};
 use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool,Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -56,15 +56,15 @@ impl Stream {
 
     /// Round the boundary only once. At 60 fps, independently truncating
     /// the timestamp and frame duration loses a microsecond every session.
-    fn frame_end(&self,pts:i64)->i64 {
-        if self.tick == (self.fps.1,self.fps.0) {
+    fn frame_end(&self, pts: i64) -> i64 {
+        if self.tick == (self.fps.1, self.fps.0) {
             return self.micros(pts.saturating_add(1));
         }
-        let den=i128::from(self.tick.1.max(1));
-        let fps=i128::from(self.fps.0.max(1));
-        let time=i128::from(pts)*i128::from(self.tick.0)*1_000_000;
-        let partial=time.rem_euclid(den)*fps+i128::from(self.fps.1.max(1))*1_000_000*den;
-        (time.div_euclid(den)+partial/(den*fps)).clamp(i64::MIN as i128,i64::MAX as i128) as i64
+        let den = i128::from(self.tick.1.max(1));
+        let fps = i128::from(self.fps.0.max(1));
+        let time = i128::from(pts) * i128::from(self.tick.0) * 1_000_000;
+        let partial = time.rem_euclid(den) * fps + i128::from(self.fps.1.max(1)) * 1_000_000 * den;
+        (time.div_euclid(den) + partial / (den * fps)).clamp(i64::MIN as i128, i64::MAX as i128) as i64
     }
 
     /// Microseconds.
@@ -99,21 +99,23 @@ const MAGIC: &[u8; 8] = b"RePlay\x00\x01";
 pub const EXTENSION: &str = "rpchunk";
 
 fn put(out: &mut Vec<u8>, p: &Packet) {
-    let count=p.pointer.map_or(0,|p|p.earlier().len()as u8);
+    let count = p.pointer.map_or(0, |p| p.earlier().len() as u8);
     let size = p.data.len() + if p.pointer.is_some() { crate::guide::Trace::packed_size(count) } else { 0 };
     out.reserve(HEAD + size);
     out.push(p.stream);
-    out.push(p.key as u8 | (u8::from(p.pointer.is_some()) << 1) | (count<<2));
+    out.push(p.key as u8 | (u8::from(p.pointer.is_some()) << 1) | (count << 2));
     out.extend_from_slice(&(size as u32).to_le_bytes());
     out.extend_from_slice(&p.pts.to_le_bytes());
     out.extend_from_slice(&p.dts.to_le_bytes());
     out.extend_from_slice(p.data);
-    if let Some(trace) = p.pointer {trace.pack(out);}
+    if let Some(trace) = p.pointer {
+        trace.pack(out);
+    }
 }
 
 enum Body {
     Memory(Vec<u8>),
-    Disk { file: Option<File>, path: PathBuf, head: u64, remove:AtomicBool },
+    Disk { file: Option<File>, path: PathBuf, head: u64, remove: AtomicBool },
 }
 
 struct Chunk {
@@ -126,7 +128,9 @@ struct Chunk {
 
 impl Drop for Chunk {
     fn drop(&mut self) {
-        if let Body::Disk { file, path, remove, .. } = &mut self.body && remove.load(Ordering::Relaxed) {
+        if let Body::Disk { file, path, remove, .. } = &mut self.body
+            && remove.load(Ordering::Relaxed)
+        {
             drop(file.take());
             let _ = std::fs::remove_file(path);
         }
@@ -162,9 +166,9 @@ const WRITE_AFTER: i64 = 2_000_000;
 
 // Parallel displays can share both the process and exact start timestamp.
 // Sorting by this id keeps every recovered take contiguous on disk.
-static NEXT_RING:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1);
+static NEXT_RING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 pub struct Ring {
-    id:u32,
+    id: u32,
     settings: Settings,
     format: Option<Arc<Format>>,
     session: u32,
@@ -172,8 +176,8 @@ pub struct Ring {
     open: Option<Open>,
     sealed_bytes: u64,
     /// A sum of spans, independent of the PTS origin of each capture session.
-    sealed_micros:i64,
-    rotate:bool,
+    sealed_micros: i64,
+    rotate: bool,
     /// The size of the last chunk in memory, to ask for the right amount at once.
     usual: usize,
     counter: u32,
@@ -189,8 +193,10 @@ struct Open {
     end: i64,
 }
 
-impl Part{
-    fn micros(&self)->i64{self.end.saturating_sub(self.chunk.start).max(0)}
+impl Part {
+    fn micros(&self) -> i64 {
+        self.end.saturating_sub(self.chunk.start).max(0)
+    }
 }
 
 impl Ring {
@@ -198,17 +204,31 @@ impl Ring {
         if let Place::Disk(folder) = &settings.place {
             std::fs::create_dir_all(folder)?;
         }
-        Ok(Ring { id:NEXT_RING.fetch_add(1,Ordering::Relaxed), settings, format: None, session: 0, done: VecDeque::new(), open: None, sealed_bytes: 0, sealed_micros:0,rotate:false,usual: 1 << 20, counter: 0 })
+        Ok(Ring {
+            id: NEXT_RING.fetch_add(1, Ordering::Relaxed),
+            settings,
+            format: None,
+            session: 0,
+            done: VecDeque::new(),
+            open: None,
+            sealed_bytes: 0,
+            sealed_micros: 0,
+            rotate: false,
+            usual: 1 << 20,
+            counter: 0,
+        })
     }
 
     /// Existing chunks own their storage. Switch only at the next keyframe,
     /// leaving the old frames available even across RAM/disk changes.
-    pub fn reconfigure(&mut self,settings:Settings)->io::Result<()> {
-        if self.settings.place!=settings.place {
-            if let Place::Disk(path)=&settings.place{std::fs::create_dir_all(path)?;}
-            self.rotate=true;
+    pub fn reconfigure(&mut self, settings: Settings) -> io::Result<()> {
+        if self.settings.place != settings.place {
+            if let Place::Disk(path) = &settings.place {
+                std::fs::create_dir_all(path)?;
+            }
+            self.rotate = true;
         }
-        self.settings=settings;
+        self.settings = settings;
         self.forget();
         Ok(())
     }
@@ -228,10 +248,12 @@ impl Ring {
             let t = stream.micros(p.pts);
             let shortest = if self.settings.place == Place::Memory { 0 } else { DISK_CHUNK };
             if p.key && (self.rotate || self.open.as_ref().is_none_or(|o| t - o.chunk.start >= shortest)) {
-                if let Some(old)=&mut self.open { old.end=old.end.max(t); }
+                if let Some(old) = &mut self.open {
+                    old.end = old.end.max(t);
+                }
                 self.seal()?;
                 self.begin(format.clone(), t)?;
-                self.rotate=false;
+                self.rotate = false;
                 self.forget();
             }
             if let Some(o) = &mut self.open {
@@ -241,7 +263,7 @@ impl Ring {
         // Sound from before the first keyframe has no picture.
         let Some(o) = &mut self.open else { return Ok(()) };
         put(&mut o.buffer, p);
-        if matches!(o.chunk.body,Body::Disk {..}) && (o.buffer.len() >= WRITE_AT || o.end - o.saved >= WRITE_AFTER) {
+        if matches!(o.chunk.body, Body::Disk { .. }) && (o.buffer.len() >= WRITE_AT || o.end - o.saved >= WRITE_AFTER) {
             o.write()?;
         }
         Ok(())
@@ -253,13 +275,13 @@ impl Ring {
             Place::Memory => (Body::Memory(Vec::new()), self.usual + self.usual / 8),
             Place::Disk(folder) => {
                 // Never truncate an older live snapshot or a recoverable file.
-                let (file,path)=loop{
-                    self.counter=self.counter.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
-                    let path=folder.join(format!("{:013}-{}-{:08X}-{:06}.{EXTENSION}",format.began.max(0),std::process::id(),self.id,self.counter));
-                    match OpenOptions::new().read(true).write(true).create_new(true).share_mode(1).open(&path){
-                        Ok(file)=>break (file,path),
-                        Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,
-                        Err(e)=>return Err(e),
+                let (file, path) = loop {
+                    self.counter = self.counter.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
+                    let path = folder.join(format!("{:013}-{}-{:08X}-{:06}.{EXTENSION}", format.began.max(0), std::process::id(), self.id, self.counter));
+                    match OpenOptions::new().read(true).write(true).create_new(true).share_mode(1).open(&path) {
+                        Ok(file) => break (file, path),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(e),
                     }
                 };
                 let text = serde_json::to_vec(&*format)?;
@@ -268,7 +290,7 @@ impl Ring {
                 head.extend_from_slice(&text);
                 write_at(&file, &head, 0)?;
                 written = head.len() as u64;
-                (Body::Disk { file: Some(file), path, head: written, remove:AtomicBool::new(true) }, WRITE_AT + (WRITE_AT >> 1))
+                (Body::Disk { file: Some(file), path, head: written, remove: AtomicBool::new(true) }, WRITE_AT + (WRITE_AT >> 1))
             }
         };
         let chunk = Arc::new(Chunk { format, session: self.session, start, body });
@@ -291,34 +313,36 @@ impl Ring {
                 o.write()?;
                 // A short, optional footer speeds up recovery of long buffers.
                 // Older readers ignore tails shorter than a packet header.
-                if let Body::Disk{file:Some(file),..}=&o.chunk.body{
-                    let mut footer=[0u8;20];
+                if let Body::Disk { file: Some(file), .. } = &o.chunk.body {
+                    let mut footer = [0u8; 20];
                     footer[..4].copy_from_slice(b"RPT1");
                     footer[4..12].copy_from_slice(&o.chunk.start.to_le_bytes());
                     footer[12..20].copy_from_slice(&o.end.to_le_bytes());
-                    write_at(file,&footer,o.written)?;
+                    write_at(file, &footer, o.written)?;
                 }
                 Part { chunk: o.chunk, length: o.written, end: o.end }
             }
         };
         self.sealed_bytes += part.length;
-        self.sealed_micros+=part.micros();
+        self.sealed_micros += part.micros();
         self.done.push_back(part);
         Ok(())
     }
 
-    fn micros(&self)->i64{
-        self.sealed_micros+self.open.as_ref().map_or(0,|o|o.end.saturating_sub(o.chunk.start).max(0))
+    fn micros(&self) -> i64 {
+        self.sealed_micros + self.open.as_ref().map_or(0, |o| o.end.saturating_sub(o.chunk.start).max(0))
     }
 
     /// Retain a complete keyframe group at the left boundary. Independent
     /// clocks in successive sessions must never keep stale data indefinitely.
     fn forget(&mut self) {
-        let keep=self.settings.keep_secs as i64*1_000_000;
-        while let Some(first)=self.done.front(){
-            let old=self.micros()-first.micros()>=keep;
-            let much=self.settings.max_bytes>0&&self.sealed_bytes>self.settings.max_bytes;
-            if !old&&!much{break;}
+        let keep = self.settings.keep_secs as i64 * 1_000_000;
+        while let Some(first) = self.done.front() {
+            let old = self.micros() - first.micros() >= keep;
+            let much = self.settings.max_bytes > 0 && self.sealed_bytes > self.settings.max_bytes;
+            if !old && !much {
+                break;
+            }
             self.drop_oldest();
         }
     }
@@ -327,7 +351,7 @@ impl Ring {
     pub fn drop_oldest(&mut self) -> bool {
         let Some(p) = self.done.pop_front() else { return false };
         self.sealed_bytes -= p.length;
-        self.sealed_micros-=p.micros();
+        self.sealed_micros -= p.micros();
         true
     }
 
@@ -335,26 +359,28 @@ impl Ring {
         self.done.clear();
         self.open = None;
         self.sealed_bytes = 0;
-        self.sealed_micros=0;
+        self.sealed_micros = 0;
     }
 
     /// Total time and bytes currently available across capture sessions.
-    pub fn held(&self)->(f64,u64){
-        (self.micros() as f64/1e6,self.sealed_bytes+self.open.as_ref().map_or(0,|o|o.written+o.buffer.len() as u64))
+    pub fn held(&self) -> (f64, u64) {
+        (self.micros() as f64 / 1e6, self.sealed_bytes + self.open.as_ref().map_or(0, |o| o.written + o.buffer.len() as u64))
     }
 
     /// Everything from the last `seconds`, one part for every session, oldest first.
     pub fn snapshot(&mut self, seconds: Option<f64>) -> io::Result<Vec<Snapshot>> {
         // A 15-second clip out of a day should touch just the tail of the queue.
-        let mut first=self.done.len();
-        let mut left=seconds.map_or(i64::MAX,|s|(s*1e6) as i64);
-        left=left.saturating_sub(self.micros()-self.sealed_micros);
-        for part in self.done.iter().rev(){
-            if left<=0{break;}
-            left=left.saturating_sub(part.micros());
-            first-=1;
+        let mut first = self.done.len();
+        let mut left = seconds.map_or(i64::MAX, |s| (s * 1e6) as i64);
+        left = left.saturating_sub(self.micros() - self.sealed_micros);
+        for part in self.done.iter().rev() {
+            if left <= 0 {
+                break;
+            }
+            left = left.saturating_sub(part.micros());
+            first -= 1;
         }
-        let mut parts:Vec<Part>=self.done.range(first.saturating_sub(1)..).cloned().collect();
+        let mut parts: Vec<Part> = self.done.range(first.saturating_sub(1)..).cloned().collect();
         if let Some(o) = &mut self.open {
             parts.push(match &o.chunk.body {
                 Body::Memory(_) => {
@@ -413,9 +439,11 @@ impl Open {
 fn write_at(file: &File, data: &[u8], at: u64) -> io::Result<()> {
     let mut done = 0;
     while done < data.len() {
-        let n=file.seek_write(&data[done..], at + done as u64)?;
-        if n==0 {return Err(io::ErrorKind::WriteZero.into());}
-        done+=n;
+        let n = file.seek_write(&data[done..], at + done as u64)?;
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        done += n;
     }
     Ok(())
 }
@@ -483,15 +511,17 @@ impl Snapshot {
         Ok(best)
     }
 
-    pub fn is_recovery(&self)->bool{
-        self.parts.first().is_some_and(|p|matches!(&p.chunk.body,Body::Disk{remove,..} if !remove.load(Ordering::Relaxed)))
+    pub fn is_recovery(&self) -> bool {
+        self.parts.first().is_some_and(|p| matches!(&p.chunk.body,Body::Disk{remove,..} if !remove.load(Ordering::Relaxed)))
     }
 
     /// Only successful publication or an explicit discard may consume
     /// recovered data. Failed exports can be retried on the next launch.
     pub fn remove_after_use(&self) {
         for p in &self.parts {
-            if let Body::Disk{remove,..}=&p.chunk.body{remove.store(true,Ordering::Relaxed);}
+            if let Body::Disk { remove, .. } = &p.chunk.body {
+                remove.store(true, Ordering::Relaxed);
+            }
         }
     }
 
@@ -530,10 +560,14 @@ fn cut(data: &[u8]) -> Option<(Packet<'_>, &[u8])> {
     let body = data.get(HEAD..HEAD + size)?;
     let number = |at: usize| i64::from_le_bytes(head[at..at + 8].try_into().unwrap());
     let (body, pointer) = if head[1] & 2 != 0 {
-        let count=head[1]>>2;
+        let count = head[1] >> 2;
         let (payload, tag) = body.split_at(size.checked_sub(crate::guide::Trace::packed_size(count))?);
-        (payload, Some(crate::guide::Trace::unpack(count,tag)?))
-    } else if head[1]&!1==0 { (body, None) } else {return None};
+        (payload, Some(crate::guide::Trace::unpack(count, tag)?))
+    } else if head[1] & !1 == 0 {
+        (body, None)
+    } else {
+        return None;
+    };
     Some((Packet { pointer, stream: head[0], key: head[1] & 1 != 0, pts: number(6), dts: number(14), data: body }, &data[HEAD + size..]))
 }
 
@@ -575,13 +609,8 @@ fn walk_file(file: &File, mut at: u64, length: u64, out: &mut impl FnMut(Packet)
 
 /// What a crash left behind in the folder, one snapshot for every session.
 pub fn leftovers(folder: &Path) -> Vec<Snapshot> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == EXTENSION))
-        .collect();
+    let mut files: Vec<PathBuf> =
+        std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == EXTENSION)).collect();
     files.sort();
     let mut found: Vec<Snapshot> = Vec::new();
     for path in files {
@@ -596,12 +625,18 @@ pub fn leftovers(folder: &Path) -> Vec<Snapshot> {
 }
 
 /// The same as `leftovers`, but the files stay where they are.
-pub fn leftovers_seconds(folder:&Path)->f64 {
+pub fn leftovers_seconds(folder: &Path) -> f64 {
     // Iterate one file at a time. Merely looking at a recovery prompt neither
     // consumes the files nor leaks the paths, handles or format descriptions.
-    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e|e.path())
-        .filter(|p|p.extension().is_some_and(|ext|ext==EXTENSION))
-        .filter_map(|path|reopen(&path).ok()).map(|part|part.micros() as f64/1e6).sum()
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == EXTENSION))
+        .filter_map(|path| reopen(&path).ok())
+        .map(|part| part.micros() as f64 / 1e6)
+        .sum()
 }
 
 fn reopen(path: &Path) -> io::Result<Part> {
@@ -616,40 +651,51 @@ fn reopen(path: &Path) -> io::Result<Part> {
     let mut text = vec![0; length];
     file.read_exact(&mut text)?;
     let format: Format = serde_json::from_slice(&text)?;
-    let base=12+length as u64;
-    let mut trailer=[0u8;20];
-    let index=if size>base+20 && file.seek_read(&mut trailer,size-20)?==20 && &trailer[..4]==b"RPT1"{
-        let start=i64::from_le_bytes(trailer[4..12].try_into().unwrap());
-        let end=i64::from_le_bytes(trailer[12..20].try_into().unwrap());
-        (end>start && end.saturating_sub(start)<=3_600_000_000).then_some((start,end,size-20))
-    }else{None};
-    let (start,end,size)=if let Some(index)=index {index}else{
+    let base = 12 + length as u64;
+    let mut trailer = [0u8; 20];
+    let index = if size > base + 20 && file.seek_read(&mut trailer, size - 20)? == 20 && &trailer[..4] == b"RPT1" {
+        let start = i64::from_le_bytes(trailer[4..12].try_into().unwrap());
+        let end = i64::from_le_bytes(trailer[12..20].try_into().unwrap());
+        (end > start && end.saturating_sub(start) <= 3_600_000_000).then_some((start, end, size - 20))
+    } else {
+        None
+    };
+    let (start, end, size) = if let Some(index) = index {
+        index
+    } else {
         // Legacy files and the final chunk interrupted by an outage.
-        let (mut start,mut end)=(None,0);
-        walk_file(&file,base,size,&mut |p|{
-            if let Some(s)=format.streams.get(p.stream as usize).filter(|s|s.is_video()){
-                let t=s.micros(p.pts);
+        let (mut start, mut end) = (None, 0);
+        walk_file(&file, base, size, &mut |p| {
+            if let Some(s) = format.streams.get(p.stream as usize).filter(|s| s.is_video()) {
+                let t = s.micros(p.pts);
                 start.get_or_insert(t);
-                end=end.max(s.frame_end(p.pts));
+                end = end.max(s.frame_end(p.pts));
             }
             Ok(())
         })?;
-        (start.ok_or(io::ErrorKind::InvalidData)?,end,size)
+        (start.ok_or(io::ErrorKind::InvalidData)?, end, size)
     };
-    let body=Body::Disk{file:Some(file),path:path.into(),head:base,remove:AtomicBool::new(false)};
+    let body = Body::Disk { file: Some(file), path: path.into(), head: base, remove: AtomicBool::new(false) };
     Ok(Part { chunk: Arc::new(Chunk { format: Arc::new(format), session: 0, start, body }), length: size, end })
 }
 
 /// Removes what a crash left behind, when the user does not want it.
 pub fn discard_leftovers(folder: &Path) {
-    for saved in leftovers(folder){saved.remove_after_use();}
+    for saved in leftovers(folder) {
+        saved.remove_after_use();
+    }
     // Only our own incomplete files. A matching extension alone is not proof.
-    for e in std::fs::read_dir(folder).into_iter().flatten().flatten(){
-        let path=e.path();
-        if path.extension().is_some_and(|ext|ext==EXTENSION) && e.file_type().is_ok_and(|t|t.is_file())
-            && let Ok(mut f)=OpenOptions::new().read(true).write(true).share_mode(1).open(&path){
-            let mut magic=[0u8;8];
-            if f.read_exact(&mut magic).is_ok() && magic==*MAGIC {drop(f);let _=std::fs::remove_file(path);}
+    for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = e.path();
+        if path.extension().is_some_and(|ext| ext == EXTENSION)
+            && e.file_type().is_ok_and(|t| t.is_file())
+            && let Ok(mut f) = OpenOptions::new().read(true).write(true).share_mode(1).open(&path)
+        {
+            let mut magic = [0u8; 8];
+            if f.read_exact(&mut magic).is_ok() && magic == *MAGIC {
+                drop(f);
+                let _ = std::fs::remove_file(path);
+            }
         }
     }
 }
@@ -659,33 +705,32 @@ mod tests {
     #[test]
     fn optional_pointer_round_trips_without_changing_encoded_packets() {
         let mut bytes = Vec::new();
-        let plain = Packet { stream:0, key:true, pts:18, dts:18, data:b"frame", pointer:None };
-        let guided = Packet { pointer:Some(crate::guide::Point::at(0.8,0.12,2).into()), ..plain };
+        let plain = Packet { stream: 0, key: true, pts: 18, dts: 18, data: b"frame", pointer: None };
+        let guided = Packet { pointer: Some(crate::guide::Point::at(0.8, 0.12, 2).into()), ..plain };
         put(&mut bytes, &plain);
         put(&mut bytes, &guided);
         let (a, rest) = cut(&bytes).unwrap();
-        assert_eq!(a,plain);
-        assert_eq!(cut(rest).unwrap(),(guided,&[][..]));
-        assert!(cut(&rest[..rest.len()-1]).is_none());
+        assert_eq!(a, plain);
+        assert_eq!(cut(rest).unwrap(), (guided, &[][..]));
+        assert!(cut(&rest[..rest.len() - 1]).is_none());
         let mut short = rest.to_vec();
         short[2..6].copy_from_slice(&3u32.to_le_bytes());
         assert!(cut(&short).is_none());
-        let mut trace=guided.pointer.unwrap();
-        for age in [62,33,17,7]{
-            assert!(trace.add(age,crate::guide::Point::at(0.7,0.13,0)));
+        let mut trace = guided.pointer.unwrap();
+        for age in [62, 33, 17, 7] {
+            assert!(trace.add(age, crate::guide::Point::at(0.7, 0.13, 0)));
         }
-        assert!(!trace.add(3,crate::guide::Point::HIDDEN));
-        let sub=Packet{pointer:Some(trace),..plain};
-        let mut bytes=vec![];
-        put(&mut bytes,&sub);
-        assert_eq!(cut(&bytes).unwrap(),(sub,&[][..]));
-        bytes[1]|=0x80;
+        assert!(!trace.add(3, crate::guide::Point::HIDDEN));
+        let sub = Packet { pointer: Some(trace), ..plain };
+        let mut bytes = vec![];
+        put(&mut bytes, &sub);
+        assert_eq!(cut(&bytes).unwrap(), (sub, &[][..]));
+        bytes[1] |= 0x80;
         assert!(cut(&bytes).is_none());
-        bytes[1]&=!0x80;
-        bytes[HEAD+plain.data.len()]=0;
+        bytes[1] &= !0x80;
+        bytes[HEAD + plain.data.len()] = 0;
         assert!(cut(&bytes).is_none());
     }
-
 
     use super::*;
 
@@ -720,7 +765,11 @@ mod tests {
     fn collect(s: &Snapshot) -> (Vec<i64>, Vec<i64>) {
         let (mut v, mut a) = (vec![], vec![]);
         s.read(|p| {
-            if p.stream == 0 { v.push(p.pts) } else { a.push(p.pts) }
+            if p.stream == 0 {
+                v.push(p.pts)
+            } else {
+                a.push(p.pts)
+            }
             Ok(())
         })
         .unwrap();
@@ -728,44 +777,44 @@ mod tests {
     }
 
     #[test]
-    fn two_save_commands_use_the_same_rolling_window(){
-        for limit in [20*60,30*60]{
-            let disk=folder(&format!("last-{limit}"));
-            for place in [Place::Memory,Place::Disk(disk.clone())]{
-                let mut r=Ring::new(Settings{keep_secs:limit,place:place.clone(),max_bytes:0}).unwrap();
+    fn two_save_commands_use_the_same_rolling_window() {
+        for limit in [20 * 60, 30 * 60] {
+            let disk = folder(&format!("last-{limit}"));
+            for place in [Place::Memory, Place::Disk(disk.clone())] {
+                let mut r = Ring::new(Settings { keep_secs: limit, place: place.clone(), max_bytes: 0 }).unwrap();
                 r.set_format(format()).unwrap();
-                let limit=i64::from(limit);
-                let end=limit+5*60;
-                feed(&mut r,0,end,12);
-                let save=|r:&mut Ring,seconds:i64,end:i64|{
-                    let files=r.snapshot(Some(seconds as f64)).unwrap();
-                    assert_eq!(files.len(),1);
-                    let (video,audio)=collect(&files[0]);
-                    assert_eq!((video[0],*video.last().unwrap(),video.len()),((end-seconds)*60,end*60-1,seconds as usize*60));
-                    assert_eq!(audio[0],(end-seconds)*48000);
-                    println!("history {} min at {} min: saved {}..{} s, {} frames",limit/60,end/60,end-seconds,end,video.len());
+                let limit = i64::from(limit);
+                let end = limit + 5 * 60;
+                feed(&mut r, 0, end, 12);
+                let save = |r: &mut Ring, seconds: i64, end: i64| {
+                    let files = r.snapshot(Some(seconds as f64)).unwrap();
+                    assert_eq!(files.len(), 1);
+                    let (video, audio) = collect(&files[0]);
+                    assert_eq!((video[0], *video.last().unwrap(), video.len()), ((end - seconds) * 60, end * 60 - 1, seconds as usize * 60));
+                    assert_eq!(audio[0], (end - seconds) * 48000);
+                    println!("history {} min at {} min: saved {}..{} s, {} frames", limit / 60, end / 60, end - seconds, end, video.len());
                     files
                 };
-                let before=r.held();
-                let first=save(&mut r,limit,end);
-                let quick=save(&mut r,120,end);
-                assert_eq!(r.held(),before);
+                let before = r.held();
+                let first = save(&mut r, limit, end);
+                let quick = save(&mut r, 120, end);
+                assert_eq!(r.held(), before);
                 // Force the complete original window past the left edge
                 // while its snapshots are still being read by exporters.
-                feed(&mut r,end,end,12);
-                drop(save(&mut r,limit,end*2));
-                let (old,_) = collect(&first[0]);
-                assert_eq!(old[0],300*60);
-                assert_eq!(collect(&quick[0]).0[0],(end-120)*60);
-                let (held,_)=r.held();
-                assert!((limit as f64..=limit as f64+21.).contains(&held));
+                feed(&mut r, end, end, 12);
+                drop(save(&mut r, limit, end * 2));
+                let (old, _) = collect(&first[0]);
+                assert_eq!(old[0], 300 * 60);
+                assert_eq!(collect(&quick[0]).0[0], (end - 120) * 60);
+                let (held, _) = r.held();
+                assert!((limit as f64..=limit as f64 + 21.).contains(&held));
                 drop(first);
                 drop(quick);
-                if let Place::Disk(folder)=&place{
-                    assert!(files(folder)<=limit as usize/10+3);
+                if let Place::Disk(folder) = &place {
+                    assert!(files(folder) <= limit as usize / 10 + 3);
                 }
             }
-            assert_eq!(files(&disk),0);
+            assert_eq!(files(&disk), 0);
             std::fs::remove_dir(&disk).unwrap();
         }
     }
@@ -844,12 +893,14 @@ mod tests {
         assert_eq!(v[0], 0);
         assert!(v.len() > 33 * 60, "{}", v.len());
         drop(found);
-        assert!(files(&copy)>0,"reading recovery data must leave it intact");
-        let count=files(&copy);
-        assert!(leftovers_seconds(&copy)>=33.);
-        assert_eq!(files(&copy),count);
-        for s in leftovers(&copy){s.remove_after_use();}
-        assert_eq!(files(&copy),0);
+        assert!(files(&copy) > 0, "reading recovery data must leave it intact");
+        let count = files(&copy);
+        assert!(leftovers_seconds(&copy) >= 33.);
+        assert_eq!(files(&copy), count);
+        for s in leftovers(&copy) {
+            s.remove_after_use();
+        }
+        assert_eq!(files(&copy), 0);
         assert!(leftovers(&disk).is_empty() || files(&disk) > 0);
         drop(r);
         let _ = std::fs::remove_dir_all(disk);
@@ -866,69 +917,69 @@ mod tests {
 
     #[test]
     fn changing_duration_or_storage_retains_the_current_keyframe_group() {
-        let disk=folder("move");
-        let mut ring=Ring::new(Settings{keep_secs:15,place:Place::Memory,max_bytes:0}).unwrap();
+        let disk = folder("move");
+        let mut ring = Ring::new(Settings { keep_secs: 15, place: Place::Memory, max_bytes: 0 }).unwrap();
         ring.set_format(format()).unwrap();
-        feed(&mut ring,0,12,32);
-        ring.reconfigure(Settings{keep_secs:40,place:Place::Disk(disk.clone()),max_bytes:0}).unwrap();
-        feed(&mut ring,12,12,32);
-        assert!(ring.held().0>23.9);
-        assert!(files(&disk)>0);
-        let snapshot=ring.snapshot(Some(24.)).unwrap();
-        ring.reconfigure(Settings{keep_secs:12,place:Place::Memory,max_bytes:0}).unwrap();
-        feed(&mut ring,24,17,32);
-        let (v,_)=collect(&snapshot[0]);
-        assert_eq!(v,(0..24*60).collect::<Vec<_>>());
-        let (tail,_)=collect(&ring.snapshot(Some(12.)).unwrap()[0]);
-        assert_eq!(tail,(29*60..41*60).collect::<Vec<_>>());
+        feed(&mut ring, 0, 12, 32);
+        ring.reconfigure(Settings { keep_secs: 40, place: Place::Disk(disk.clone()), max_bytes: 0 }).unwrap();
+        feed(&mut ring, 12, 12, 32);
+        assert!(ring.held().0 > 23.9);
+        assert!(files(&disk) > 0);
+        let snapshot = ring.snapshot(Some(24.)).unwrap();
+        ring.reconfigure(Settings { keep_secs: 12, place: Place::Memory, max_bytes: 0 }).unwrap();
+        feed(&mut ring, 24, 17, 32);
+        let (v, _) = collect(&snapshot[0]);
+        assert_eq!(v, (0..24 * 60).collect::<Vec<_>>());
+        let (tail, _) = collect(&ring.snapshot(Some(12.)).unwrap()[0]);
+        assert_eq!(tail, (29 * 60..41 * 60).collect::<Vec<_>>());
         drop(snapshot);
         drop(ring);
-        assert_eq!(files(&disk),0);
+        assert_eq!(files(&disk), 0);
         std::fs::remove_dir(disk).unwrap();
     }
 
     #[test]
-    fn frequent_session_changes_do_not_pin_old_chunks(){
-        let mut r=Ring::new(Settings{keep_secs:20,place:Place::Memory,max_bytes:0}).unwrap();
+    fn frequent_session_changes_do_not_pin_old_chunks() {
+        let mut r = Ring::new(Settings { keep_secs: 20, place: Place::Memory, max_bytes: 0 }).unwrap();
         for n in 0..128 {
-            r.set_format(Format{began:n,..format()}).unwrap();
-            feed(&mut r,0,2,64);
+            r.set_format(Format { began: n, ..format() }).unwrap();
+            feed(&mut r, 0, 2, 64);
         }
-        assert!((19.9..21.1).contains(&r.held().0),"{:?}",r.held());
-        assert!(r.done.len()<=21);
-        let s=r.snapshot(Some(11.)).unwrap();
-        assert_eq!(s.len(),6);
-        assert_eq!(s[0].format.began,122);
-        assert_eq!(s[5].format.began,127);
+        assert!((19.9..21.1).contains(&r.held().0), "{:?}", r.held());
+        assert!(r.done.len() <= 21);
+        let s = r.snapshot(Some(11.)).unwrap();
+        assert_eq!(s.len(), 6);
+        assert_eq!(s[0].format.began, 122);
+        assert_eq!(s[5].format.began, 127);
     }
 
     #[test]
-    fn a_virtual_day_includes_the_last_half_minute_exactly(){
+    fn a_virtual_day_includes_the_last_half_minute_exactly() {
         // A small payload per second exercises every segment and wrap without
         // recording or encoding any real screen data.
-        let mut r=Ring::new(Settings{keep_secs:86400,place:Place::Memory,max_bytes:0}).unwrap();
-        let mut fmt=format();
-        fmt.streams[0].fps=(1,1);
-        fmt.streams[0].tick=(1,1);
+        let mut r = Ring::new(Settings { keep_secs: 86400, place: Place::Memory, max_bytes: 0 }).unwrap();
+        let mut fmt = format();
+        fmt.streams[0].fps = (1, 1);
+        fmt.streams[0].tick = (1, 1);
         r.set_format(fmt).unwrap();
         for n in 0..90_000 {
-            r.push(&Packet{pointer:None,stream:0,key:true,pts:n,dts:n,data:&n.to_le_bytes()}).unwrap();
+            r.push(&Packet { pointer: None, stream: 0, key: true, pts: n, dts: n, data: &n.to_le_bytes() }).unwrap();
         }
         assert!((86_400.0..=86_401.0).contains(&r.held().0));
-        let clip=r.snapshot(Some(30.)).unwrap();
-        assert_eq!(clip.len(),1);
-        assert!(clip[0].parts.len()<=32);
-        assert_eq!(collect(&clip[0]).0,(89970..90000).collect::<Vec<_>>());
+        let clip = r.snapshot(Some(30.)).unwrap();
+        assert_eq!(clip.len(), 1);
+        assert!(clip[0].parts.len() <= 32);
+        assert_eq!(collect(&clip[0]).0, (89970..90000).collect::<Vec<_>>());
     }
 
     #[test]
-    fn discard_does_not_remove_unrelated_files(){
-        let disk=folder("discards");
+    fn discard_does_not_remove_unrelated_files() {
+        let disk = folder("discards");
         std::fs::create_dir_all(&disk).unwrap();
-        let alien=disk.join("notes.rpchunk");
-        std::fs::write(&alien,b"not a replay").unwrap();
+        let alien = disk.join("notes.rpchunk");
+        std::fs::write(&alien, b"not a replay").unwrap();
         discard_leftovers(&disk);
-        assert_eq!(std::fs::read(&alien).unwrap(),b"not a replay");
+        assert_eq!(std::fs::read(&alien).unwrap(), b"not a replay");
         std::fs::remove_file(alien).unwrap();
         std::fs::remove_dir(disk).unwrap();
     }

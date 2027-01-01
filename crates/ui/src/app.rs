@@ -7,9 +7,9 @@ use crate::home;
 use crate::library::{Clip, Library, Thumbs};
 mod activity;
 pub(crate) mod find;
-mod source;
-mod screens;
 mod help;
+mod screens;
+mod source;
 use crate::link::{Jobs, Link};
 use crate::settings::{self, Settings};
 use crate::ui::*;
@@ -47,17 +47,17 @@ type Later = Arc<Mutex<Vec<Box<dyn FnOnce(&mut Shared) + Send>>>>;
 pub enum Dialog {
     Ask { title: String, text: String, button: String, danger: bool, act: Option<Act> },
     Rename { clip: Box<Clip>, name: String },
-    Notes{clip:Box<Clip>,tags:String,note:String,focus:bool,error:String},
+    Notes { clip: Box<Clip>, tags: String, note: String, focus: bool, error: String },
     Welcome,
     CloseJobs,
     Relink(Box<crate::editor::Relink>),
     Loading(Box<crate::editor::Loading>),
     Images(Box<crate::images::Pictures>),
     Find(Box<find::Find>),
-    Displays{selected:Vec<String>,live:bool},
+    Displays { selected: Vec<String>, live: bool },
     ShotTools,
     Reference(usize),
-    Source{next:config::Target, saving:Option<i64>, error:Option<String>},
+    Source { next: config::Target, saving: Option<i64>, error: Option<String> },
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
     DiscardSettings(String),
@@ -108,10 +108,14 @@ impl Shared {
 
     /// Does something slow on another thread, and the rest here when it is done.
     pub fn aside<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Shared, T) + Send + 'static) {
-        let _=self.try_aside(work,then);
+        let _ = self.try_aside(work, then);
     }
 
-    pub(crate) fn try_aside<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Shared, T) + Send + 'static)->std::io::Result<()> {
+    pub(crate) fn try_aside<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut Shared, T) + Send + 'static,
+    ) -> std::io::Result<()> {
         let (later, waker) = (self.later.clone(), self.waker);
         std::thread::Builder::new().name("aside".into()).spawn(move || {
             let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
@@ -124,24 +128,29 @@ impl Shared {
 
     /// Discovery runs in the UI process, separately from the recorder,
     /// hotkey loop, and the status/command connection.
-    pub(crate) fn devices(&mut self,test:bool){
-        if self.scanning_devices || self.waker.handle().is_invalid(){return;}
-        let monitor=self.c.video.target.screen().map(str::to_owned);
-        self.scanning_devices=true;
-        let chosen=monitor.clone();
-        let task=self.try_aside(move||replay_engine::diag::devices(chosen.as_deref(),test),move|s,devices|{
-            s.scanning_devices=false;
-            if s.c.video.target.screen()!=monitor.as_deref(){
-                s.devices(false);
-                return;
-            }
-            if test && devices.encoders.is_empty(){
-                s.complain(tr("Проверка не нашла доступных кодировщиков","The check found no available encoders"));
-            }
-            s.link.seen.lock().unwrap().devices=Some(devices);
-        });
-        if let Err(e)=task{
-            self.scanning_devices=false;
+    pub(crate) fn devices(&mut self, test: bool) {
+        if self.scanning_devices || self.waker.handle().is_invalid() {
+            return;
+        }
+        let monitor = self.c.video.target.screen().map(str::to_owned);
+        self.scanning_devices = true;
+        let chosen = monitor.clone();
+        let task = self.try_aside(
+            move || replay_engine::diag::devices(chosen.as_deref(), test),
+            move |s, devices| {
+                s.scanning_devices = false;
+                if s.c.video.target.screen() != monitor.as_deref() {
+                    s.devices(false);
+                    return;
+                }
+                if test && devices.encoders.is_empty() {
+                    s.complain(tr("Проверка не нашла доступных кодировщиков", "The check found no available encoders"));
+                }
+                s.link.seen.lock().unwrap().devices = Some(devices);
+            },
+        );
+        if let Err(e) = task {
+            self.scanning_devices = false;
             self.complain(e.to_string());
         }
     }
@@ -150,7 +159,7 @@ impl Shared {
         self.c.keys.get(&a).copied().flatten().map(config::key_name).unwrap_or_default()
     }
 
-    pub(super) fn mini(&self){
+    pub(super) fn mini(&self) {
         (self.launch)(&["--mini".into()]);
         self.waker.minimize();
     }
@@ -181,7 +190,7 @@ impl Main {
         let s = Shared {
             waker,
             link,
-            scanning_devices:false,
+            scanning_devices: false,
             jobs: Jobs::start(waker),
             library,
             thumbs: Thumbs::start(waker),
@@ -246,7 +255,7 @@ impl Main {
         // replace the signed-in user's settings, even without REPLAY_HOME.
         if self.s.waker.handle().is_invalid() {
             i18n::set(self.s.c.lang);
-            self.saved=self.s.c.clone();
+            self.saved = self.s.c.clone();
             return;
         }
         if self.s.c == self.saved {
@@ -258,7 +267,7 @@ impl Main {
             return;
         }
         let since = *self.changed.get_or_insert_with(Instant::now);
-        if self.s.c.video.target==self.saved.video.target && (ui.i.down || ui.is_editing() || since.elapsed().as_millis() < 250) {
+        if self.s.c.video.target == self.saved.video.target && (ui.i.down || ui.is_editing() || since.elapsed().as_millis() < 250) {
             ui.s.later = Some(ui.s.later.unwrap_or(260).min(260));
             return;
         }
@@ -269,9 +278,11 @@ impl Main {
                 if self.saved.output.folder != self.s.c.output.folder {
                     self.s.refresh();
                 }
-                if self.saved.video.target.screen()!=self.s.c.video.target.screen(){
-                    self.s.link.seen.lock().unwrap().devices=None;
-                    if self.page==Page::Settings {self.s.devices(false);}
+                if self.saved.video.target.screen() != self.s.c.video.target.screen() {
+                    self.s.link.seen.lock().unwrap().devices = None;
+                    if self.page == Page::Settings {
+                        self.s.devices(false);
+                    }
                 }
                 self.saved = self.s.c.clone();
                 self.retry_at = None;
@@ -337,25 +348,31 @@ impl Main {
         }
         ui.c.hair(0.0, BAR, ui.c.area().w, 0.0, t.line);
 
-        let x=find::launcher(ui,self,x);
+        let x = find::launcher(ui, self, x);
         activity::bar(ui, &mut self.s, x);
         // How the recorder is doing, on every page but the first, which says it larger.
-        let compact_key=ui.enabled && !self.settings.is_waiting_for_key()&&!ui.is_editing()&&ui.i.ctrl_key('M');
-        if compact_key{
-            if self.page==Page::Editor{self.editor.pause();}
+        let compact_key = ui.enabled && !self.settings.is_waiting_for_key() && !ui.is_editing() && ui.i.ctrl_key('M');
+        if compact_key {
+            if self.page == Page::Editor {
+                self.editor.pause();
+            }
             self.s.mini();
         }
         if self.page == Page::Home {
-            let mini=rect(ui.c.area().w-185.,4.,39.,33.);
+            let mini = rect(ui.c.area().w - 185., 4., 39., 33.);
             ui.s.solid.push(mini);
-            let key=id("mini controls",0);
-            let touch=ui.control(key,mini);
-            if touch.hot||touch.focused{ui.c.fill(mini,6.,ui.t.raised);}
-            let ink=if touch.hot{ui.t.text}else{ui.t.muted};
-            ui.c.stroke(mini.centred(17.,12.),2.,1.25,ink);
-            ui.c.fill(mini.centred(8.,5.).moved(3.,2.),0.8,ink);
-            ui.tip(key,touch,mini,tr("Мини-панель поверх окон  ·  Ctrl+M","Floating mini controls  ·  Ctrl+M"));
-            if touch.clicked&&!compact_key{self.s.mini();}
+            let key = id("mini controls", 0);
+            let touch = ui.control(key, mini);
+            if touch.hot || touch.focused {
+                ui.c.fill(mini, 6., ui.t.raised);
+            }
+            let ink = if touch.hot { ui.t.text } else { ui.t.muted };
+            ui.c.stroke(mini.centred(17., 12.), 2., 1.25, ink);
+            ui.c.fill(mini.centred(8., 5.).moved(3., 2.), 0.8, ink);
+            ui.tip(key, touch, mini, tr("Мини-панель поверх окон  ·  Ctrl+M", "Floating mini controls  ·  Ctrl+M"));
+            if touch.clicked && !compact_key {
+                self.s.mini();
+            }
             return;
         }
         let Some(s) = self.s.status.clone() else { return };
@@ -385,8 +402,10 @@ impl Main {
         let old = self.page;
         match go {
             Go::Page(p) => {
-                if old!=Page::Editor && p==Page::Editor{self.editor.enter();}
-                self.page=p;
+                if old != Page::Editor && p == Page::Editor {
+                    self.editor.enter();
+                }
+                self.page = p;
             }
             Go::Settings(s) => {
                 self.settings.select(s);
@@ -419,9 +438,11 @@ impl Main {
         let Some(mut d) = self.s.dialog.take() else { return };
         ui.enabled = free;
         let area = ui.c.area();
-        if let Dialog::Loading(task)=&mut d && task.early(){
-            if task.panel(ui,&mut self.s,&mut self.editor,area,area){
-                self.s.dialog=Some(d);
+        if let Dialog::Loading(task) = &mut d
+            && task.early()
+        {
+            if task.panel(ui, &mut self.s, &mut self.editor, area, area) {
+                self.s.dialog = Some(d);
             }
             return;
         }
@@ -430,17 +451,17 @@ impl Main {
         let (w, h) = match &d {
             Dialog::Ask { text, .. } => (420.0, 130.0 + ui.c.height(text, Style::Body, 372.0)),
             Dialog::Rename { .. } => (440.0, 172.0),
-            Dialog::Notes{..}=>(540.,310.),
+            Dialog::Notes { .. } => (540., 310.),
             Dialog::Welcome => (540.0, 372.0),
-            Dialog::Loading(_)=>(454.,164.),
-            Dialog::Find(_)=>(650.,(area.h-92.).clamp(350.,484.)),
-            Dialog::Images(_)=>((area.w-56.).clamp(780.,1040.),(area.h-64.).clamp(520.,656.)),
-            Dialog::Relink(_)=>(558.,252.),
+            Dialog::Loading(_) => (454., 164.),
+            Dialog::Find(_) => (650., (area.h - 92.).clamp(350., 484.)),
+            Dialog::Images(_) => ((area.w - 56.).clamp(780., 1040.), (area.h - 64.).clamp(520., 656.)),
+            Dialog::Relink(_) => (558., 252.),
             Dialog::CloseJobs => (584., 201.),
-            Dialog::ShotTools=>(716.,456.),
-            Dialog::Reference(_)=>(788.,512.),
-            Dialog::Displays{live,..}=>(572.,screens::height(&self.s,*live)),
-            Dialog::Source{..}=>(592.,218.),
+            Dialog::ShotTools => (716., 456.),
+            Dialog::Reference(_) => (788., 512.),
+            Dialog::Displays { live, .. } => (572., screens::height(&self.s, *live)),
+            Dialog::Source { .. } => (592., 218.),
             Dialog::Queue { note } => (552., activity::height(ui, &self.s, note)),
             Dialog::Project { .. } => (576., 225.),
             Dialog::DiscardSettings(_) => (500., 197.),
@@ -452,10 +473,10 @@ impl Main {
         let mut keep = !(ui.i.key(VK_ESCAPE) && free);
         let line = rect(inner.x, r.bottom() - 58.0, inner.w, 34.0);
         match &mut d {
-            Dialog::Find(find)=>keep=find.panel(ui,self,r,inner),
-            Dialog::Images(panel)=>keep=keep&&panel.panel(ui,&mut self.s,inner,line),
-            Dialog::Loading(task)=>keep=task.panel(ui,&mut self.s,&mut self.editor,inner,line),
-            Dialog::Relink(relink)=>keep=relink.panel(ui,&mut self.s,&mut self.editor,inner,line),
+            Dialog::Find(find) => keep = find.panel(ui, self, r, inner),
+            Dialog::Images(panel) => keep = keep && panel.panel(ui, &mut self.s, inner, line),
+            Dialog::Loading(task) => keep = task.panel(ui, &mut self.s, &mut self.editor, inner, line),
+            Dialog::Relink(relink) => keep = relink.panel(ui, &mut self.s, &mut self.editor, inner, line),
             Dialog::Ask { title, text, button, danger, act } => {
                 ui.c.text(rect(inner.x, inner.y, inner.w, 24.0), title, Style::Heading, t.text, Align::Left);
                 ui.c.paragraph(inner.x, inner.y + 32.0, inner.w, text, Style::Body, t.muted);
@@ -475,28 +496,44 @@ impl Main {
                     keep = false;
                 }
             }
-            Dialog::Notes{clip,tags,note,focus,error}=>{
-                ui.text(rect(inner.x,inner.y,inner.w,26.),tr("Теги и заметка","Tags and note"),Style::Heading,t.text);
-                ui.text(rect(inner.x,inner.y+28.,inner.w,20.),&clip.title,Style::Body,t.muted);
-                let field=id("library tags",0);
-                if std::mem::take(focus){ui.focus_text(field,tags);}
-                ui.text(rect(inner.x,inner.y+62.,inner.w,18.),tr("Теги через запятую","Tags separated by commas"),Style::SmallStrong,t.muted);
-                ui.field(field,rect(inner.x,inner.y+86.,inner.w,34.),tags,tr("Гайд, лучшие моменты","Tutorial, highlights"));
-                ui.text(rect(inner.x,inner.y+130.,inner.w,18.),tr("Заметка","Note"),Style::SmallStrong,t.muted);
-                ui.field(id("library note",0),rect(inner.x,inner.y+154.,inner.w,34.),note,tr("Что запомнить об этом файле","What to remember about this file"));
-                let row=rect(inner.x,inner.y+196.,inner.w,18.);
-                if error.is_empty(){
-                    ui.text(row,tr("Видно только в вашей библиотеке RePlay.","Only visible in your RePlay library."),Style::Small,t.muted);
-                }else{ui.text(row,error,Style::Small,t.red);}
-                let mut actions=line;
-                if ui.button(id("save label",0),actions.take_right(115.),tr("Сохранить","Save"),None,Kind::Primary) || (free&&ui.i.key(VK_RETURN)&&!ui.has_key_focus()){
-                    match self.s.library.catalog.label(clip,tags,note){
-                        Ok(())=>{keep=false;ui.s.again=true;}
-                        Err(e)=>*error=e,
+            Dialog::Notes { clip, tags, note, focus, error } => {
+                ui.text(rect(inner.x, inner.y, inner.w, 26.), tr("Теги и заметка", "Tags and note"), Style::Heading, t.text);
+                ui.text(rect(inner.x, inner.y + 28., inner.w, 20.), &clip.title, Style::Body, t.muted);
+                let field = id("library tags", 0);
+                if std::mem::take(focus) {
+                    ui.focus_text(field, tags);
+                }
+                ui.text(rect(inner.x, inner.y + 62., inner.w, 18.), tr("Теги через запятую", "Tags separated by commas"), Style::SmallStrong, t.muted);
+                ui.field(field, rect(inner.x, inner.y + 86., inner.w, 34.), tags, tr("Гайд, лучшие моменты", "Tutorial, highlights"));
+                ui.text(rect(inner.x, inner.y + 130., inner.w, 18.), tr("Заметка", "Note"), Style::SmallStrong, t.muted);
+                ui.field(
+                    id("library note", 0),
+                    rect(inner.x, inner.y + 154., inner.w, 34.),
+                    note,
+                    tr("Что запомнить об этом файле", "What to remember about this file"),
+                );
+                let row = rect(inner.x, inner.y + 196., inner.w, 18.);
+                if error.is_empty() {
+                    ui.text(row, tr("Видно только в вашей библиотеке RePlay.", "Only visible in your RePlay library."), Style::Small, t.muted);
+                } else {
+                    ui.text(row, error, Style::Small, t.red);
+                }
+                let mut actions = line;
+                if ui.button(id("save label", 0), actions.take_right(115.), tr("Сохранить", "Save"), None, Kind::Primary)
+                    || (free && ui.i.key(VK_RETURN) && !ui.has_key_focus())
+                {
+                    match self.s.library.catalog.label(clip, tags, note) {
+                        Ok(()) => {
+                            keep = false;
+                            ui.s.again = true;
+                        }
+                        Err(e) => *error = e,
                     }
                 }
                 actions.take_right(8.);
-                if ui.button(id("discard label",0),actions.take_right(100.),tr("Отмена","Cancel"),None,Kind::Plain){keep=false;}
+                if ui.button(id("discard label", 0), actions.take_right(100.), tr("Отмена", "Cancel"), None, Kind::Plain) {
+                    keep = false;
+                }
             }
             Dialog::Rename { clip, name } => {
                 ui.c.text(rect(inner.x, inner.y, inner.w, 24.0), tr("Новое имя", "New name"), Style::Heading, t.text, Align::Left);
@@ -506,12 +543,12 @@ impl Main {
                 if ui.button(id("dialog yes", 1), rect(line.right() - w, line.y, w, line.h), ok, None, Kind::Primary)
                     || (free && !ui.has_key_focus() && ui.i.key(VK_RETURN))
                 {
-                    match clips::rename(&mut self.s,clip,name){
-                        Ok(to)=>{
-                            self.editor.renamed(&clip.path,&to);
-                            keep=false;
+                    match clips::rename(&mut self.s, clip, name) {
+                        Ok(to) => {
+                            self.editor.renamed(&clip.path, &to);
+                            keep = false;
                         }
-                        Err(e)=>self.s.complain(e)
+                        Err(e) => self.s.complain(e),
                     }
                 }
                 let no = tr("Отмена", "Cancel");
@@ -554,13 +591,13 @@ impl Main {
                     keep = false;
                 }
             }
-            Dialog::Reference(tab)=>keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&help::panel(ui,self,inner,tab),
-            Dialog::ShotTools=>keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&self.home.shot_menu(ui,&mut self.s,inner),
-            Dialog::Displays{selected,live}=>{
-                keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&screens::panel(ui,&mut self.s,inner,selected,live);
+            Dialog::Reference(tab) => keep = keep && !(ui.i.pressed && !r.has(ui.i.mouse)) && help::panel(ui, self, inner, tab),
+            Dialog::ShotTools => keep = keep && !(ui.i.pressed && !r.has(ui.i.mouse)) && self.home.shot_menu(ui, &mut self.s, inner),
+            Dialog::Displays { selected, live } => {
+                keep = keep && !(ui.i.pressed && !r.has(ui.i.mouse)) && screens::panel(ui, &mut self.s, inner, selected, live);
             }
-            Dialog::Source{next,saving,error}=>{
-                keep=keep && self.s.source_dialog(ui,inner,line,next,saving,error);
+            Dialog::Source { next, saving, error } => {
+                keep = keep && self.s.source_dialog(ui, inner, line, next, saving, error);
             }
             Dialog::CloseJobs => {
                 ui.text(rect(inner.x, inner.y, inner.w, 28.), tr("Завершить работу в фоне?", "Finish in the background?"), Style::Heading, t.text);
@@ -626,23 +663,27 @@ impl Main {
 }
 
 impl App for Main {
-    fn desktop_lost(&mut self){
-        self.s.link.seen.lock().unwrap().devices=None;
-        if self.page==Page::Settings || matches!(self.s.dialog,Some(Dialog::Displays{..})){self.s.devices(false);}
+    fn desktop_lost(&mut self) {
+        self.s.link.seen.lock().unwrap().devices = None;
+        if self.page == Page::Settings || matches!(self.s.dialog, Some(Dialog::Displays { .. })) {
+            self.s.devices(false);
+        }
     }
 
     fn frame(&mut self, ui: &mut Ui) {
         self.take_news();
         self.s.thumbs.collect(ui.c);
         let free = ui.enabled;
-        if free && ui.i.key(VK_F1)&&!self.settings.is_waiting_for_key(){
-            if matches!(self.s.dialog,Some(Dialog::Reference(_))){
-                self.s.dialog=None;
-            }else if self.s.dialog.is_none(){
-                if self.page==Page::Editor{self.editor.pause();}
-                self.s.dialog=Some(Dialog::Reference(help::topic(self.page,self.settings.section)));
+        if free && ui.i.key(VK_F1) && !self.settings.is_waiting_for_key() {
+            if matches!(self.s.dialog, Some(Dialog::Reference(_))) {
+                self.s.dialog = None;
+            } else if self.s.dialog.is_none() {
+                if self.page == Page::Editor {
+                    self.editor.pause();
+                }
+                self.s.dialog = Some(Dialog::Reference(help::topic(self.page, self.settings.section)));
             }
-            ui.s.again=true;
+            ui.s.again = true;
         }
         ui.enabled = free && self.s.dialog.is_none();
         let area = ui.c.area();
@@ -732,13 +773,16 @@ impl App for Main {
         match words.first().map(String::as_str) {
             Some("--clip") => {
                 let files: Vec<PathBuf> = words[1..].iter().map(PathBuf::from).filter(|f| f.exists()).collect();
-                if let Some(Dialog::Relink(relink))=&mut self.s.dialog{
-                    if let [file]=files.as_slice(){relink.dropped(file.clone());self.s.waker.wake();}
+                if let Some(Dialog::Relink(relink)) = &mut self.s.dialog {
+                    if let [file] = files.as_slice() {
+                        relink.dropped(file.clone());
+                        self.s.waker.wake();
+                    }
                     return;
                 }
-                if files.len()>1 && files.iter().all(|f|crate::library::kind_of(f)==Some(crate::library::Kind::Picture)){
-                    if self.s.dialog.is_none() || matches!(self.s.dialog,Some(Dialog::Images(_))){
-                        crate::images::show(&mut self.s,files);
+                if files.len() > 1 && files.iter().all(|f| crate::library::kind_of(f) == Some(crate::library::Kind::Picture)) {
+                    if self.s.dialog.is_none() || matches!(self.s.dialog, Some(Dialog::Images(_))) {
+                        crate::images::show(&mut self.s, files);
                     }
                     return;
                 }
@@ -761,9 +805,9 @@ impl App for Main {
             }
             Some("--clips") => self.s.go = Some(Go::Page(Page::Clips)),
             Some("--settings") => self.s.go = Some(Go::Page(Page::Settings)),
-            Some("--help") if self.s.dialog.is_none()=>self.s.dialog=Some(Dialog::Reference(0)),
-            Some("--tools") if self.s.dialog.is_none()=>self.s.dialog=Some(Dialog::ShotTools),
-            Some("--displays") if self.s.dialog.is_none()=>self.s.choose_displays(false),
+            Some("--help") if self.s.dialog.is_none() => self.s.dialog = Some(Dialog::Reference(0)),
+            Some("--tools") if self.s.dialog.is_none() => self.s.dialog = Some(Dialog::ShotTools),
+            Some("--displays") if self.s.dialog.is_none() => self.s.choose_displays(false),
             _ => {}
         }
     }

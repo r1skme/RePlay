@@ -12,19 +12,136 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PWSTR, w};
 
 /// Programs whose sound is "voice chat".
-pub const CHATS: &[&str] = &["discord.exe", "discordptb.exe", "discordcanary.exe", "vesktop.exe", "ts3client_win64.exe", "teamspeak.exe", "mumble.exe", "telegram.exe", "ayugram.exe", "zoom.exe", "skype.exe", "ms-teams.exe"];
+pub const CHATS: &[&str] = &[
+    "discord.exe",
+    "discordptb.exe",
+    "discordcanary.exe",
+    "vesktop.exe",
+    "ts3client_win64.exe",
+    "teamspeak.exe",
+    "mumble.exe",
+    "telegram.exe",
+    "ayugram.exe",
+    "zoom.exe",
+    "skype.exe",
+    "ms-teams.exe",
+];
 
 /// Programs that can cover the whole screen without being a game.
 const NOT_GAMES: &[&str] = &[
-    "acrobat", "adobe premiere pro", "afterfx", "applicationframehost", "arc", "ayugram", "blender", "brave", "browser", "capcut", "chatgpt", "chrome", "chromium", "claude", "code", "cursor", "devenv", "discord", "dwm", "epicgameslauncher", "excel",
-    "explorer", "figma", "firefox", "flameshot", "foobar2000", "gamebar", "greenshot", "idea64", "jellyfinmediaplayer", "kodi", "librewolf", "lightshot", "lively", "lockapp", "logonui", "medal", "microsoft.media.player", "mpc-be64", "mpc-hc", "mpc-hc64",
-    "mpv", "ms-teams", "msedge", "msedgewebview2", "mstsc", "notion", "nvidia app", "nvidia overlay", "obs64", "obsidian", "opera", "photos", "photoshop", "playnite.fullscreenapp", "plex", "potplayer", "potplayermini64", "powerpnt", "powershell",
-    "replay", "resolve", "rustdesk", "anydesk", "parsecd", "screenclippinghost", "searchhost", "sharex", "shellexperiencehost", "slack", "smplayer", "snippingtool", "spotify", "startmenuexperiencehost", "steam", "steamwebhelper", "stremio", "teams",
-    "telegram", "textinputhost", "thorium", "vivaldi", "vlc", "vmware", "vmware-view", "virtualboxvm", "wallpaper32", "wallpaper64", "waterfox", "whatsapp", "windowsterminal", "winword", "wmplayer", "yandex", "zen", "zoom",
+    "acrobat",
+    "adobe premiere pro",
+    "afterfx",
+    "applicationframehost",
+    "arc",
+    "ayugram",
+    "blender",
+    "brave",
+    "browser",
+    "capcut",
+    "chatgpt",
+    "chrome",
+    "chromium",
+    "claude",
+    "code",
+    "cursor",
+    "devenv",
+    "discord",
+    "dwm",
+    "epicgameslauncher",
+    "excel",
+    "explorer",
+    "figma",
+    "firefox",
+    "flameshot",
+    "foobar2000",
+    "gamebar",
+    "greenshot",
+    "idea64",
+    "jellyfinmediaplayer",
+    "kodi",
+    "librewolf",
+    "lightshot",
+    "lively",
+    "lockapp",
+    "logonui",
+    "medal",
+    "microsoft.media.player",
+    "mpc-be64",
+    "mpc-hc",
+    "mpc-hc64",
+    "mpv",
+    "ms-teams",
+    "msedge",
+    "msedgewebview2",
+    "mstsc",
+    "notion",
+    "nvidia app",
+    "nvidia overlay",
+    "obs64",
+    "obsidian",
+    "opera",
+    "photos",
+    "photoshop",
+    "playnite.fullscreenapp",
+    "plex",
+    "potplayer",
+    "potplayermini64",
+    "powerpnt",
+    "powershell",
+    "replay",
+    "resolve",
+    "rustdesk",
+    "anydesk",
+    "parsecd",
+    "screenclippinghost",
+    "searchhost",
+    "sharex",
+    "shellexperiencehost",
+    "slack",
+    "smplayer",
+    "snippingtool",
+    "spotify",
+    "startmenuexperiencehost",
+    "steam",
+    "steamwebhelper",
+    "stremio",
+    "teams",
+    "telegram",
+    "textinputhost",
+    "thorium",
+    "vivaldi",
+    "vlc",
+    "vmware",
+    "vmware-view",
+    "virtualboxvm",
+    "wallpaper32",
+    "wallpaper64",
+    "waterfox",
+    "whatsapp",
+    "windowsterminal",
+    "winword",
+    "wmplayer",
+    "yandex",
+    "zen",
+    "zoom",
 ];
 
 /// Folders that only hold games.
-const GAME_FOLDERS: &[&str] = &["\\steamapps\\common\\", "\\epic games\\", "\\riot games\\", "\\gog galaxy\\games\\", "\\gog games\\", "\\xboxgames\\", "\\battle.net\\", "\\origin games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\wargaming.net\\", "\\lesta\\"];
+const GAME_FOLDERS: &[&str] = &[
+    "\\steamapps\\common\\",
+    "\\epic games\\",
+    "\\riot games\\",
+    "\\gog galaxy\\games\\",
+    "\\gog games\\",
+    "\\xboxgames\\",
+    "\\battle.net\\",
+    "\\origin games\\",
+    "\\ea games\\",
+    "\\ubisoft game launcher\\games\\",
+    "\\wargaming.net\\",
+    "\\lesta\\",
+];
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Game {
@@ -129,7 +246,10 @@ fn name_of(path: &Path, window: HWND) -> String {
 
 /// Steam keeps a small text file for every game with its name and folder.
 fn steam_name(path: &Path) -> Option<String> {
-    let common = path.ancestors().find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("common")) && p.parent().is_some_and(|s| s.file_name().is_some_and(|n| n.eq_ignore_ascii_case("steamapps"))))?;
+    let common = path.ancestors().find(|p| {
+        p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("common"))
+            && p.parent().is_some_and(|s| s.file_name().is_some_and(|n| n.eq_ignore_ascii_case("steamapps")))
+    })?;
     let folder = path.strip_prefix(common).ok()?.components().next()?.as_os_str().to_string_lossy().to_lowercase();
     for e in std::fs::read_dir(common.parent()?).ok()?.flatten() {
         if !e.file_name().to_string_lossy().starts_with("appmanifest_") {
@@ -197,11 +317,11 @@ pub fn programs() -> Vec<(u32, u32, String)> {
 
 /// The first process of a program, above all its helpers. 0 when it does not run.
 pub fn find_process(names: &[&str]) -> u32 {
-    root_process(&programs(),names)
+    root_process(&programs(), names)
 }
 
 /// Share one process snapshot between simultaneous track refreshes.
-pub(crate) fn root_process(all:&[(u32,u32,String)],names:&[&str])->u32 {
+pub(crate) fn root_process(all: &[(u32, u32, String)], names: &[&str]) -> u32 {
     for name in names.iter().filter(|n| !n.is_empty()) {
         let own: Vec<_> = all.iter().filter(|p| p.2 == *name).collect();
         if let Some(root) = own.iter().find(|p| !own.iter().any(|o| o.0 == p.1)) {
@@ -251,8 +371,6 @@ mod xbox {
     pub fn is_on() -> bool {
         value(w!("HistoricalCaptureEnabled")) == Some(1) && value(w!("AppCaptureEnabled")) != Some(0)
     }
-
-
 }
 
 /// Asks them to close, as the X of their window does.
@@ -281,7 +399,11 @@ mod tests {
         let root = std::env::temp_dir().join(format!("replay-steam-{}", std::process::id()));
         let game = root.join("steamapps").join("common").join("Counter-Strike Global Offensive").join("game").join("bin");
         std::fs::create_dir_all(&game).unwrap();
-        std::fs::write(root.join("steamapps").join("appmanifest_730.acf"), "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"name\"\t\t\"Counter-Strike 2\"\n\t\"installdir\"\t\t\"Counter-Strike Global Offensive\"\n}\n").unwrap();
+        std::fs::write(
+            root.join("steamapps").join("appmanifest_730.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"730\"\n\t\"name\"\t\t\"Counter-Strike 2\"\n\t\"installdir\"\t\t\"Counter-Strike Global Offensive\"\n}\n",
+        )
+        .unwrap();
         assert_eq!(steam_name(&game.join("cs2.exe")).as_deref(), Some("Counter-Strike 2"));
         assert_eq!(steam_name(Path::new("C:\\Windows\\notepad.exe")), None);
         std::fs::remove_dir_all(root).unwrap();

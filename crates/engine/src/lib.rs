@@ -1,8 +1,8 @@
 //! Everything that touches Windows: screens, graphics cards, sound, the recording itself.
 
 pub mod capture;
-mod cursor;
 pub mod control;
+mod cursor;
 pub mod diag;
 pub mod game;
 pub mod gpu;

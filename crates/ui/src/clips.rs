@@ -209,9 +209,9 @@ impl Clips {
         }
         if picked.videos == 0 {
             line.take_right(8.);
-            let label=tr("Обработать","Process images");
-            if ui.button(id("choose images",0),line.take_right(ui.button_width(label,Some(' '))),label,Some('\u{e91b}'),Kind::Primary){
-                crate::images::show(s,picked.paths(all));
+            let label = tr("Обработать", "Process images");
+            if ui.button(id("choose images", 0), line.take_right(ui.button_width(label, Some(' '))), label, Some('\u{e91b}'), Kind::Primary) {
+                crate::images::show(s, picked.paths(all));
             }
         } else {
             line.take_right(8.0);
@@ -444,7 +444,7 @@ fn items(s: &Shared, c: &Clip) -> Vec<(Item, &'static str)> {
         list.push((Item::Edit, tr("Смонтировать", "Edit")));
     } else {
         list.push((Item::Edit, tr("Разметить снимок", "Annotate screenshot")));
-        list.push((Item::Process,tr("Размер и оформление","Resize and frame")));
+        list.push((Item::Process, tr("Размер и оформление", "Resize and frame")));
     }
     list.push((Item::Notes, tr("Теги и заметка", "Tags and note")));
     list.push((Item::Play, tr("Открыть в другой программе", "Open in another program")));
@@ -471,7 +471,7 @@ pub fn menu(ui: &mut Ui, s: &mut Shared) {
     let Some((item, _)) = items(s, &c).get(n).copied() else { return };
     match item {
         Item::Edit => open(s, &c),
-        Item::Process => crate::images::show(s,vec![c.path]),
+        Item::Process => crate::images::show(s, vec![c.path]),
         Item::Play => launch(&c.path),
         Item::Copy => copy_file(s, &c.path),
         Item::Small => small_copy(s, c.path, c.title),
@@ -492,22 +492,19 @@ pub fn launch(path: &Path) {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
 }
 
-pub(crate) fn show_in_folder(path:&Path){
-    unsafe{
-            let list = ILCreateFromPathW(&HSTRING::from(path));
-            if !list.is_null() {
-                let _ = SHOpenFolderAndSelectItems(list, None, 0);
-                ILFree(Some(list));
-            }
+pub(crate) fn show_in_folder(path: &Path) {
+    unsafe {
+        let list = ILCreateFromPathW(&HSTRING::from(path));
+        if !list.is_null() {
+            let _ = SHOpenFolderAndSelectItems(list, None, 0);
+            ILFree(Some(list));
+        }
     }
 }
 
 pub fn reveal(s: &mut Shared, path: &Path) {
     let path = path.to_path_buf();
-    s.aside(
-        move || show_in_folder(&path),
-        |_, _| {},
-    );
+    s.aside(move || show_in_folder(&path), |_, _| {});
 }
 
 pub fn copy_file(s: &mut Shared, path: &Path) {
@@ -659,7 +656,7 @@ pub fn make_small(path: &Path, title: &str, limit_mb: u32, progress: crate::link
     let to = files::free(&folder, &files::clean(title), "mp4");
     let r = replay_av::Render {
         effects: Default::default(),
-        parts: vec![replay_av::Part { hold:None, path: path.into(), from: 0.0, to: info.seconds, speed: 1.0 }],
+        parts: vec![replay_av::Part { hold: None, path: path.into(), from: 0.0, to: info.seconds, speed: 1.0 }],
         to: to.clone(),
         container: Container::Mp4,
         size,

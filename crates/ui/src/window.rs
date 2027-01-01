@@ -30,7 +30,9 @@ pub trait App {
     fn frame(&mut self, ui: &mut Ui);
     fn theme(&self) -> Theme;
     /// A floating control strip must not take focus away from a game.
-    fn passive(&self)->bool{false}
+    fn passive(&self) -> bool {
+        false
+    }
     /// A selection in physical desktop coordinates has become stale.
     fn desktop_lost(&mut self) {}
     /// False keeps the window open.
@@ -102,8 +104,8 @@ impl Waker {
     }
 
     pub(crate) fn reveal(self) {
-        if self.0!=0 {
-            let _=unsafe{PostMessageW(Some(self.handle()),SHOW_MAIN,WPARAM(0),LPARAM(0))};
+        if self.0 != 0 {
+            let _ = unsafe { PostMessageW(Some(self.handle()), SHOW_MAIN, WPARAM(0), LPARAM(0)) };
         }
     }
 
@@ -241,10 +243,10 @@ pub fn run(look: Look, make: impl FnOnce(Waker) -> Box<dyn App>) -> Result<()> {
         let smallest = Box::new((look.smallest.0, look.smallest.1, look.resizable));
         SetWindowLongPtrW(handle, GWLP_USERDATA, Box::into_raw(smallest) as isize);
         let app = make(Waker(handle.0 as isize));
-        let passive=app.passive();
-        if passive{
-            let style=GetWindowLongW(handle,GWL_EXSTYLE);
-            SetWindowLongW(handle,GWL_EXSTYLE,style|WS_EX_NOACTIVATE.0 as i32);
+        let passive = app.passive();
+        if passive {
+            let style = GetWindowLongW(handle, GWL_EXSTYLE);
+            SetWindowLongW(handle, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as i32);
         }
         let dark = BOOL::from(app.theme().dark);
         let _ = DwmSetWindowAttribute(handle, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
@@ -276,9 +278,9 @@ pub fn run(look: Look, make: impl FnOnce(Waker) -> Box<dyn App>) -> Result<()> {
         paint(handle);
         // Integration tests exercise the real window and message pump off-screen.
         if std::env::var_os("REPLAY_HOME").is_none() || std::env::var_os("REPLAY_TEST_HIDDEN").is_none() {
-            if passive{
-                let _=ShowWindow(handle,SW_SHOWNOACTIVATE);
-            }else{
+            if passive {
+                let _ = ShowWindow(handle, SW_SHOWNOACTIVATE);
+            } else {
                 let _ = ShowWindow(handle, SW_SHOW);
                 let _ = SetForegroundWindow(handle);
             }
@@ -415,13 +417,13 @@ fn part_at(x: f32, y: f32, width: f32, resizable: bool) -> Part {
     }
 }
 
-fn caption_button(w:WPARAM)->Part{
-match w.0 as u32 {
-                    HTCLOSE => Part::Close,
-                    HTMAXBUTTON => Part::Large,
-                    HTMINBUTTON => Part::Small,
-                    _ => Part::None,
-                }
+fn caption_button(w: WPARAM) -> Part {
+    match w.0 as u32 {
+        HTCLOSE => Part::Close,
+        HTMAXBUTTON => Part::Large,
+        HTMINBUTTON => Part::Small,
+        _ => Part::None,
+    }
 }
 
 unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -440,7 +442,9 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 }
                 return result;
             }
-            WM_MOUSEACTIVATE if with(|w|w.app.passive())==Some(true)=>{return LRESULT(MA_NOACTIVATE as isize);}
+            WM_MOUSEACTIVATE if with(|w| w.app.passive()) == Some(true) => {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
             WM_NCHITTEST => {
                 let usual = DefWindowProcW(h, message, w, l);
                 if usual.0 != HTCLIENT as isize {
@@ -471,7 +475,7 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 );
             }
             WM_NCMOUSEMOVE => {
-                let part=caption_button(w);
+                let part = caption_button(w);
                 with(|win| {
                     if win.hot != part || win.input.inside {
                         win.hot = part;
@@ -699,7 +703,9 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 if IsIconic(h).as_bool() {
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
-                if with(|win|!win.app.passive())==Some(true){let _=SetForegroundWindow(h);}
+                if with(|win| !win.app.passive()) == Some(true) {
+                    let _ = SetForegroundWindow(h);
+                }
                 with(|win| {
                     win.app.open(text.lines().map(String::from).collect());
                     win.dirty = true;
@@ -724,10 +730,10 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                     win.dirty = true;
                 });
             }
-            SHOW_MAIN=>{
-                let _=ShowWindow(h,SW_SHOW);
-                let _=SetForegroundWindow(h);
-                with(|win|win.dirty=true);
+            SHOW_MAIN => {
+                let _ = ShowWindow(h, SW_SHOW);
+                let _ = SetForegroundWindow(h);
+                with(|win| win.dirty = true);
                 return LRESULT(0);
             }
             WORK_DONE => {
@@ -745,11 +751,15 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 return LRESULT(0);
             }
             WM_DISPLAYCHANGE | WM_WTSSESSION_CHANGE | WM_POWERBROADCAST
-                if message==WM_DISPLAYCHANGE
-                    || (message==WM_POWERBROADCAST && w.0 as u32==PBT_APMSUSPEND)
-                    || (message==WM_WTSSESSION_CHANGE && matches!(w.0 as u32,WTS_SESSION_LOCK|WTS_CONSOLE_DISCONNECT|WTS_REMOTE_DISCONNECT))=>{
-                with(|win|{win.dirty=true;win.app.desktop_lost();});
-                return DefWindowProcW(h,message,w,l);
+                if message == WM_DISPLAYCHANGE
+                    || (message == WM_POWERBROADCAST && w.0 as u32 == PBT_APMSUSPEND)
+                    || (message == WM_WTSSESSION_CHANGE && matches!(w.0 as u32, WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT)) =>
+            {
+                with(|win| {
+                    win.dirty = true;
+                    win.app.desktop_lost();
+                });
+                return DefWindowProcW(h, message, w, l);
             }
             WM_CLOSE => {
                 // Reentrant close while a native dialog owns the UI must
@@ -761,10 +771,12 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 }
             }
             WM_DESTROY => PostQuitMessage(0),
-            WM_NCDESTROY=>{
-                let p=SetWindowLongPtrW(h,GWLP_USERDATA,0) as *mut (f32,f32,bool);
-                if !p.is_null(){drop(Box::from_raw(p));}
-                return DefWindowProcW(h,message,w,l);
+            WM_NCDESTROY => {
+                let p = SetWindowLongPtrW(h, GWLP_USERDATA, 0) as *mut (f32, f32, bool);
+                if !p.is_null() {
+                    drop(Box::from_raw(p));
+                }
+                return DefWindowProcW(h, message, w, l);
             }
             _ => return DefWindowProcW(h, message, w, l),
         }

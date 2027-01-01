@@ -1,8 +1,8 @@
 //! A single normalized scene for preview, GPU export, memory export and GIF.
 //! Pixel assets are shared. Moving an overlay changes four numbers only.
 mod regions;
-pub use regions::{Treatment,Mosaic};
 use crate::{Frame, Shape};
+pub use regions::{Mosaic, Treatment};
 use replay_core::guide::{self, WHOLE};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -99,20 +99,20 @@ pub enum Animation {
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub treatment: Treatment,
-    pub video:Option<crate::inset::Video>,
+    pub video: Option<crate::inset::Video>,
     pub from: f64,
     pub to: f64,
     pub stamp: Stamp,
-    pub path:crate::motion::MotionPath,
+    pub path: crate::motion::MotionPath,
     pub fade: f64,
     pub animation: Animation,
 }
 
 impl Layer {
-    pub fn placement(&self,time:f64)->[f32;4]{
-        let Some(k)=self.path.at((time-self.from)/(self.to-self.from).max(0.000001))else{return self.stamp.rect};
-        let [w,h]=k.size;
-        [k.centre[0]-w*0.5,k.centre[1]-h*0.5,w,h]
+    pub fn placement(&self, time: f64) -> [f32; 4] {
+        let Some(k) = self.path.at((time - self.from) / (self.to - self.from).max(0.000001)) else { return self.stamp.rect };
+        let [w, h] = k.size;
+        [k.centre[0] - w * 0.5, k.centre[1] - h * 0.5, w, h]
     }
     /// Evaluate once in output time for the preview, GPU and CPU renderers.
     /// Short captions always reach full opacity at their midpoint.
@@ -121,7 +121,7 @@ impl Layer {
             return None;
         }
         let mut stamp = self.stamp.clone();
-        stamp.rect=self.placement(time);
+        stamp.rect = self.placement(time);
         let duration = self.fade.min((self.to - self.from) / 2.);
         if self.animation != Animation::Still && duration > 0. {
             let f = ((time - self.from).min(self.to - time) / duration).clamp(0., 1.) as f32;
@@ -195,7 +195,7 @@ impl Joins {
 pub struct Effects {
     pub joins: Joins,
     pub audio: AudioMode,
-    pub cues:Vec<crate::dub::Cue>,
+    pub cues: Vec<crate::dub::Cue>,
     /// Source gains for extra tracks. The recorded mix is never a stem.
     pub stems: HashMap<PathBuf, Vec<f32>>,
     pub guides: HashMap<PathBuf, Guide>,
@@ -210,7 +210,7 @@ pub struct Effects {
 #[derive(Debug, Clone)]
 pub struct Scene {
     pub mosaics: Vec<Mosaic>,
-    pub inserts:Vec<crate::inset::Request>,
+    pub inserts: Vec<crate::inset::Request>,
     /// Crop within the source and destination inside the output, normalized.
     pub crop: [f32; 4],
     pub area: [f32; 4],
@@ -220,7 +220,7 @@ pub struct Scene {
 
 impl Default for Scene {
     fn default() -> Self {
-        Self { mosaics:vec![],inserts:vec![],crop: WHOLE, area: WHOLE, grade: Grade::default(), stamps: Vec::new() }
+        Self { mosaics: vec![], inserts: vec![], crop: WHOLE, area: WHOLE, grade: Grade::default(), stamps: Vec::new() }
     }
 }
 
@@ -247,7 +247,7 @@ impl Effects {
             && self.fade == 0.
             && self.joins.empty()
             && self.layers.is_empty()
-            && self.guides.values().all(|g| g.style.zooms.iter().all(|z|z.disabled) && (g.track.is_empty() || (!g.style.show && !g.style.rings)))
+            && self.guides.values().all(|g| g.style.zooms.iter().all(|z| z.disabled) && (g.track.is_empty() || (!g.style.show && !g.style.rings)))
     }
 
     pub fn at(&self, path: &Path, input: (u32, u32), at: f64, t: f64, total: f64, output: (u32, u32), shape: Shape) -> Scene {
@@ -261,7 +261,7 @@ impl Effects {
             Shape::Fill(place) => scene.crop = fill(input, output, place as f32),
             Shape::Bars | Shape::Blur => scene.area = fit(input, output),
         }
-        scene.regions(&self.layers,t,output);
+        scene.regions(&self.layers, t, output);
         if let Some(g) = self.guides.get(path) {
             let view = g.style.view(&g.track, at);
             scene.crop = view.crop(scene.crop);
@@ -299,13 +299,21 @@ impl Effects {
                 scene.stamps.push(Stamp { bitmap: arrow(), rect, opacity: view.opacity, clip: scene.area });
             }
         }
-        for (index,layer) in self.layers.iter().enumerate(){
-            if layer.treatment!=Treatment::Artwork {continue}
-            let Some(stamp)=layer.sample(t) else{continue};
-            if let Some(video)=&layer.video{
-                let [w,h]=layer.path.keys().iter().fold([layer.stamp.rect[2],layer.stamp.rect[3]],|[w,h],key|[w.max(key.size[0]),h.max(key.size[1])]);
-                let bounds=((output.0 as f32*w).ceil() as u32,(output.1 as f32*h).ceil() as u32);
-                scene.inserts.push(crate::inset::Request{layer:index,stamp:scene.stamps.len(),video:video.clone(),time:video.source_time(t-layer.from),bounds});
+        for (index, layer) in self.layers.iter().enumerate() {
+            if layer.treatment != Treatment::Artwork {
+                continue;
+            }
+            let Some(stamp) = layer.sample(t) else { continue };
+            if let Some(video) = &layer.video {
+                let [w, h] = layer.path.keys().iter().fold([layer.stamp.rect[2], layer.stamp.rect[3]], |[w, h], key| [w.max(key.size[0]), h.max(key.size[1])]);
+                let bounds = ((output.0 as f32 * w).ceil() as u32, (output.1 as f32 * h).ceil() as u32);
+                scene.inserts.push(crate::inset::Request {
+                    layer: index,
+                    stamp: scene.stamps.len(),
+                    video: video.clone(),
+                    time: video.source_time(t - layer.from),
+                    bounds,
+                });
             }
             scene.stamps.push(stamp);
         }
@@ -417,17 +425,19 @@ impl Scene {
                 }
             }
         }
-        for mosaic in &self.mosaics {mosaic.paint(f);}
+        for mosaic in &self.mosaics {
+            mosaic.paint(f);
+        }
         for stamp in &self.stamps {
             let Some([l, t, width, height]) = stamp.bounds() else {
                 continue;
             };
             // Avoid a second application on shared band edges due to
             // normalized coordinates drifting a fraction of an ulp.
-            let lo=|x:f32,w:usize|((x*w as f32+0.003).floor()as usize).min(w);
-            let hi=|x:f32,w:usize|((x*w as f32-0.003).ceil()as usize).min(w);
-            let (x1,y1)=(lo(l,w),lo(t,h));
-            let (x2,y2)=(hi(l+width,w),hi(t+height,h));
+            let lo = |x: f32, w: usize| ((x * w as f32 + 0.003).floor() as usize).min(w);
+            let hi = |x: f32, w: usize| ((x * w as f32 - 0.003).ceil() as usize).min(w);
+            let (x1, y1) = (lo(l, w), lo(t, h));
+            let (x2, y2) = (hi(l + width, w), hi(t + height, h));
             let b = &stamp.bitmap;
             let [sx, sy, sw, sh] = stamp.rect;
             let opacity = stamp.opacity.min(1.);
@@ -486,7 +496,7 @@ mod tests {
 
     #[test]
     fn joins_fit_short_parts_without_dimming_their_middle() {
-        let part = |seconds| crate::Part { hold:None, path: "test.mp4".into(), from: 0., to: seconds, speed: 1. };
+        let part = |seconds| crate::Part { hold: None, path: "test.mp4".into(), from: 0., to: seconds, speed: 1. };
         let joins = Joins::between(&[part(2.), part(0.2), part(1.)], 1.);
         assert_eq!(joins.level(2.), 0.);
         assert_eq!(joins.level(2.2), 0.);
@@ -499,7 +509,8 @@ mod tests {
     fn short_overlay_reaches_its_requested_opacity_and_keeps_centre() {
         let mut stamp = Stamp::new(Bitmap::solid([10, 20, 30, 255]), [0.3, 0.4, 0.4, 0.2]);
         stamp.opacity = 0.6;
-        let mut layer = Layer { treatment:Default::default(),video:None,from: 1., to: 1.25, stamp, path:Default::default(),fade: 0.3, animation: Animation::Pop };
+        let mut layer =
+            Layer { treatment: Default::default(), video: None, from: 1., to: 1.25, stamp, path: Default::default(), fade: 0.3, animation: Animation::Pop };
         assert!(layer.sample(0.).is_none());
         assert!(layer.sample(1.25).is_none());
         assert_eq!(layer.sample(1.125).unwrap().opacity, 0.6);

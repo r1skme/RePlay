@@ -42,21 +42,20 @@ fn main() {
     let word = |n: usize| words.get(n).cloned().unwrap_or_default();
     let done = match word(0).as_str() {
         "--display-frame" => replay_engine::shot::separate::serve(),
-        "--mini" => is_complete().and_then(|_|replay_ui::mini::run(open)),
+        "--mini" => is_complete().and_then(|_| replay_ui::mini::run(open)),
         "--engine" => is_complete().and_then(|_| engine(word(1) == "--again")),
-        "--region" | "--region-edit" | "--region-text" | "--region-pin" | "--region-scroll" | "--region-gif" | "--colour" | "--ruler" | "--markup" | "--pin" => {
-            replay_engine::shot::receive(std::io::stdin().lock()).map_err(|e|e.to_string()).and_then(|(s,origin)| match word(0).as_str() {
-                "--region"=>region::run(s,origin,word(1),ipc::ShotMode::Area),
-                "--region-edit"=>region::run(s,origin,word(1),ipc::ShotMode::Markup),
-                "--region-text"=>region::run(s,origin,word(1),ipc::ShotMode::Text),
-                "--region-pin"=>region::run(s,origin,word(1),ipc::ShotMode::Pin),
-                "--region-gif"=>region::run(s,origin,word(1),ipc::ShotMode::Gif),
-                "--region-scroll"=>region::run(s,origin,word(1),ipc::ShotMode::Scroll),
-                "--pin"=>replay_ui::annotate::pin(s),
-                "--colour"|"--ruler"=>replay_ui::inspect::open(s,origin,word(0)=="--colour"),
-                _=>replay_ui::annotate::run(s,word(1)),
-            })
-        }
+        "--region" | "--region-edit" | "--region-text" | "--region-pin" | "--region-scroll" | "--region-gif" | "--colour" | "--ruler" | "--markup"
+        | "--pin" => replay_engine::shot::receive(std::io::stdin().lock()).map_err(|e| e.to_string()).and_then(|(s, origin)| match word(0).as_str() {
+            "--region" => region::run(s, origin, word(1), ipc::ShotMode::Area),
+            "--region-edit" => region::run(s, origin, word(1), ipc::ShotMode::Markup),
+            "--region-text" => region::run(s, origin, word(1), ipc::ShotMode::Text),
+            "--region-pin" => region::run(s, origin, word(1), ipc::ShotMode::Pin),
+            "--region-gif" => region::run(s, origin, word(1), ipc::ShotMode::Gif),
+            "--region-scroll" => region::run(s, origin, word(1), ipc::ShotMode::Scroll),
+            "--pin" => replay_ui::annotate::pin(s),
+            "--colour" | "--ruler" => replay_ui::inspect::open(s, origin, word(0) == "--colour"),
+            _ => replay_ui::annotate::run(s, word(1)),
+        }),
         "--qr" => replay_ui::annotate::new_qr(),
         "--annotate" => replay_ui::annotate::from_path(Path::new(&word(1))),
         "--share" => share(Path::new(&word(1))),
@@ -68,6 +67,7 @@ fn main() {
         }
         "--report" => std::fs::write(word(1), replay_engine::diag::report(&Config::load(), |_| {})).map_err(|e| e.to_string()),
         "--pack" => setup::pack(Path::new(&word(1)), Path::new(&word(2))),
+        "--verify-package" => setup::verify(Path::new(&word(1))),
         "--uninstall" => setup::ask_to_remove(),
         "--remove" => setup::remove_from(&words[1..]),
         "--silent" => setup::silent(),
@@ -111,7 +111,7 @@ fn show(mut words: Vec<String>) -> Result<(), String> {
     if std::env::var_os("REPLAY_HOME").is_some() && std::env::var_os("REPLAY_TEST_HIDDEN").is_some() && std::env::var_os("REPLAY_TEST_SILENT").is_some() {
         // Never activate a pre-existing window or register real hotkeys when
         // running a hidden native integration test.
-        return app::run(words,|_|{}).map_err(|e|e.message());
+        return app::run(words, |_| {}).map_err(|e| e.message());
     }
     if window::pass_on(app::CLASS, &words) {
         return Ok(());
@@ -163,14 +163,21 @@ fn engine(again: bool) -> Result<(), String> {
     let bridge = handle.clone();
     let _ = std::thread::Builder::new().name("integrations".into()).stack_size(1 << 19).spawn(move || {
         let mut hub = Hub::new(Box::new(Bridge(bridge)));
-        loop{
-            let c=if hub.watching(){
-                match changed.recv_timeout(Duration::from_secs(8)){
-                    Ok(c)=>c,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)=>{hub.expire();continue;}
-                    Err(_)=>break,
+        loop {
+            let c = if hub.watching() {
+                match changed.recv_timeout(Duration::from_secs(8)) {
+                    Ok(c) => c,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        hub.expire();
+                        continue;
+                    }
+                    Err(_) => break,
                 }
-            }else if let Ok(c)=changed.recv(){c}else{break};
+            } else if let Ok(c) = changed.recv() {
+                c
+            } else {
+                break;
+            };
             let c = changed.try_iter().last().unwrap_or(c);
             autostart(c.autostart);
             hub.apply(&c);
@@ -239,7 +246,11 @@ fn share(clip: &Path) -> Result<(), String> {
     let (title, text, bad) = match &copied {
         Ok(p) => {
             let size = std::fs::metadata(p).map_or(0, |m| m.len());
-            (tr("Клип скопирован", "The clip was copied"), format!("{}, {}", i18n::bytes(size), tr("вставьте в чат: Ctrl+V", "paste it into a chat: Ctrl+V")), false)
+            (
+                tr("Клип скопирован", "The clip was copied"),
+                format!("{}, {}", i18n::bytes(size), tr("вставьте в чат: Ctrl+V", "paste it into a chat: Ctrl+V")),
+                false,
+            )
         }
         Err(e) => (tr("Клип не скопирован", "The clip was not copied"), e.clone(), true),
     };

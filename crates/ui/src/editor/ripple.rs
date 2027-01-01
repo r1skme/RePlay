@@ -50,10 +50,10 @@ fn links(before: &[Part], after: &[Part], edit: Edit) -> Vec<Link> {
         let p = &before[index];
         let a = p.from.max(q.from);
         let b = p.to.min(q.to);
-        if p.hold.is_some() && p.hold==q.hold && p.path==q.path{
+        if p.hold.is_some() && p.hold == q.hold && p.path == q.path {
             // Extending a freeze must extend the aligned cover, too.
-            slices.push(Link{old_start:times[index],old_end:times[index]+p.seconds(),new_start:now,rate:q.seconds()/p.seconds()});
-        }else if a < b && p.path == q.path && p.hold==q.hold {
+            slices.push(Link { old_start: times[index], old_end: times[index] + p.seconds(), new_start: now, rate: q.seconds() / p.seconds() });
+        } else if a < b && p.path == q.path && p.hold == q.hold {
             slices.push(Link {
                 old_start: times[index] + (a - p.from) / p.speed,
                 old_end: times[index] + (b - p.from) / p.speed,
@@ -80,7 +80,7 @@ pub(super) fn ripple(before: &[Part], after: &[Part], graphics: &[Graphic], edit
             continue;
         }
         let initial = adjusted.len();
-        let mut prior:Option<(f64,f64,f64)>=None;
+        let mut prior: Option<(f64, f64, f64)> = None;
         for link in &links {
             let a = link.old_start.max(layer.from);
             let b = link.old_end.min(layer.to);
@@ -92,23 +92,25 @@ pub(super) fn ripple(before: &[Part], after: &[Part], graphics: &[Graphic], edit
             if to <= from {
                 continue;
             }
-            let motion=|a,b|layer.path.section(layer.fraction(a),layer.fraction(b));
+            let motion = |a, b| layer.path.section(layer.fraction(a), layer.fraction(b));
             if adjusted.len() > initial
                 && let Some(last) = adjusted.last_mut()
                 && (last.to - from).abs() < 0.00001
-                && let Some((start,end,rate))=prior
-                && ((layer.path.is_empty() && layer.video.is_none()) || ((end-a).abs()<0.000001 && (rate-link.rate).abs()<0.000001))
+                && let Some((start, end, rate)) = prior
+                && ((layer.path.is_empty() && layer.video.is_none()) || ((end - a).abs() < 0.000001 && (rate - link.rate).abs() < 0.000001))
             {
                 last.to = to;
-                last.path=motion(start,b);
-                prior=Some((start,b,rate));
+                last.path = motion(start, b);
+                prior = Some((start, b, rate));
             } else {
-                prior=Some((a,b,link.rate));
-                let mut segment=Graphic { from,to,path:motion(a,b),..layer.clone() };
-                if let Some(v)=&mut segment.video{
-                    v.start=v.source_time(a-layer.from);
-                    v.speed/=link.rate;
-                    if !v.valid(to-from){return None}
+                prior = Some((a, b, link.rate));
+                let mut segment = Graphic { from, to, path: motion(a, b), ..layer.clone() };
+                if let Some(v) = &mut segment.video {
+                    v.start = v.source_time(a - layer.from);
+                    v.speed /= link.rate;
+                    if !v.valid(to - from) {
+                        return None;
+                    }
                 }
                 adjusted.push(segment);
                 if adjusted.len() > assets::MAX_LAYERS {
@@ -145,7 +147,9 @@ impl Editor {
             let Some(info) = self.infos.get(&p.path) else {
                 continue;
             };
-            if p.hold.is_some(){continue;}
+            if p.hold.is_some() {
+                continue;
+            }
             // Only visible markers. Never restore something already trimmed.
             let mut selected = Info { path: p.path.clone(), seconds: p.to, ..Default::default() };
             selected.chapters = info.chapters.iter().filter(|(t, _)| *t >= p.from && *t < p.to && *t > 0.01).cloned().collect();
@@ -177,7 +181,7 @@ impl Editor {
 mod tests {
     use super::*;
     fn sample(path: &str, from: f64, to: f64, speed: f64) -> Part {
-        Part { hold:None, path: path.into(), from, to, speed }
+        Part { hold: None, path: path.into(), from, to, speed }
     }
 
     #[test]
@@ -199,29 +203,29 @@ mod tests {
     }
 
     #[test]
-    fn trim_speed_and_duplicates_keep_moving_redactions_in_source_time(){
-        let before=vec![sample("a",0.,5.,1.),sample("a",5.,10.,1.)];
-        let mut mask=Graphic::new(GraphicKind::Mask,0.,10.);
+    fn trim_speed_and_duplicates_keep_moving_redactions_in_source_time() {
+        let before = vec![sample("a", 0., 5., 1.), sample("a", 5., 10., 1.)];
+        let mut mask = Graphic::new(GraphicKind::Mask, 0., 10.);
         mask.toggle_key(0.);
-        mask.path.smooth=true;
-        mask.set_pose(Keyframe{at:1.,centre:[0.87,0.38],size:[0.3,0.2]});
-        let after=vec![sample("a",2.,4.,0.5),sample("a",7.,10.,2.)];
-        let result=ripple(&before,&after,std::slice::from_ref(&mask),Edit::Same).unwrap();
-        assert_eq!(result.len(),2);
-        for (i,start,speed) in [(0,2.,0.5),(1,7.,2.)]{
-            let chunk=&result[i];
+        mask.path.smooth = true;
+        mask.set_pose(Keyframe { at: 1., centre: [0.87, 0.38], size: [0.3, 0.2] });
+        let after = vec![sample("a", 2., 4., 0.5), sample("a", 7., 10., 2.)];
+        let result = ripple(&before, &after, std::slice::from_ref(&mask), Edit::Same).unwrap();
+        assert_eq!(result.len(), 2);
+        for (i, start, speed) in [(0, 2., 0.5), (1, 7., 2.)] {
+            let chunk = &result[i];
             for n in 0..100 {
-                let t=chunk.absolute(n as f64/100.);
-                let old=mask.pose(start+(t-chunk.from)*speed);
-                let new=chunk.pose(t);
-                assert!((old.centre[0]-new.centre[0]).abs()<0.00001);
-                assert!((old.size[0]-new.size[0]).abs()<0.00001);
+                let t = chunk.absolute(n as f64 / 100.);
+                let old = mask.pose(start + (t - chunk.from) * speed);
+                let new = chunk.pose(t);
+                assert!((old.centre[0] - new.centre[0]).abs() < 0.00001);
+                assert!((old.size[0] - new.size[0]).abs() < 0.00001);
             }
         }
-        let again=[before[0].clone(),before[1].clone(),before[1].clone()];
-        let copies=ripple(&before,&again,std::slice::from_ref(&mask),Edit::Duplicate(1)).unwrap();
-        assert_eq!(copies.len(),2);
-        assert_eq!(copies[1].pose(11.).centre,mask.pose(6.).centre);
+        let again = [before[0].clone(), before[1].clone(), before[1].clone()];
+        let copies = ripple(&before, &again, std::slice::from_ref(&mask), Edit::Duplicate(1)).unwrap();
+        assert_eq!(copies.len(), 2);
+        assert_eq!(copies[1].pose(11.).centre, mask.pose(6.).centre);
     }
     #[test]
     fn splitting_then_trimming_a_crossing_layer_keeps_one_continuous_interval() {

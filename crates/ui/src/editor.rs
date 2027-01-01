@@ -8,7 +8,7 @@ use crate::player::{Cmd, Mix, Player, length, locate};
 mod assets;
 mod cues;
 use cues::CueEdit;
-use replay_av::dub::{self,Cue,Role};
+use replay_av::dub::{self, Cue, Role};
 mod inspector;
 mod keyframes;
 mod lanes;
@@ -20,18 +20,18 @@ mod placement;
 mod preview;
 mod project;
 pub use project::Relink;
+mod freeze;
 mod recovery;
 mod review;
 mod ripple;
-mod freeze;
 use ripple::Edit;
 mod waves;
 use crate::ui::*;
 use crate::window::Waker;
 use project::{Graphic, GraphicKind, Lettering, Snapshot, default_levels, default_mixer, mixed};
 use replay_av::effects::{Animation, AudioMode, Bitmap, Effects, Grade, Guide};
-use replay_av::{Info, Part, Render, Shape};
 use replay_av::motion::{Keyframe, MotionPath};
+use replay_av::{Info, Part, Render, Shape};
 use replay_core::config::{CodecWish, Container, Quality};
 use replay_core::guide::{self, Zoom};
 use replay_core::{files, i18n, tr};
@@ -106,13 +106,13 @@ pub struct Editor {
     future: Vec<Snapshot>,
     gesture: Option<Snapshot>,
     volumes: HashMap<PathBuf, Vec<f32>>,
-    included:HashMap<PathBuf,Vec<bool>>,
+    included: HashMap<PathBuf, Vec<bool>>,
     fade: f64,
     transition: f64,
     panel: Panel,
     heights: [f32; 5],
     effects: Effects,
-    review:Option<review::Review>,
+    review: Option<review::Review>,
     graphics: Vec<Graphic>,
     selected_layer: usize,
     selected_cue: Option<usize>,
@@ -121,14 +121,14 @@ pub struct Editor {
     images: HashMap<PathBuf, Arc<Bitmap>>,
     import: assets::Inbox,
     textures: Vec<(Arc<Bitmap>, Image)>,
-    tiles:Vec<Option<Image>>,
-    movies:movies::Monitor,
+    tiles: Vec<Option<Image>>,
+    movies: movies::Monitor,
     letters: Option<Canvas>,
     frame_pixels: Vec<u8>,
     displayed: Grade,
     project: Option<PathBuf>,
     loaded_project: Option<std::time::SystemTime>,
-    destination:project::Destination,
+    destination: project::Destination,
     frame: Frame,
     blur: bool,
     place: f32,
@@ -171,13 +171,13 @@ impl Editor {
             future: Vec::new(),
             gesture: None,
             volumes: HashMap::new(),
-            included:HashMap::new(),
+            included: HashMap::new(),
             fade: 0.,
             transition: 0.,
             panel: Panel::Clip,
             heights: [0.; 5],
             effects: Effects::default(),
-            review:None,
+            review: None,
             graphics: Vec::new(),
             selected_layer: 0,
             selected_cue: None,
@@ -186,8 +186,8 @@ impl Editor {
             images: HashMap::new(),
             import: Default::default(),
             textures: vec![],
-            tiles:vec![],
-            movies:Default::default(),
+            tiles: vec![],
+            movies: Default::default(),
             letters: None,
             frame_pixels: vec![],
             displayed: Grade::default(),
@@ -235,13 +235,15 @@ impl Editor {
     }
 
     pub fn leave(&mut self) {
-        self.movies=Default::default();
+        self.movies = Default::default();
         self.peaks.clear();
         self.player.tell(Cmd::Release);
     }
 
-    pub(crate) fn enter(&self){
-        if !self.parts.is_empty(){self.player.seek(self.time());}
+    pub(crate) fn enter(&self) {
+        if !self.parts.is_empty() {
+            self.player.seek(self.time());
+        }
     }
 
     pub fn pause(&self) {
@@ -269,10 +271,12 @@ impl Editor {
             }
             return;
         }
-        if let Err(e)=self.open_media(s,files,best){s.complain(e);}
+        if let Err(e) = self.open_media(s, files, best) {
+            s.complain(e);
+        }
     }
 
-    fn open_sources(&mut self,s:&mut Shared,out:loading::Prepared){
+    fn open_sources(&mut self, s: &mut Shared, out: loading::Prepared) {
         self.pause();
         self.parts.clear();
         self.peaks.clear();
@@ -292,13 +296,14 @@ impl Editor {
         self.fade = 0.;
         self.transition = 0.;
         self.effects = Effects::default();
-        self.review=None;
+        self.review = None;
         self.graphics.clear();
         self.assets.clear();
         self.images.clear();
         self.import = Default::default();
-        self.textures.clear();self.tiles.clear();
-        self.movies=Default::default();
+        self.textures.clear();
+        self.tiles.clear();
+        self.movies = Default::default();
         self.frame_pixels.clear();
         self.project = None;
         self.loaded_project = None;
@@ -316,14 +321,14 @@ impl Editor {
         self.place = 0.5;
         self.limit = s.c.share.limit_mb;
         self.suggestions.clear();
-        self.parts=out.parts;
-        self.infos=out.infos;
-        self.images=out.images;
-        self.effects.guides=out.guides;
-        for (path,info) in &self.infos{
-            let (levels,routing)=default_mixer(info);
-            self.volumes.insert(path.clone(),levels);
-            self.included.insert(path.clone(),routing);
+        self.parts = out.parts;
+        self.infos = out.infos;
+        self.images = out.images;
+        self.effects.guides = out.guides;
+        for (path, info) in &self.infos {
+            let (levels, routing) = default_mixer(info);
+            self.volumes.insert(path.clone(), levels);
+            self.included.insert(path.clone(), routing);
         }
         if let Some(part) = self.parts.first() {
             self.container = project::container_of(&part.path);
@@ -337,20 +342,28 @@ impl Editor {
     }
 
     fn mix(&self) -> Arc<Mix> {
-        let mut mix = Mix { cues:if self.effects.audio==AudioMode::Silent{vec![]}else{self.effects.cues.clone()},fade: self.fade, joins: replay_av::effects::Joins::between(&self.parts, self.transition), ..Default::default() };
+        let mut mix = Mix {
+            cues: if self.effects.audio == AudioMode::Silent { vec![] } else { self.effects.cues.clone() },
+            fade: self.fade,
+            joins: replay_av::effects::Joins::between(&self.parts, self.transition),
+            ..Default::default()
+        };
         for part in &self.parts {
             let path = &part.path;
             if self.effects.audio == AudioMode::Silent {
                 mix.levels.insert(path.clone(), vec![0.; self.infos[path].sound.len()]);
-            } else if let (Some(levels), Some(info)) = (self.volumes.get(path), self.infos.get(path))
-            {
+            } else if let (Some(levels), Some(info)) = (self.volumes.get(path), self.infos.get(path)) {
                 let mut gains = levels.clone();
-                if let Some(route)=self.included.get(path){
-                    for (volume,enabled) in gains.iter_mut().zip(route){
-                        if !enabled{*volume=0.;}
+                if let Some(route) = self.included.get(path) {
+                    for (volume, enabled) in gains.iter_mut().zip(route) {
+                        if !enabled {
+                            *volume = 0.;
+                        }
                     }
                 }
-                if gains==default_levels(info){continue;}
+                if gains == default_levels(info) {
+                    continue;
+                }
                 if mixed(info) {
                     gains.insert(0, 0.);
                 }
@@ -425,13 +438,21 @@ impl Editor {
                 self.pick_project(s);
             }
             if ui.i.ctrl_key('S') && !self.parts.is_empty() {
-                if ui.i.shift{self.choose_destination(s,true);}else{self.save_project(s);}
+                if ui.i.shift {
+                    self.choose_destination(s, true);
+                } else {
+                    self.save_project(s);
+                }
             }
             if ui.i.ctrl_key('P') && !self.parts.is_empty() {
                 self.snapshot_frame(s, self.time());
             }
             if ui.i.ctrl_key('E') && !self.parts.is_empty() {
-                if ui.i.shift{self.choose_destination(s,false);}else{self.export(s);}
+                if ui.i.shift {
+                    self.choose_destination(s, false);
+                } else {
+                    self.export(s);
+                }
             }
         }
         if self.parts.is_empty() {
@@ -447,25 +468,26 @@ impl Editor {
         };
         if self.canvas != ui.c.serial {
             (self.canvas, self.picture) = (ui.c.serial, None);
-            self.textures.clear();self.tiles.clear();
-        self.movies=Default::default();
+            self.textures.clear();
+            self.tiles.clear();
+            self.movies = Default::default();
             if picture.is_none() {
                 self.player.seek(time);
             }
         }
         self.receive_asset(s);
         self.prepare_preview(ui, time, picture);
-        if let Some(review)=&self.review{
-            if review.for_part(&self.parts){
-                self.review_frame(ui,r,time,playing,&problem);
+        if let Some(review) = &self.review {
+            if review.for_part(&self.parts) {
+                self.review_frame(ui, r, time, playing, &problem);
                 return;
             }
-            self.review=None;
+            self.review = None;
         }
         let mut area = r;
         let side = area.take_right((r.w * 0.30).clamp(284., 352.));
-        let extra=Role::ALL.iter().filter(|&&r|self.effects.cues.iter().any(|c|c.role==r)).count();
-        let line = area.take_bottom(196.0 + lanes::SOUND_HEIGHT*extra as f32);
+        let extra = Role::ALL.iter().filter(|&&r| self.effects.cues.iter().any(|c| c.role == r)).count();
+        let line = area.take_bottom(196.0 + lanes::SOUND_HEIGHT * extra as f32);
         let tools = area.take_bottom(50.0);
         self.screen(ui, area, time, &problem, playing);
         self.tools(ui, s, tools, time, playing);
@@ -552,10 +574,19 @@ impl Editor {
             &format!("{} / {}  ·  {}", precise(time), precise(target), tr("Метки и разрезы — Page Up / Down", "Markers and cuts — Page Up / Down")),
         );
         let button = |ui: &mut Ui, line: &mut Rect, n: usize, glyph: char, tip: &str| ui.icon_button(id("tool", n), line.take_left(36.0), glyph, tip);
-        if button(ui, &mut line, 0, '\u{E8C6}', tr("Разрезать здесь · S", "Cut here · S")) && !self.edit_selected(CueEdit::Split,time){ self.split(time); }
-        if button(ui, &mut line, 1, '\u{E892}', tr("Начать отсюда · I", "Begin here · I")) && !self.edit_selected(CueEdit::Start,time){ self.trim(time, true); }
-        if button(ui, &mut line, 2, '\u{E893}', tr("Закончить здесь · O", "End here · O")) && !self.edit_selected(CueEdit::End,time){ self.trim(time, false); }
-        if button(ui, &mut line, 3, '\u{E74D}', tr("Убрать кусок · Delete", "Remove the part · Delete")) && !self.edit_selected(CueEdit::Remove,time){ self.remove(time); }
+        if button(ui, &mut line, 0, '\u{E8C6}', tr("Разрезать здесь · S", "Cut here · S")) && !self.edit_selected(CueEdit::Split, time) {
+            self.split(time);
+        }
+        if button(ui, &mut line, 1, '\u{E892}', tr("Начать отсюда · I", "Begin here · I")) && !self.edit_selected(CueEdit::Start, time) {
+            self.trim(time, true);
+        }
+        if button(ui, &mut line, 2, '\u{E893}', tr("Закончить здесь · O", "End here · O")) && !self.edit_selected(CueEdit::End, time) {
+            self.trim(time, false);
+        }
+        if button(ui, &mut line, 3, '\u{E74D}', tr("Убрать кусок · Delete", "Remove the part · Delete")) && !self.edit_selected(CueEdit::Remove, time)
+        {
+            self.remove(time);
+        }
         line.take_left(8.0);
         if !self.past.is_empty() && button(ui, &mut line, 4, '\u{E7A7}', tr("Отменить · Ctrl+Z", "Undo · Ctrl+Z")) {
             self.undo(true, time);
@@ -612,8 +643,10 @@ impl Editor {
             }
         }
         if let Some(p) = self.parts.get(self.chosen) {
-            if p.hold.is_some(){
-                if line.w>65.{self.hold_menu(ui,line.take_right(84f32.min(line.w)),self.chosen);}
+            if p.hold.is_some() {
+                if line.w > 65. {
+                    self.hold_menu(ui, line.take_right(84f32.min(line.w)), self.chosen);
+                }
                 return;
             }
             let speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
@@ -648,7 +681,9 @@ impl Editor {
 
     /// Markers inside of a part, in seconds of the clip.
     fn markers(&self, p: &Part) -> Vec<(f64, String)> {
-        if p.hold.is_some(){return Vec::new()}
+        if p.hold.is_some() {
+            return Vec::new();
+        }
         self.infos.get(&p.path).map(|i| i.chapters.iter().filter(|c| c.0 > 0.01 && c.0 >= p.from && c.0 < p.to).cloned().collect()).unwrap_or_default()
     }
 
@@ -739,8 +774,8 @@ impl Editor {
             let mut b = rect(x_of(begin), strip.y, (seconds as f32 * scale).max(4.0), strip.h);
             if let Some(Drag::Left(k, was)) = self.drag {
                 // The right edge stays under the eyes while the left one moves.
-                let moving=&parts[k];
-                let gained=(((was.1-was.0)/moving.speed)-moving.seconds())as f32*scale;
+                let moving = &parts[k];
+                let gained = (((was.1 - was.0) / moving.speed) - moving.seconds()) as f32 * scale;
                 if n >= k {
                     b.x += gained;
                 }
@@ -799,16 +834,23 @@ impl Editor {
         match self.drag {
             Some(Drag::Left(n, was)) => {
                 let p = &mut self.parts[n];
-                if p.hold.is_some(){
-                    let duration=(was.1-was.0-moved).clamp(SHORTEST,600.);
-                    if duration!=p.seconds(){p.from=0.;p.to=duration;change=Some(was.2);}
-                }else{
-                    let to=(was.0+moved*p.speed).clamp(0.,(was.1-SHORTEST.min(was.1-was.0)).max(0.));
-                    if to!=p.from{p.from=to;change=Some(was.2);}
+                if p.hold.is_some() {
+                    let duration = (was.1 - was.0 - moved).clamp(SHORTEST, 600.);
+                    if duration != p.seconds() {
+                        p.from = 0.;
+                        p.to = duration;
+                        change = Some(was.2);
+                    }
+                } else {
+                    let to = (was.0 + moved * p.speed).clamp(0., (was.1 - SHORTEST.min(was.1 - was.0)).max(0.));
+                    if to != p.from {
+                        p.from = to;
+                        change = Some(was.2);
+                    }
                 }
             }
             Some(Drag::Right(n, was)) => {
-                let most = if self.parts[n].hold.is_some(){600.}else{self.infos.get(&self.parts[n].path).map_or(was.1, |i| i.seconds)};
+                let most = if self.parts[n].hold.is_some() { 600. } else { self.infos.get(&self.parts[n].path).map_or(was.1, |i| i.seconds) };
                 let p = &mut self.parts[n];
                 let to = (was.1 + moved * p.speed).clamp((was.0 + SHORTEST.min(was.1 - was.0)).min(most), most);
                 if to != p.to {
@@ -975,16 +1017,21 @@ impl Editor {
         }
         let wave = rect(b.x, pictures.bottom(), b.w, b.h - pictures.h);
         ui.c.fill(wave, 0.0, t.panel);
-        if p.hold.is_some(){
-            ui.c.fill(wave,0.,t.accent.fade(0.10));
-            let label=tr("Стоп-кадр","Freeze frame");
-            let name=if seen.w>ui.c.measure(label,Style::SmallStrong)+16.{label}else{"Ⅱ"};
-            ui.c.text(rect(seen.x,wave.y,seen.w,wave.h),name,Style::SmallStrong,t.accent_text,Align::Centre);
-        }else if !info.sound.is_empty() && seen.w > 4. {
+        if p.hold.is_some() {
+            ui.c.fill(wave, 0., t.accent.fade(0.10));
+            let label = tr("Стоп-кадр", "Freeze frame");
+            let name = if seen.w > ui.c.measure(label, Style::SmallStrong) + 16. { label } else { "Ⅱ" };
+            ui.c.text(rect(seen.x, wave.y, seen.w, wave.h), name, Style::SmallStrong, t.accent_text, Align::Centre);
+        } else if !info.sound.is_empty() && seen.w > 4. {
             // Show the soloed source when exactly one track is active.
-            let active_in_mix=self.included.get(&p.path);
-            let mut active = self.volumes.get(&p.path).into_iter().flatten().enumerate().filter(|(n,v)|
-                **v>0. && active_in_mix.and_then(|m|m.get(*n)).copied().unwrap_or(true));
+            let active_in_mix = self.included.get(&p.path);
+            let mut active = self
+                .volumes
+                .get(&p.path)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(n, v)| **v > 0. && active_in_mix.and_then(|m| m.get(*n)).copied().unwrap_or(true));
             let (track, volume) = match (active.next(), active.next()) {
                 (None, _) => (0, 0.),
                 (Some((n, gain)), None) => (n + usize::from(mixed(&info)), *gain),
@@ -1090,17 +1137,17 @@ impl Editor {
         });
     }
 
-    fn step(&self,mut time:f64,frames:i32){
+    fn step(&self, mut time: f64, frames: i32) {
         self.player.tell(Cmd::Play(false));
-        let total=length(&self.parts);
-        for _ in 0..frames.unsigned_abs(){
+        let total = length(&self.parts);
+        for _ in 0..frames.unsigned_abs() {
             // At a join the preceding frame can belong to a different
             // source with its own frame rate and playback speed.
-            let search=if frames<0{(time-1e-9).max(0.)}else{time};
-            let Some((n,_))=locate(&self.parts,search) else{break};
-            let p=&self.parts[n];
-            let period=1./(self.infos[&p.path].rate().clamp(1.,1000.)*p.speed.max(0.25));
-            time=(time+f64::from(frames.signum())*period).clamp(0.,total);
+            let search = if frames < 0 { (time - 1e-9).max(0.) } else { time };
+            let Some((n, _)) = locate(&self.parts, search) else { break };
+            let p = &self.parts[n];
+            let period = 1. / (self.infos[&p.path].rate().clamp(1., 1000.) * p.speed.max(0.25));
+            time = (time + f64::from(frames.signum()) * period).clamp(0., total);
         }
         self.player.seek(time);
     }
@@ -1114,26 +1161,27 @@ impl Editor {
             self.player.tell(Cmd::Play(!playing));
         }
         for (code, shift, ctrl) in i.keys.clone() {
-            let time=self.time();
+            let time = self.time();
             let many = if shift { 10 } else { 1 };
             match VIRTUAL_KEY(code) {
                 VK_PRIOR => self.jump(time, false),
                 VK_NEXT => self.jump(time, true),
                 VK_LEFT if ctrl => self.player.seek((time - 1.0).max(0.0)),
                 VK_RIGHT if ctrl => self.player.seek(time + 1.0),
-                VK_LEFT => self.step(time,-many),
-                VK_RIGHT => self.step(time,many),
+                VK_LEFT => self.step(time, -many),
+                VK_RIGHT => self.step(time, many),
                 VK_HOME => self.player.seek(0.0),
                 VK_END => self.player.seek(length(&self.parts)),
-                VK_V if !ctrl && self.panel==Panel::Layers && self.graphics.get(self.selected_layer).is_some_and(|g|(g.from..g.to).contains(&time))=>{
+                VK_V if !ctrl && self.panel == Panel::Layers && self.graphics.get(self.selected_layer).is_some_and(|g| (g.from..g.to).contains(&time)) => {
                     self.pause();
-                    if self.graphics[self.selected_layer].limit_at(time){self.warning=Some(keyframes::limit().into());}
-                    else{
+                    if self.graphics[self.selected_layer].limit_at(time) {
+                        self.warning = Some(keyframes::limit().into());
+                    } else {
                         self.remember();
                         self.graphics[self.selected_layer].toggle_key(time);
                         self.rebuild_layers();
                     }
-                    ui.s.again=true;
+                    ui.s.again = true;
                 }
                 VK_DELETE | VK_BACK if self.panel == Panel::Layers && self.selected_layer < self.graphics.len() => {
                     self.remember();
@@ -1148,11 +1196,11 @@ impl Editor {
                         self.rebuild_layers();
                     }
                 }
-                VK_DELETE | VK_BACK if self.edit_cue(CueEdit::Remove,time)=>{}
-                VK_S if !ctrl && self.edit_selected(CueEdit::Split,time)=>{}
-                VK_D if ctrl && self.edit_cue(CueEdit::Duplicate,time)=>{}
-                VK_I if !ctrl && self.edit_selected(CueEdit::Start,time)=>{}
-                VK_O if !ctrl && self.edit_selected(CueEdit::End,time)=>{}
+                VK_DELETE | VK_BACK if self.edit_cue(CueEdit::Remove, time) => {}
+                VK_S if !ctrl && self.edit_selected(CueEdit::Split, time) => {}
+                VK_D if ctrl && self.edit_cue(CueEdit::Duplicate, time) => {}
+                VK_I if !ctrl && self.edit_selected(CueEdit::Start, time) => {}
+                VK_O if !ctrl && self.edit_selected(CueEdit::End, time) => {}
                 VK_DELETE | VK_BACK => self.remove(time),
                 VK_F if !ctrl => self.freeze(time),
                 VK_S if !ctrl => self.split(time),
@@ -1170,7 +1218,7 @@ impl Editor {
 static PICKED: std::sync::LazyLock<Arc<Mutex<Option<PathBuf>>>> = std::sync::LazyLock::new(Default::default);
 
 fn whole(i: &Info) -> Part {
-    Part { hold:None, path: i.path.clone(), from: 0.0, to: i.seconds, speed: 1.0 }
+    Part { hold: None, path: i.path.clone(), from: 0.0, to: i.seconds, speed: 1.0 }
 }
 
 fn around_markers(i: &Info) -> Vec<Part> {
@@ -1187,7 +1235,7 @@ fn around_markers(i: &Info) -> Vec<Part> {
     if list.is_empty() {
         list.push(((i.seconds - 15.0).max(0.0), i.seconds));
     }
-    list.into_iter().filter(|l| l.1 - l.0 >= SHORTEST).map(|(from, to)| Part { hold:None, path: i.path.clone(), from, to, speed: 1.0 }).collect()
+    list.into_iter().filter(|l| l.1 - l.0 >= SHORTEST).map(|(from, to)| Part { hold: None, path: i.path.clone(), from, to, speed: 1.0 }).collect()
 }
 
 /// A picture so small that it is a blur when it is drawn large.

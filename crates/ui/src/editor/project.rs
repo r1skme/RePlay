@@ -3,7 +3,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::time::SystemTime;
-#[path="relink.rs"]
+#[path = "relink.rs"]
 mod relink;
 pub use relink::Relink;
 
@@ -26,7 +26,9 @@ pub(super) enum Lettering {
     Plain,
 }
 
-fn block_size()->u8{36}
+fn block_size() -> u8 {
+    36
+}
 fn opaque() -> f32 {
     1.
 }
@@ -34,22 +36,22 @@ fn opaque() -> f32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Graphic {
     pub kind: GraphicKind,
-    #[serde(default="block_size")]
-    pub block:u8,
+    #[serde(default = "block_size")]
+    pub block: u8,
     pub text: String,
     pub colour: u8,
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<u32>,
     pub centre: [f32; 2],
-    #[serde(default,skip_serializing_if="MotionPath::is_empty")]
-    pub path:MotionPath,
+    #[serde(default, skip_serializing_if = "MotionPath::is_empty")]
+    pub path: MotionPath,
     pub size: [f32; 2],
     pub from: f64,
     pub to: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<PathBuf>,
-    #[serde(default,skip_serializing_if="Option::is_none")]
-    pub video:Option<inset::Video>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<inset::Video>,
     #[serde(default)]
     pub lettering: Lettering,
     #[serde(default = "opaque")]
@@ -72,20 +74,42 @@ impl Graphic {
             Picture => ([0.82, 0.16], [0.26, 0.20], 1),
         };
         let to = if matches!(kind, Mask | Picture) { total } else { (from + 3.).min(total) };
-        Self { kind, block:block_size(), text, colour, custom:None,centre, path:Default::default(),size, from, to, image: None,video:None, lettering: Default::default(), opacity: if kind==Focus{0.64}else{1.}, animation: None }
+        Self {
+            kind,
+            block: block_size(),
+            text,
+            colour,
+            custom: None,
+            centre,
+            path: Default::default(),
+            size,
+            from,
+            to,
+            image: None,
+            video: None,
+            lettering: Default::default(),
+            opacity: if kind == Focus { 0.64 } else { 1. },
+            animation: None,
+        }
     }
-    pub fn fraction(&self,time:f64)->f64{((time-self.from)/(self.to-self.from).max(0.000001)).clamp(0.,1.)}
-    pub fn absolute(&self,at:f64)->f64{self.from+at*(self.to-self.from)}
-    pub fn pose(&self,time:f64)->Keyframe{
-        let at=self.fraction(time);
-        self.path.at(at).unwrap_or(Keyframe{at,centre:self.centre,size:self.size})
+    pub fn fraction(&self, time: f64) -> f64 {
+        ((time - self.from) / (self.to - self.from).max(0.000001)).clamp(0., 1.)
     }
-    pub fn set_pose(&mut self,key:Keyframe)->bool{
-        if self.path.is_empty(){
-            self.centre=key.centre;
-            self.size=key.size;
+    pub fn absolute(&self, at: f64) -> f64 {
+        self.from + at * (self.to - self.from)
+    }
+    pub fn pose(&self, time: f64) -> Keyframe {
+        let at = self.fraction(time);
+        self.path.at(at).unwrap_or(Keyframe { at, centre: self.centre, size: self.size })
+    }
+    pub fn set_pose(&mut self, key: Keyframe) -> bool {
+        if self.path.is_empty() {
+            self.centre = key.centre;
+            self.size = key.size;
             true
-        }else{self.path.put(key,0.0004/(self.to-self.from).max(0.001))}
+        } else {
+            self.path.put(key, 0.0004 / (self.to - self.from).max(0.001))
+        }
     }
     pub fn motion(&self) -> Animation {
         if matches!(self.kind, GraphicKind::Mask | GraphicKind::Mosaic) {
@@ -98,11 +122,17 @@ impl Graphic {
         match self.kind {
             GraphicKind::Title => &self.text,
             GraphicKind::Mask => tr("Скрыто", "Cover"),
-            GraphicKind::Mosaic => tr("Мозаика","Pixelate"),
-            GraphicKind::Focus => tr("Подсветка","Spotlight"),
+            GraphicKind::Mosaic => tr("Мозаика", "Pixelate"),
+            GraphicKind::Focus => tr("Подсветка", "Spotlight"),
             GraphicKind::Box => tr("Рамка", "Outline"),
             GraphicKind::Arrow => tr("Стрелка", "Arrow"),
-            GraphicKind::Picture => self.image.as_ref().or_else(||self.video.as_ref().map(|v|&v.path)).and_then(|p| p.file_stem()).and_then(|n| n.to_str()).unwrap_or(tr("Картинка", "Image")),
+            GraphicKind::Picture => self
+                .image
+                .as_ref()
+                .or_else(|| self.video.as_ref().map(|v| &v.path))
+                .and_then(|p| p.file_stem())
+                .and_then(|n| n.to_str())
+                .unwrap_or(tr("Картинка", "Image")),
         }
     }
 }
@@ -113,7 +143,7 @@ pub(super) struct Snapshot {
     pub(super) chosen: usize,
     volumes: HashMap<PathBuf, Vec<f32>>,
     #[serde(default)]
-    included:HashMap<PathBuf,Vec<bool>>,
+    included: HashMap<PathBuf, Vec<bool>>,
     frame: Frame,
     blur: bool,
     place: f32,
@@ -126,8 +156,8 @@ pub(super) struct Snapshot {
     grade: Grade,
     styles: HashMap<PathBuf, guide::Style>,
     pub(super) graphics: Vec<Graphic>,
-    #[serde(default,skip_serializing_if="Vec::is_empty")]
-    pub(super) cues:Vec<Cue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) cues: Vec<Cue>,
     product: Product,
     container: Container,
     fps: u32,
@@ -140,7 +170,7 @@ pub(super) struct Snapshot {
     gif_width: u32,
 }
 
-#[derive(Clone,Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Document {
     pub(super) version: u32,
     pub(super) montage: Snapshot,
@@ -182,14 +212,14 @@ pub(super) fn default_levels(info: &Info) -> Vec<f32> {
 
 /// An original isolated track can live outside the stereo mix without
 /// being muted. The system track already contains game and chat audio.
-pub(super) fn default_mixer(info:&Info)->(Vec<f32>,Vec<bool>){
-    let levels=default_levels(info);
-    if mixed(info){
-        let included=levels.iter().map(|v|*v>0.).collect();
-        (vec![1.;levels.len()],included)
-    }else{
-        let included=vec![true;levels.len()];
-        (levels,included)
+pub(super) fn default_mixer(info: &Info) -> (Vec<f32>, Vec<bool>) {
+    let levels = default_levels(info);
+    if mixed(info) {
+        let included = levels.iter().map(|v| *v > 0.).collect();
+        (vec![1.; levels.len()], included)
+    } else {
+        let included = vec![true; levels.len()];
+        (levels, included)
     }
 }
 
@@ -203,7 +233,7 @@ impl Editor {
             parts: self.parts.clone(),
             chosen: self.chosen,
             volumes: self.volumes.clone(),
-            included:self.included.clone(),
+            included: self.included.clone(),
             frame: self.frame,
             blur: self.blur,
             place: self.place,
@@ -214,7 +244,7 @@ impl Editor {
             grade: self.effects.grade,
             styles: self.effects.guides.iter().map(|(p, g)| (p.clone(), g.style.clone())).collect(),
             graphics: self.graphics.clone(),
-            cues:self.effects.cues.clone(),
+            cues: self.effects.cues.clone(),
             product: self.product,
             container: self.container,
             fps: self.fps,
@@ -260,7 +290,7 @@ impl Editor {
         self.parts = state.parts;
         self.chosen = state.chosen.min(self.parts.len().saturating_sub(1));
         self.volumes = state.volumes;
-        self.included=state.included;
+        self.included = state.included;
         self.frame = state.frame;
         self.blur = state.blur;
         self.place = state.place;
@@ -276,8 +306,8 @@ impl Editor {
         for (path, style) in state.styles {
             self.effects.guides.entry(path).or_insert_with(|| Guide { track: Default::default(), style });
         }
-        self.effects.cues=state.cues;
-        self.selected_cue=self.selected_cue.filter(|&i|i<self.effects.cues.len());
+        self.effects.cues = state.cues;
+        self.selected_cue = self.selected_cue.filter(|&i| i < self.effects.cues.len());
         self.graphics = state.graphics;
         self.selected_layer = self.selected_layer.min(self.graphics.len().saturating_sub(1));
         self.moving_layer = None;
@@ -326,16 +356,17 @@ impl Editor {
     }
 
     pub(crate) fn save_project(&mut self, s: &mut Shared) -> bool {
-        self.save_as(s,None)
+        self.save_as(s, None)
     }
-    fn save_as(&mut self,s:&mut Shared,chosen:Option<PathBuf>)->bool{
+    fn save_as(&mut self, s: &mut Shared, chosen: Option<PathBuf>) -> bool {
         let Some(first) = self.parts.first() else {
             return false;
         };
         let parent = first.path.parent().unwrap_or(Path::new("."));
         let name = files::clean(&first.path.file_stem().unwrap_or_default().to_string_lossy());
-        let replace = self.project.as_deref().filter(|p| chosen.is_none() && self.loaded_project.is_some() && self.loaded_project == modified(p)).map(Path::to_owned);
-        let dest = chosen.or_else(||replace.clone()).unwrap_or_else(|| files::free(parent, &name, "replay.json"));
+        let replace =
+            self.project.as_deref().filter(|p| chosen.is_none() && self.loaded_project.is_some() && self.loaded_project == modified(p)).map(Path::to_owned);
+        let dest = chosen.or_else(|| replace.clone()).unwrap_or_else(|| files::free(parent, &name, "replay.json"));
         let mut state = self.snapshot();
         state.map_sources(|path| if path.parent() == dest.parent() { PathBuf::from(path.file_name().unwrap_or_default()) } else { path.to_owned() });
         let store = || -> std::io::Result<()> {
@@ -375,27 +406,42 @@ impl Editor {
     }
 
     /// The library may rename a source while this timeline is in the background.
-    pub(crate) fn renamed(&mut self,from:&Path,to:&Path) {
-        if from==to {return}
-        let referenced=|g:&Graphic|g.video.as_ref().is_some_and(|v|v.path==from);
-        if !(self.infos.contains_key(from) || self.images.contains_key(from) || self.graphics.iter().any(referenced)
-            || self.effects.cues.iter().any(|cue|cue.path==from)
-            || self.past.iter().chain(&self.future).any(|state|state.graphics.iter().any(referenced) || state.cues.iter().any(|c|c.path==from))){return}
-        let at=self.time();
-        let replace=|path:&Path| if path==from {to.to_owned()} else {path.to_owned()};
-        if let Some(mut info)=self.infos.remove(from){
-            Arc::make_mut(&mut info).path=to.to_owned();
-            self.infos.insert(to.to_owned(),info);
+    pub(crate) fn renamed(&mut self, from: &Path, to: &Path) {
+        if from == to {
+            return;
         }
-        if let Some(image)=self.images.remove(from){self.images.insert(to.to_owned(),image);}
-        if let Some(guide)=self.effects.guides.remove(from){self.effects.guides.insert(to.to_owned(),guide);}
-        for path in &mut self.suggestions{*path=replace(path);}
-        for state in self.past.iter_mut().chain(&mut self.future).chain(&mut self.gesture){state.map_sources(replace);}
+        let referenced = |g: &Graphic| g.video.as_ref().is_some_and(|v| v.path == from);
+        if !(self.infos.contains_key(from)
+            || self.images.contains_key(from)
+            || self.graphics.iter().any(referenced)
+            || self.effects.cues.iter().any(|cue| cue.path == from)
+            || self.past.iter().chain(&self.future).any(|state| state.graphics.iter().any(referenced) || state.cues.iter().any(|c| c.path == from)))
+        {
+            return;
+        }
+        let at = self.time();
+        let replace = |path: &Path| if path == from { to.to_owned() } else { path.to_owned() };
+        if let Some(mut info) = self.infos.remove(from) {
+            Arc::make_mut(&mut info).path = to.to_owned();
+            self.infos.insert(to.to_owned(), info);
+        }
+        if let Some(image) = self.images.remove(from) {
+            self.images.insert(to.to_owned(), image);
+        }
+        if let Some(guide) = self.effects.guides.remove(from) {
+            self.effects.guides.insert(to.to_owned(), guide);
+        }
+        for path in &mut self.suggestions {
+            *path = replace(path);
+        }
+        for state in self.past.iter_mut().chain(&mut self.future).chain(&mut self.gesture) {
+            state.map_sources(replace);
+        }
         self.draft.renamed(replace);
-        let mut now=self.snapshot();
+        let mut now = self.snapshot();
         now.map_sources(replace);
         self.peaks.clear();
-        self.restore(now,at);
+        self.restore(now, at);
         self.leave();
     }
 
@@ -409,12 +455,15 @@ impl Editor {
             return Err(problem());
         }
         let parent = path.parent().unwrap_or(Path::new("."));
-        doc.montage.map_sources(|source|{
-            let path=if source.is_absolute(){source.to_owned()}else{parent.join(source)};
+        doc.montage.map_sources(|source| {
+            let path = if source.is_absolute() { source.to_owned() } else { parent.join(source) };
             s.library.catalog.resolve(&path)
         });
-        if Relink::ask(s,path,&doc)?{self.pause();return Ok(());}
-        self.open_document(s,path,doc,false)
+        if Relink::ask(s, path, &doc)? {
+            self.pause();
+            return Ok(());
+        }
+        self.open_document(s, path, doc, false)
     }
 }
 
@@ -428,8 +477,8 @@ impl Snapshot {
         &comparable == other
     }
     pub(super) fn map_sources(&mut self, map: impl Fn(&Path) -> PathBuf) {
-        self.included.retain(|k,_|self.parts.iter().any(|p|p.path==*k));
-        self.included=std::mem::take(&mut self.included).into_iter().map(|(p,v)|(map(&p),v)).collect();
+        self.included.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
+        self.included = std::mem::take(&mut self.included).into_iter().map(|(p, v)| (map(&p), v)).collect();
         self.volumes.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
         self.styles.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
         self.volumes = std::mem::take(&mut self.volumes).into_iter().map(|(p, v)| (map(&p), v)).collect();
@@ -437,69 +486,82 @@ impl Snapshot {
         for part in &mut self.parts {
             part.path = map(&part.path);
         }
-        for cue in &mut self.cues{cue.path=map(&cue.path);}
+        for cue in &mut self.cues {
+            cue.path = map(&cue.path);
+        }
         for g in &mut self.graphics {
-            if let Some(movie)=&mut g.video{movie.path=map(&movie.path);}
+            if let Some(movie) = &mut g.video {
+                movie.path = map(&movie.path);
+            }
             if let Some(path) = g.image.as_mut() {
                 *path = map(path);
             }
         }
     }
 
-    pub(super) fn validate(&mut self,infos:&HashMap<PathBuf,Arc<Info>>) -> Result<(), String> {
+    pub(super) fn validate(&mut self, infos: &HashMap<PathBuf, Arc<Info>>) -> Result<(), String> {
         let invalid = || tr("Неверные параметры проекта", "Invalid project settings").to_string();
         if self.parts.is_empty() || self.parts.len() > 4096 || self.graphics.len() > 128 || self.styles.len() > 256 || !dub::valid(&self.cues) {
             return Err(invalid());
         }
-        let mut sources=std::collections::HashSet::new();
+        let mut sources = std::collections::HashSet::new();
         for part in &mut self.parts {
             let path = &part.path;
             if crate::library::kind_of(path) != Some(crate::library::Kind::Video) || !(0.25..=8.).contains(&part.speed) {
                 return Err(invalid());
             }
-            if sources.insert(path.clone()){
-                if sources.len()>256{return Err(invalid());}
-                let info=infos.get(path).ok_or_else(invalid)?;
-                let (initial,routing)=default_mixer(info);
-                let known=self.volumes.contains_key(path);
+            if sources.insert(path.clone()) {
+                if sources.len() > 256 {
+                    return Err(invalid());
+                }
+                let info = infos.get(path).ok_or_else(invalid)?;
+                let (initial, routing) = default_mixer(info);
+                let known = self.volumes.contains_key(path);
                 let levels = self.volumes.entry(path.clone()).or_insert_with(|| initial.clone());
                 if levels.len() != initial.len() {
                     // A replacement file must not unexpectedly unmute anything.
                     return Err(invalid());
                 }
-                let included=self.included.entry(path.clone()).or_insert_with(||{
+                let included = self.included.entry(path.clone()).or_insert_with(|| {
                     // Old documents stored routing in their gains. Keep all
                     // zeros excluded, even if the current default differs.
-                    if known{vec![true;levels.len()]}else{routing}
+                    if known { vec![true; levels.len()] } else { routing }
                 });
-                if included.len()!=levels.len(){return Err(invalid());}
+                if included.len() != levels.len() {
+                    return Err(invalid());
+                }
                 for v in levels {
                     *v = v.clamp(0., 2.);
                 }
             }
-            if let Some(at)=part.hold{
-                if at>=infos[path].seconds{return Err(invalid());}
-            } else{
+            if let Some(at) = part.hold {
+                if at >= infos[path].seconds {
+                    return Err(invalid());
+                }
+            } else {
                 part.to = part.to.min(infos[path].seconds);
             }
             if !part.valid() {
                 return Err(invalid());
             }
         }
-        if !inset::fits(self.graphics.iter().filter_map(|g|g.video.as_ref().map(|_|(g.from,g.to)))){return Err(inset::limit().into())}
+        if !inset::fits(self.graphics.iter().filter_map(|g| g.video.as_ref().map(|_| (g.from, g.to)))) {
+            return Err(inset::limit().into());
+        }
         for g in &mut self.graphics {
             if g.from < 0. || g.to <= g.from || g.text.len() > 512 || !g.path.valid() {
                 return Err(invalid());
             }
-            if (usize::from(g.image.is_some())+usize::from(g.video.is_some()))!=usize::from(g.kind==GraphicKind::Picture)
-                || g.video.as_ref().is_some_and(|v|!v.valid(g.to-g.from)){
+            if (usize::from(g.image.is_some()) + usize::from(g.video.is_some())) != usize::from(g.kind == GraphicKind::Picture)
+                || g.video.as_ref().is_some_and(|v| !v.valid(g.to - g.from))
+            {
                 return Err(invalid());
             }
             g.colour = g.colour.min(5);
-            g.custom=g.custom.filter(|rgb| *rgb<=0xffffff);
+            g.custom = g.custom.filter(|rgb| *rgb <= 0xffffff);
             g.opacity = g.opacity.clamp(0.02, 1.);
-            g.block=g.block.clamp(8,100);
-            if matches!(g.kind,GraphicKind::Mask|GraphicKind::Mosaic) {
+            g.block = g.block.clamp(8, 100);
+            if matches!(g.kind, GraphicKind::Mask | GraphicKind::Mosaic) {
                 g.opacity = 1.;
                 g.animation = None;
             }
@@ -521,9 +583,11 @@ impl Snapshot {
                     return Err(invalid());
                 }
                 z.power = z.power.clamp(1., 4.);
-                z.ramp=z.ramp.clamp(0.08,1.2);
-                if let Some(pan)=&mut z.pan_to{
-                    for axis in pan{*axis=axis.clamp(0.,1.);}
+                z.ramp = z.ramp.clamp(0.08, 1.2);
+                if let Some(pan) = &mut z.pan_to {
+                    for axis in pan {
+                        *axis = axis.clamp(0., 1.);
+                    }
                 }
                 for p in &mut z.focus {
                     *p = p.clamp(0., 1.);
@@ -547,89 +611,100 @@ impl Snapshot {
     }
 }
 
-pub(super) type Destination=Arc<Mutex<Option<Chosen>>>;
-pub(super) struct Chosen{
-    state:Snapshot,
-    project:bool,
-    path:PathBuf,
+pub(super) type Destination = Arc<Mutex<Option<Chosen>>>;
+pub(super) struct Chosen {
+    state: Snapshot,
+    project: bool,
+    path: PathBuf,
 }
 
-impl Editor{
-    pub(crate) fn choose_destination(&mut self,s:&mut Shared,project:bool){
-        use crate::destination::{self,Format};
-        let Some(first)=self.parts.first()else{return;};
+impl Editor {
+    pub(crate) fn choose_destination(&mut self, s: &mut Shared, project: bool) {
+        use crate::destination::{self, Format};
+        let Some(first) = self.parts.first() else {
+            return;
+        };
         self.pause();
-        let name=if project{
-            files::clean(&first.path.file_stem().unwrap_or_default().to_string_lossy())
-        }else{self.export_name()};
-        let source=if project{self.project.as_ref().unwrap_or(&first.path)}else{&first.path};
-        let folder=source.parent().unwrap_or(&s.c.output.folder).to_owned();
-        let format=if project {Format::Project}else if self.product==Product::Gif{Format::Render("gif")}
-            else{Format::Render(replay_av::extension(self.container))};
-        let (owner,reply,state)=(s.waker,self.destination.clone(),self.snapshot());
-        if let Err(e)=s.try_aside(
-            move||destination::choose(owner,&folder,&name,format),
-            move|s,result|match result{
-                Ok(Some(path))=>*reply.lock().unwrap()=Some(Chosen{state,project,path}),
-                Err(e)=>s.complain(e),
-                Ok(None)=>{}
-            }
-        ){s.complain(e.to_string());}
+        let name = if project { files::clean(&first.path.file_stem().unwrap_or_default().to_string_lossy()) } else { self.export_name() };
+        let source = if project { self.project.as_ref().unwrap_or(&first.path) } else { &first.path };
+        let folder = source.parent().unwrap_or(&s.c.output.folder).to_owned();
+        let format = if project {
+            Format::Project
+        } else if self.product == Product::Gif {
+            Format::Render("gif")
+        } else {
+            Format::Render(replay_av::extension(self.container))
+        };
+        let (owner, reply, state) = (s.waker, self.destination.clone(), self.snapshot());
+        if let Err(e) = s.try_aside(
+            move || destination::choose(owner, &folder, &name, format),
+            move |s, result| match result {
+                Ok(Some(path)) => *reply.lock().unwrap() = Some(Chosen { state, project, path }),
+                Err(e) => s.complain(e),
+                Ok(None) => {}
+            },
+        ) {
+            s.complain(e.to_string());
+        }
     }
-    pub(super) fn destination(&mut self,s:&mut Shared){
-        let Some(choice)=self.destination.lock().unwrap().take()else{return;};
-        if self.parts.is_empty() || self.snapshot()!=choice.state{
-            s.complain(tr("Монтаж изменился. Укажите имя заново.","The edit has changed. Choose a file name again."));
-        }else if choice.project{
-            self.save_as(s,Some(choice.path));
-        }else{
-            self.export_to(s,Some(choice.path));
+    pub(super) fn destination(&mut self, s: &mut Shared) {
+        let Some(choice) = self.destination.lock().unwrap().take() else {
+            return;
+        };
+        if self.parts.is_empty() || self.snapshot() != choice.state {
+            s.complain(tr("Монтаж изменился. Укажите имя заново.", "The edit has changed. Choose a file name again."));
+        } else if choice.project {
+            self.save_as(s, Some(choice.path));
+        } else {
+            self.export_to(s, Some(choice.path));
         }
     }
 }
 
 #[cfg(test)]
-mod save_tests{
+mod save_tests {
     use super::*;
-    use crate::{app::Main,link::Link,library::Library};
+    use crate::{app::Main, library::Library, link::Link};
 
     #[test]
-    fn choosing_a_name_never_replaces_an_unrelated_project_or_resumes_a_different_edit(){
-        let root=std::env::temp_dir().join(format!("replay-names-{}-{}",std::process::id(),files::unix_ms()));
+    fn choosing_a_name_never_replaces_an_unrelated_project_or_resumes_a_different_edit() {
+        let root = std::env::temp_dir().join(format!("replay-names-{}-{}", std::process::id(), files::unix_ms()));
         std::fs::create_dir(&root).unwrap();
-        let mut c=replay_core::config::Config{updates:false,first_run_done:true,..Default::default()};
-        c.output.folder=root.clone();
-        let mut m=Main::new(Waker::NONE,Link::fixed(None,None),Library::fixed(vec![]),c,|_|{});
-        let source=root.join("слой.mp4");
-        let dest=root.join("Версия 2.replay.json");
-        let busy=root.join("другой.replay.json");
-        let (ed,s)=(&mut m.editor,&mut m.s);
-        ed.parts.push(Part { hold:None, path:source.clone(),from:0.5,to:3.,speed:1.});
+        let mut c = replay_core::config::Config { updates: false, first_run_done: true, ..Default::default() };
+        c.output.folder = root.clone();
+        let mut m = Main::new(Waker::NONE, Link::fixed(None, None), Library::fixed(vec![]), c, |_| {});
+        let source = root.join("слой.mp4");
+        let dest = root.join("Версия 2.replay.json");
+        let busy = root.join("другой.replay.json");
+        let (ed, s) = (&mut m.editor, &mut m.s);
+        ed.parts.push(Part { hold: None, path: source.clone(), from: 0.5, to: 3., speed: 1. });
         assert!(ed.save_project(s));
-        let original=ed.project.clone().unwrap();
-        let before=std::fs::read(&original).unwrap();
-        let pick=|e:&Editor,p:&Path|*e.destination.lock().unwrap()=Some(Chosen{state:e.snapshot(),path:p.to_owned(),project:true});
-        pick(ed,&busy);
-        std::fs::write(&busy,b"other project").unwrap();
+        let original = ed.project.clone().unwrap();
+        let before = std::fs::read(&original).unwrap();
+        let pick = |e: &Editor, p: &Path| *e.destination.lock().unwrap() = Some(Chosen { state: e.snapshot(), path: p.to_owned(), project: true });
+        pick(ed, &busy);
+        std::fs::write(&busy, b"other project").unwrap();
         ed.destination(s);
-        assert_eq!(std::fs::read(&busy).unwrap(),b"other project");
-        assert_eq!(ed.project.as_ref(),Some(&original));
-        pick(ed,&dest);
-        ed.parts[0].to=2.;
+        assert_eq!(std::fs::read(&busy).unwrap(), b"other project");
+        assert_eq!(ed.project.as_ref(), Some(&original));
+        pick(ed, &dest);
+        ed.parts[0].to = 2.;
         ed.destination(s);
         assert!(!dest.exists());
-        pick(ed,&dest);
+        pick(ed, &dest);
         ed.destination(s);
-        assert_eq!(ed.project.as_ref(),Some(&dest));
-        ed.parts[0].speed=2.;
+        assert_eq!(ed.project.as_ref(), Some(&dest));
+        ed.parts[0].speed = 2.;
         assert!(ed.save_project(s));
-        assert_eq!(std::fs::read(&original).unwrap(),before);
-        let saved:Document=serde_json::from_slice(&std::fs::read(&dest).unwrap()).unwrap();
-        let p=&saved.montage.parts[0];
-        assert_eq!(p.path,Path::new("слой.mp4"));
-        assert_eq!((p.from,p.to,p.speed),(0.5,2.,2.));
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        let saved: Document = serde_json::from_slice(&std::fs::read(&dest).unwrap()).unwrap();
+        let p = &saved.montage.parts[0];
+        assert_eq!(p.path, Path::new("слой.mp4"));
+        assert_eq!((p.from, p.to, p.speed), (0.5, 2., 2.));
         drop(m);
-        for path in [original,dest,busy]{std::fs::remove_file(path).unwrap();}
+        for path in [original, dest, busy] {
+            std::fs::remove_file(path).unwrap();
+        }
         std::fs::remove_dir(root).unwrap();
     }
 }

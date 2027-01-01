@@ -15,71 +15,85 @@ use windows::core::{Error, Result};
 /// movement. Drain only after queue admission so a dropped video frame
 /// does not automatically lose a short click.
 #[derive(Default)]
-struct Readings{
-    queue:std::collections::VecDeque<(i64,Point)>,
-    sent:Point,
-    due:i64,
-    change:i64,
+struct Readings {
+    queue: std::collections::VecDeque<(i64, Point)>,
+    sent: Point,
+    due: i64,
+    change: i64,
 }
-impl Readings{
-    const PERIOD:i64=SECOND/200;
-    const MS:i64=SECOND/1000;
-    fn observe(&mut self,time:i64,p:Point){
-        let changed=self.queue.back().map_or(self.sent,|&(_,last)|last)!=p;
-        if changed || self.change==0{self.change=time;}
+impl Readings {
+    const PERIOD: i64 = SECOND / 200;
+    const MS: i64 = SECOND / 1000;
+    fn observe(&mut self, time: i64, p: Point) {
+        let changed = self.queue.back().map_or(self.sent, |&(_, last)| last) != p;
+        if changed || self.change == 0 {
+            self.change = time;
+        }
         // Ease off after a quiet half second. Still fast enough to
         // observe a ten-millisecond press without polling the whole desktop.
-        let period=if time-self.change>=SECOND/2{SECOND/125}else{Self::PERIOD};
-        self.due=next_sample(self.due,time,period);
-        if !changed{return;}
-        if self.queue.len()>=64{self.queue.pop_front();}
-        self.queue.push_back((time,p));
+        let period = if time - self.change >= SECOND / 2 { SECOND / 125 } else { Self::PERIOD };
+        self.due = next_sample(self.due, time, period);
+        if !changed {
+            return;
+        }
+        if self.queue.len() >= 64 {
+            self.queue.pop_front();
+        }
+        self.queue.push_back((time, p));
     }
-    fn trace(&self,at:i64)->Trace{
-        let n=self.queue.partition_point(|(t,_)|*t<=at);
-        if n==0{return self.sent.into();}
-        let mut data=Trace::from(self.queue[n-1].1);
-        let mut keep=[0usize;Trace::MAX];
-        let mut used=0usize;
-        let mut old=self.sent;
-        for (i,&(t,p)) in self.queue.iter().take(n).enumerate(){
-            if !old.same_state(p) && used<Trace::MAX && at-t<=SECOND{
-                keep[used]=i;
-                used+=1;
+    fn trace(&self, at: i64) -> Trace {
+        let n = self.queue.partition_point(|(t, _)| *t <= at);
+        if n == 0 {
+            return self.sent.into();
+        }
+        let mut data = Trace::from(self.queue[n - 1].1);
+        let mut keep = [0usize; Trace::MAX];
+        let mut used = 0usize;
+        let mut old = self.sent;
+        for (i, &(t, p)) in self.queue.iter().take(n).enumerate() {
+            if !old.same_state(p) && used < Trace::MAX && at - t <= SECOND {
+                keep[used] = i;
+                used += 1;
             }
-            old=p;
+            old = p;
         }
         // Bisect the largest unsampled span. Useful when 15 FPS video
         // contains both continuous motion and a click in the same frame.
-        while used<Trace::MAX && used<n{
-            let mut start=0;
-            let mut best=(0,0);
-            for end in keep[..used].iter().copied().chain(std::iter::once(n)){
-                if end>start && end-start>best.1{best=(start,end-start);}
-                start=end+1;
+        while used < Trace::MAX && used < n {
+            let mut start = 0;
+            let mut best = (0, 0);
+            for end in keep[..used].iter().copied().chain(std::iter::once(n)) {
+                if end > start && end - start > best.1 {
+                    best = (start, end - start);
+                }
+                start = end + 1;
             }
-            if best.1==0{break}
-            keep[used]=best.0+(best.1-1)/2;
-            used+=1;
+            if best.1 == 0 {
+                break;
+            }
+            keep[used] = best.0 + (best.1 - 1) / 2;
+            used += 1;
             keep[..used].sort_unstable();
         }
-        for &i in &keep[..used]{
-            let (t,p)=self.queue[i];
-            let ms=(at-t+Self::MS/2)/Self::MS;
-            if (1..=1000).contains(&ms){data.add(ms as u16,p);}
+        for &i in &keep[..used] {
+            let (t, p) = self.queue[i];
+            let ms = (at - t + Self::MS / 2) / Self::MS;
+            if (1..=1000).contains(&ms) {
+                data.add(ms as u16, p);
+            }
         }
         data
     }
-    fn sent(&mut self,at:i64){
-        while self.queue.front().is_some_and(|(t,_)|*t<=at){
-            self.sent=self.queue.pop_front().unwrap().1;
+    fn sent(&mut self, at: i64) {
+        while self.queue.front().is_some_and(|(t, _)| *t <= at) {
+            self.sent = self.queue.pop_front().unwrap().1;
         }
     }
 }
 
 /// Only created during tutorial capture. No hook or input listener.
 pub struct Guide {
-    readings:Readings,
+    readings: Readings,
     target: Wanted,
     origin: POINT,
     size: (u32, u32),
@@ -89,23 +103,31 @@ pub struct Guide {
 impl Guide {
     pub fn new(target: Wanted, size: (u32, u32), stretch: bool) -> Self {
         let origin = gpu::info(target.monitor()).map_or(POINT::default(), |(r, _, _)| POINT { x: r.left, y: r.top });
-        Self { readings:Readings::default(),target, origin, size, stretch }
+        Self { readings: Readings::default(), target, origin, size, stretch }
     }
 
-    pub fn discard_samples(&mut self){self.readings=Readings::default();}
-    pub fn deadline(&mut self,look:&Look,now:i64,enabled:bool,frame:i64)->i64{
-        if !enabled{
-            if self.readings.due!=0{self.readings=Readings::default();}
+    pub fn discard_samples(&mut self) {
+        self.readings = Readings::default();
+    }
+    pub fn deadline(&mut self, look: &Look, now: i64, enabled: bool, frame: i64) -> i64 {
+        if !enabled {
+            if self.readings.due != 0 {
+                self.readings = Readings::default();
+            }
             return frame;
         }
-        if now>=self.readings.due{
-            let p=self.sample(look);
-            self.readings.observe(now,p);
+        if now >= self.readings.due {
+            let p = self.sample(look);
+            self.readings.observe(now, p);
         }
         frame.min(self.readings.due)
     }
-    pub fn trace(&self,at:i64)->Trace{self.readings.trace(at)}
-    pub fn sent(&mut self,at:i64){self.readings.sent(at)}
+    pub fn trace(&self, at: i64) -> Trace {
+        self.readings.trace(at)
+    }
+    pub fn sent(&mut self, at: i64) {
+        self.readings.sent(at)
+    }
 
     fn sample(&self, look: &Look) -> Point {
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
@@ -295,46 +317,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ten_millisecond_clicks_survive_sparse_video_motion_and_backpressure(){
-        use replay_core::guide::{Writer,Track,sidecar};
-        let path=std::env::temp_dir().join(format!("replay-short-click-{}.mp4",std::process::id()));
-        assert!(!path.exists()&&!sidecar(&path).exists());
-        let _=std::fs::File::create_new(&path).unwrap();
-        let ms=Readings::MS;
-        let mut readings=Readings::default();
-        let mut writer=Writer::default();
-        let mut slot=0;
+    fn ten_millisecond_clicks_survive_sparse_video_motion_and_backpressure() {
+        use replay_core::guide::{Track, Writer, sidecar};
+        let path = std::env::temp_dir().join(format!("replay-short-click-{}.mp4", std::process::id()));
+        assert!(!path.exists() && !sidecar(&path).exists());
+        let _ = std::fs::File::create_new(&path).unwrap();
+        let ms = Readings::MS;
+        let mut readings = Readings::default();
+        let mut writer = Writer::default();
+        let mut slot = 0;
         // Feed input states, never send events to the real desktop.
-        for t in (0..=1000).step_by(5){
-            let key=match t{
-                20..=29|40..=49|475..=484=>LEFT,
-                180..=189=>RIGHT,
-                _=>0,
+        for t in (0..=1000).step_by(5) {
+            let key = match t {
+                20..=29 | 40..=49 | 475..=484 => LEFT,
+                180..=189 => RIGHT,
+                _ => 0,
             };
-            let at=t*ms;
-            readings.observe(at,Point::at(t as f32/1000.,0.75,key));
-            let scheduled=slot*SECOND/15;
-            if scheduled<=at{
+            let at = t * ms;
+            readings.observe(at, Point::at(t as f32 / 1000., 0.75, key));
+            let scheduled = slot * SECOND / 15;
+            if scheduled <= at {
                 // One output packet was dropped after the last press.
-                let trace=readings.trace(scheduled);
-                if slot!=8{
-                    writer.push_trace(&path,scheduled/10,Some(trace),false);
+                let trace = readings.trace(scheduled);
+                if slot != 8 {
+                    writer.push_trace(&path, scheduled / 10, Some(trace), false);
                     readings.sent(scheduled);
                 }
-                slot+=1;
+                slot += 1;
             }
         }
         writer.finish(0).unwrap();
-        let track=Track::read(&path).unwrap();
-        let clicks=track.clicks();
-        assert_eq!(clicks.len(),4,"{clicks:?}");
-        for (actual,expected) in clicks.iter().zip([0.02,0.04,0.18,0.475]){
-            assert!((actual.time-expected).abs()<0.0011);
-            assert!((f64::from(actual.at[0])-expected).abs()<0.0001);
+        let track = Track::read(&path).unwrap();
+        let clicks = track.clicks();
+        assert_eq!(clicks.len(), 4, "{clicks:?}");
+        for (actual, expected) in clicks.iter().zip([0.02, 0.04, 0.18, 0.475]) {
+            assert!((actual.time - expected).abs() < 0.0011);
+            assert!((f64::from(actual.at[0]) - expected).abs() < 0.0001);
         }
         assert!(clicks[2].right);
-        for t in 0..5000{readings.observe(t*ms,Point::at((t%3)as f32*0.1,0.5,0));}
-        assert!(readings.queue.len()<=64);
+        for t in 0..5000 {
+            readings.observe(t * ms, Point::at((t % 3) as f32 * 0.1, 0.5, 0));
+        }
+        assert!(readings.queue.len() <= 64);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(sidecar(&path)).unwrap();
     }

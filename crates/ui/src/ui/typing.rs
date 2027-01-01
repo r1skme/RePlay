@@ -4,12 +4,14 @@ use super::*;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) fn from_hit(text: &str, column: usize, secret: bool) -> usize {
-    if text.is_ascii() { return column.min(text.len()); }
+    if text.is_ascii() {
+        return column.min(text.len());
+    }
     let mut pos = 0;
     for (offset, g) in text.grapheme_indices(true) {
-        let length = if secret {1} else {g.encode_utf16().count()};
+        let length = if secret { 1 } else { g.encode_utf16().count() };
         if column < pos + length {
-            return if column - pos > length / 2 {offset + g.len()} else {offset};
+            return if column - pos > length / 2 { offset + g.len() } else { offset };
         }
         pos += length;
     }
@@ -17,14 +19,22 @@ pub(super) fn from_hit(text: &str, column: usize, secret: bool) -> usize {
 }
 
 pub(super) fn units(text: &str, secret: bool) -> usize {
-    if text.is_ascii() { text.len() }
-    else if secret { text.graphemes(true).count() }
-    else { text.encode_utf16().count() }
+    if text.is_ascii() {
+        text.len()
+    } else if secret {
+        text.graphemes(true).count()
+    } else {
+        text.encode_utf16().count()
+    }
 }
 
 fn edge(text: &str, at: usize) -> usize {
-    if at >= text.len() { return text.len(); }
-    if at == 0 || text.is_ascii() { return at; }
+    if at >= text.len() {
+        return text.len();
+    }
+    if at == 0 || text.is_ascii() {
+        return at;
+    }
     text.grapheme_indices(true).map(|(n, _)| n).find(|n| *n >= at).unwrap_or(text.len())
 }
 fn step(text: &str, at: usize, forward: bool, word: bool) -> usize {
@@ -59,10 +69,14 @@ impl Edit {
                         VK_HOME => 0,
                         _ => text.len(),
                     };
-                    if !shift { self.anchor = self.caret; }
+                    if !shift {
+                        self.anchor = self.caret;
+                    }
                 }
                 VK_BACK | VK_DELETE => {
-                    if a == b { self.anchor = step(text, self.caret, key == VK_DELETE, ctrl); }
+                    if a == b {
+                        self.anchor = step(text, self.caret, key == VK_DELETE, ctrl);
+                    }
                     if self.caret != self.anchor {
                         self.replace(text, "");
                         changed = true;
@@ -97,10 +111,10 @@ impl Edit {
 fn navigate_without_splitting_combining_marks_surrogates_or_emoji() {
     let mut text = "Кафе\u{301} 👩🏾‍💻 🎬".to_string();
     let mut edit = Edit::default();
-    let key = |keys: &[VIRTUAL_KEY]| Input { keys:keys.iter().map(|k|(k.0,false,false)).collect(), ..Default::default() };
-    assert!(edit.update(&mut text, &key(&[VK_END,VK_BACK,VK_LEFT,VK_BACK]),false));
+    let key = |keys: &[VIRTUAL_KEY]| Input { keys: keys.iter().map(|k| (k.0, false, false)).collect(), ..Default::default() };
+    assert!(edit.update(&mut text, &key(&[VK_END, VK_BACK, VK_LEFT, VK_BACK]), false));
     assert_eq!(text, "Кафе\u{301}  ");
-    assert!(edit.update(&mut text, &key(&[VK_LEFT,VK_BACK]),false));
+    assert!(edit.update(&mut text, &key(&[VK_LEFT, VK_BACK]), false));
     assert_eq!(text, "Каф  ");
     let mut text = "X🧑‍🚒Z🇨🇦".to_owned();
     for hidden in [true, false] {
@@ -108,12 +122,12 @@ fn navigate_without_splitting_combining_marks_surrogates_or_emoji() {
             assert_eq!(from_hit(&text, units(&text[..n], hidden), hidden), n);
         }
     }
-    edit.caret=3;
-    edit.anchor=3;
-    assert!(edit.update(&mut text, &key(&[VK_DELETE,VK_DELETE]),true));
-    assert_eq!(text,"X🧑‍🚒");
+    edit.caret = 3;
+    edit.anchor = 3;
+    assert!(edit.update(&mut text, &key(&[VK_DELETE, VK_DELETE]), true));
+    assert_eq!(text, "X🧑‍🚒");
     let mut text = "Привет, мир 👋".to_owned();
-    let ctrl = Input{keys:vec![(VK_HOME.0,false,false),(VK_RIGHT.0,true,true)],text:"Здравствуй, ".into(),..Default::default()};
-    assert!(edit.update(&mut text,&ctrl,false));
-    assert_eq!(text,"Здравствуй, мир 👋");
+    let ctrl = Input { keys: vec![(VK_HOME.0, false, false), (VK_RIGHT.0, true, true)], text: "Здравствуй, ".into(), ..Default::default() };
+    assert!(edit.update(&mut text, &ctrl, false));
+    assert_eq!(text, "Здравствуй, мир 👋");
 }

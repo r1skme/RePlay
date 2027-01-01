@@ -60,7 +60,15 @@ pub fn ask(r: &Request, body: &mut dyn Read, size: u64, mut progress: impl FnMut
         let ms = r.seconds as i32 * 1000;
         WinHttpSetTimeouts(session.0, ms, ms, ms, ms).map_err(from_windows)?;
         let connection = check(WinHttpConnect(session.0, &HSTRING::from(r.host), r.port, 0))?;
-        let request = check(WinHttpOpenRequest(connection.0, &HSTRING::from(r.method), &HSTRING::from(r.path), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let request = check(WinHttpOpenRequest(
+            connection.0,
+            &HSTRING::from(r.method),
+            &HSTRING::from(r.path),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        ))?;
         if r.own_certificate && r.host == "127.0.0.1" {
             let ignore = SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
             WinHttpSetOption(Some(request.0), WINHTTP_OPTION_SECURITY_FLAGS, Some(&ignore.to_le_bytes())).map_err(from_windows)?;
@@ -87,7 +95,15 @@ pub fn ask(r: &Request, body: &mut dyn Read, size: u64, mut progress: impl FnMut
         }
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(from_windows)?;
         let (mut status, mut length) = (0u32, 4u32);
-        WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as _), &mut length, std::ptr::null_mut()).map_err(from_windows)?;
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as _),
+            &mut length,
+            std::ptr::null_mut(),
+        )
+        .map_err(from_windows)?;
         let mut answer = Vec::new();
         loop {
             let mut n = 0;
@@ -188,7 +204,13 @@ fn talk(c: TcpStream, answer: &Answerer, stop: &AtomicBool) -> io::Result<()> {
             _ => "Error",
         };
         let end = if keep { "keep-alive" } else { "close" };
-        write.write_all(format!("HTTP/1.1 {status} {word}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: {end}\r\n\r\n{text}", text.len()).as_bytes())?;
+        write.write_all(
+            format!(
+                "HTTP/1.1 {status} {word}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: {end}\r\n\r\n{text}",
+                text.len()
+            )
+            .as_bytes(),
+        )?;
         if !keep {
             return Ok(());
         }

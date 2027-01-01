@@ -4,12 +4,12 @@
 //! memory while it only waits. They are separate DLLs that anyone may replace, as the LGPL wants it.
 
 mod decode;
-mod encode;
-pub mod effects;
 pub mod dub;
+pub mod effects;
+mod encode;
+mod export;
 pub mod inset;
 pub mod motion;
-mod export;
 mod mux;
 mod preview;
 #[allow(warnings, clippy::all)]
@@ -217,7 +217,10 @@ pub fn missing() -> Vec<&'static str> {
 }
 
 fn missing_in(folder: &std::path::Path) -> Vec<&'static str> {
-    ["avutil-60.dll", "swresample-6.dll", "avcodec-62.dll", "avformat-62.dll", "swscale-9.dll", "avfilter-11.dll"].into_iter().filter(|n| !folder.join(n).is_file()).collect()
+    ["avutil-60.dll", "swresample-6.dll", "avcodec-62.dll", "avformat-62.dll", "swscale-9.dll", "avfilter-11.dll"]
+        .into_iter()
+        .filter(|n| !folder.join(n).is_file())
+        .collect()
 }
 
 unsafe fn find(dll: &str, function: &'static str) -> Result<*mut c_void> {

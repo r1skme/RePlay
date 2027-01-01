@@ -41,13 +41,13 @@ impl Editor {
         self.pan.1 += at.1 - now.1;
     }
 
-    pub(super) fn workspace(&mut self,ui:&mut Ui,r:Rect){
-        self.surface(ui,r,false)
+    pub(super) fn workspace(&mut self, ui: &mut Ui, r: Rect) {
+        self.surface(ui, r, false)
     }
-    pub(super) fn fixed_workspace(&mut self,ui:&mut Ui,r:Rect){
-        self.surface(ui,r,true)
+    pub(super) fn fixed_workspace(&mut self, ui: &mut Ui, r: Rect) {
+        self.surface(ui, r, true)
     }
-    fn surface(&mut self, ui: &mut Ui, r: Rect, fixed:bool) {
+    fn surface(&mut self, ui: &mut Ui, r: Rect, fixed: bool) {
         let t = ui.touch(id("art board", 0), r);
         let dpi = ui.c.scale;
         if !fixed && t.hot && ui.i.wheel != 0. && self.drag.is_none() {
@@ -59,7 +59,7 @@ impl Editor {
         let limit = |outer: f32, inner: f32| ((outer + inner * k) * 0.5 - 50.).max(0.);
         self.pan.0 = self.pan.0.clamp(-limit(r.w, w), limit(r.w, w));
         self.pan.1 = self.pan.1.clamp(-limit(r.h, h), limit(r.h, h));
-        let map = if fixed{View{at:(0.,0.),k:1./dpi}}else{self.view(r, dpi)};
+        let map = if fixed { View { at: (0., 0.), k: 1. / dpi } } else { self.view(r, dpi) };
         let image = map.rect(crop);
         let on = t.hot && image.has(ui.i.mouse);
         let (x, y) = map.point(ui.i.mouse);
@@ -100,23 +100,29 @@ impl Editor {
                 }
             } else if self.tool == Tool::Select {
                 self.selected = None;
-                if !fixed{self.drag = Some(Drag::Pan(self.pan));}
+                if !fixed {
+                    self.drag = Some(Drag::Pan(self.pan));
+                }
             } else if self.tool == Tool::Dropper {
                 let (x, y) = ((p.0 as u32).min(self.source.width - 1), (p.1 as u32).min(self.source.height - 1));
                 let idx = ((y * self.source.width + x) * 4) as usize;
-                if let Some(values)=self.preview.sample(&self.sheet,&self.source){
+                if let Some(values) = self.preview.sample(&self.sheet, &self.source) {
                     let b = &values[idx..idx + 3];
                     self.colour = u32::from_be_bytes([0, b[2], b[1], b[0]]);
                     self.say(format!("#{:06X}   ·   RGB  {}, {}, {}", self.colour, b[2], b[1], b[0]), false);
-                }else{
-                    self.say(tr("Подождите, пока обновится фильтр","Wait for the filter to finish"),false);
+                } else {
+                    self.say(tr("Подождите, пока обновится фильтр", "Wait for the filter to finish"), false);
                 }
             } else {
                 self.selected = None;
                 let mut m = Mark::new(self.tool, p, self.colour, self.weight);
-                m.filled=self.filled;
-                if self.tool==Tool::Cursor{m.label.clone_from(&self.extra.cursor);}
-                if self.tool==Tool::Emoji{m.label.clone_from(&self.extra.emoji);}
+                m.filled = self.filled;
+                if self.tool == Tool::Cursor {
+                    m.label.clone_from(&self.extra.cursor);
+                }
+                if self.tool == Tool::Emoji {
+                    m.label.clone_from(&self.extra.emoji);
+                }
                 if self.tool.caption() {
                     m.label.clone_from(&self.text);
                 }
@@ -167,20 +173,24 @@ impl Editor {
 
         ui.c.fill(r, 0., if ui.t.dark { hex(0x101113) } else { hex(0xe4e5e7) });
         ui.push_clip(r);
-        let map = if fixed{View{at:(0.,0.),k:1./dpi}}else{self.view(r, dpi)};
+        let map = if fixed { View { at: (0., 0.), k: 1. / dpi } } else { self.view(r, dpi) };
         let image = map.rect(self.sheet.crop);
-        let dragging=self.drag.is_some() || self.adjusting;
-        if let Some((texture,stale)) = self.preview.sync(ui.c,&self.source,&self.sheet,self.waker,dragging) {
-            let outer=map.rect(self.sheet.bounds());
-            if !fixed{ui.c.shadow(outer, 1., 0.35);}
+        let dragging = self.drag.is_some() || self.adjusting;
+        if let Some((texture, stale)) = self.preview.sync(ui.c, &self.source, &self.sheet, self.waker, dragging) {
+            let outer = map.rect(self.sheet.bounds());
+            if !fixed {
+                ui.c.shadow(outer, 1., 0.35);
+            }
             ui.c.clip(outer);
-            if self.sheet.transparent(self.has_alpha) && self.config.shots.format==ShotFormat::Png{
-                crate::images::checker(ui.c,outer.common(r),10.);
-            }else{ui.c.fill(outer, 0., hex(0xffffff));}
+            if self.sheet.transparent(self.has_alpha) && self.config.shots.format == ShotFormat::Png {
+                crate::images::checker(ui.c, outer.common(r), 10.);
+            } else {
+                ui.c.fill(outer, 0., hex(0xffffff));
+            }
             ui.c.placed(map.at.0, map.at.1, map.k, || {
-                let drawing=if let Some(Drag::Draw(m))=&self.drag{Some(m)}else{None};
-                let stale=stale.or_else(||drawing.filter(|m|m.tool.filter()).map(|_|&[][..]));
-                self.sheet.composed(ui.c,texture,drawing,stale.map(|history|(history,(4./(map.k*dpi)).max(1.))));
+                let drawing = if let Some(Drag::Draw(m)) = &self.drag { Some(m) } else { None };
+                let stale = stale.or_else(|| drawing.filter(|m| m.tool.filter()).map(|_| &[][..]));
+                self.sheet.composed(ui.c, texture, drawing, stale.map(|history| (history, (4. / (map.k * dpi)).max(1.))));
             });
             ui.c.unclip();
             ui.c.clip(image);
@@ -191,9 +201,9 @@ impl Editor {
             };
             if let Some(m) = preview {
                 let patch = map.rect(m.area());
-                if m.tool==Tool::Stamp && m.sample.is_none() {
-                    ui.c.stroke(patch,0.,1.,ui.t.accent);
-                }else if m.tool == Tool::Crop {
+                if m.tool == Tool::Stamp && m.sample.is_none() {
+                    ui.c.stroke(patch, 0., 1., ui.t.accent);
+                } else if m.tool == Tool::Crop {
                     let shade = hex(0).fade(0.52);
                     for bar in [
                         rect(image.x, image.y, image.w, patch.y - image.y),
@@ -215,11 +225,11 @@ impl Editor {
                 }
             }
             ui.c.unclip();
-            if stale.is_some() && !dragging{
-                let badge = rect(r.right()-156.,r.y+12.,141.,28.);
-                ui.c.fill(badge,6.,ui.t.panel);
-                ui.c.text(badge,tr("Обработка…","Processing…"),Style::SmallStrong,ui.t.muted,Align::Centre);
-                ui.s.later=Some(120);
+            if stale.is_some() && !dragging {
+                let badge = rect(r.right() - 156., r.y + 12., 141., 28.);
+                ui.c.fill(badge, 6., ui.t.panel);
+                ui.c.text(badge, tr("Обработка…", "Processing…"), Style::SmallStrong, ui.t.muted, Align::Centre);
+                ui.s.later = Some(120);
             }
             if let Some(n) = self.selected
                 && self.drag.is_none()
@@ -260,14 +270,22 @@ impl Editor {
                 }
             }
             Some(Drag::Draw(mut m)) if m.usable() => {
-                if m.tool==Tool::Stamp {
-                    let r=m.area();
-                    m.sample=Some(r);
-                    let offset=|pos:f32,end:f32,limit:f32|if end+18.<=limit{18.}else if pos>=18.{-18.}else{0.};
-                    m.move_by((offset(r.x,r.right(),self.sheet.crop.right()),offset(r.y,r.bottom(),self.sheet.crop.bottom())));
+                if m.tool == Tool::Stamp {
+                    let r = m.area();
+                    m.sample = Some(r);
+                    let offset = |pos: f32, end: f32, limit: f32| {
+                        if end + 18. <= limit {
+                            18.
+                        } else if pos >= 18. {
+                            -18.
+                        } else {
+                            0.
+                        }
+                    };
+                    m.move_by((offset(r.x, r.right(), self.sheet.crop.right()), offset(r.y, r.bottom(), self.sheet.crop.bottom())));
                 }
-                if m.tool==Tool::Bubble && (m.b.0-m.a.0).hypot(m.b.1-m.a.1)<12. {
-                    m.b=(m.a.0+16.,(m.a.1+65.*m.scale()).min(self.sheet.crop.bottom()));
+                if m.tool == Tool::Bubble && (m.b.0 - m.a.0).hypot(m.b.1 - m.a.1) < 12. {
+                    m.b = (m.a.0 + 16., (m.a.1 + 65. * m.scale()).min(self.sheet.crop.bottom()));
                 }
                 self.remember();
                 if m.tool == Tool::Crop {

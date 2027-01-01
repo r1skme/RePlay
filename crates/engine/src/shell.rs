@@ -27,13 +27,13 @@ struct State {
     handle: Handle,
     open: fn(&[String]),
     light: Light,
-    tray:Tray,
-    shortcuts:Vec<(Action,Key)>,
+    tray: Tray,
+    shortcuts: Vec<(Action, Key)>,
     icon: HICON,
     shown: bool,
     registered: Vec<(i32, Action)>,
     taskbar: u32,
-    desktop:desktop::Desktop,
+    desktop: desktop::Desktop,
 }
 
 thread_local! {
@@ -42,28 +42,33 @@ thread_local! {
 
 /// Reaches the window from every thread.
 #[derive(Clone, Copy)]
-pub struct Shell { window:isize, pub initially_suspended:bool }
+pub struct Shell {
+    window: isize,
+    pub initially_suspended: bool,
+}
 
 impl Shell {
     fn post(&self, message: u32, l: isize) {
         let _ = unsafe { PostMessageW(Some(HWND(self.window as _)), message, WPARAM(0), LPARAM(l)) };
     }
 
-    fn post_owned<T: Send + 'static>(&self,message:u32,value:T){
-        let raw=Box::into_raw(Box::new(value));
-        if unsafe{PostMessageW(Some(HWND(self.window as _)),message,WPARAM(0),LPARAM(raw as isize))}.is_err(){
-            unsafe{drop(Box::from_raw(raw));}
+    fn post_owned<T: Send + 'static>(&self, message: u32, value: T) {
+        let raw = Box::into_raw(Box::new(value));
+        if unsafe { PostMessageW(Some(HWND(self.window as _)), message, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
+            unsafe {
+                drop(Box::from_raw(raw));
+            }
         }
     }
 
     pub fn light(&self, light: Light, tray: &Tray) {
-        self.post_owned(LIGHT,(light,tray.clone()));
+        self.post_owned(LIGHT, (light, tray.clone()));
     }
 
     /// None lets all of them go.
     pub fn keys(&self, c: Option<&Config>) {
         let keys: Vec<(Action, Key)> = c.map_or(Vec::new(), |c| c.keys.iter().filter_map(|(a, k)| k.map(|k| (*a, k))).collect());
-        self.post_owned(KEYS,keys);
+        self.post_owned(KEYS, keys);
     }
 
     pub fn quit(&self) {
@@ -79,16 +84,16 @@ pub fn create(handle: Handle, open: fn(&[String])) -> Result<Shell> {
         RegisterClassW(&class);
         // A real window and not a message-only one, because only those hear about screens and the taskbar.
         let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RePlayEngine"), w!("RePlay"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(instance), None)?;
-        let mut desktop=desktop::Desktop::default();
+        let mut desktop = desktop::Desktop::default();
         desktop.watch(window);
-        let blocked=desktop.blocked();
+        let blocked = desktop.blocked();
         let state = State {
             desktop,
             handle,
             open,
             light: Light::Off,
-            tray:Tray{text:"RePlay".into(),..Default::default()},
-            shortcuts:vec![],
+            tray: Tray { text: "RePlay".into(), ..Default::default() },
+            shortcuts: vec![],
             icon: HICON::default(),
             shown: false,
             registered: Vec::new(),
@@ -96,7 +101,7 @@ pub fn create(handle: Handle, open: fn(&[String])) -> Result<Shell> {
         };
         STATE.set(Some(state));
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(front), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        Ok(Shell { window:window.0 as isize,initially_suspended:blocked })
+        Ok(Shell { window: window.0 as isize, initially_suspended: blocked })
     }
 }
 
@@ -133,7 +138,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
             }
             LIGHT => {
-                let (light,tray)=*Box::from_raw(l.0 as *mut (Light,Tray));
+                let (light, tray) = *Box::from_raw(l.0 as *mut (Light, Tray));
                 STATE.with_borrow_mut(|s| {
                     let Some(s) = s else { return };
                     if s.light != light || s.icon.is_invalid() {
@@ -142,9 +147,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                             let _ = DestroyIcon(old);
                         }
                     }
-                    let redraw=s.light!=light||s.tray.text!=tray.text||!s.shown;
-                    (s.light,s.tray)=(light,tray);
-                    if redraw{show(window,s);}
+                    let redraw = s.light != light || s.tray.text != tray.text || !s.shown;
+                    (s.light, s.tray) = (light, tray);
+                    if redraw {
+                        show(window, s);
+                    }
                 });
             }
             KEYS => {
@@ -165,19 +172,23 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
             },
             WM_DISPLAYCHANGE => tell(Act::Screens),
             WM_WTSSESSION_CHANGE | WM_POWERBROADCAST | WM_TIMER => {
-                let changed=STATE.with_borrow_mut(|s|{
-                    let d=&mut s.as_mut()?.desktop;
-                    let before=d.blocked();
-                    match message{
-                        WM_WTSSESSION_CHANGE=>d.session(w.0 as u32),
-                        WM_POWERBROADCAST=>d.power(w.0 as u32),
-                        WM_TIMER if w.0==1=>d.watch(window),
-                        _=>{}
+                let changed = STATE.with_borrow_mut(|s| {
+                    let d = &mut s.as_mut()?.desktop;
+                    let before = d.blocked();
+                    match message {
+                        WM_WTSSESSION_CHANGE => d.session(w.0 as u32),
+                        WM_POWERBROADCAST => d.power(w.0 as u32),
+                        WM_TIMER if w.0 == 1 => d.watch(window),
+                        _ => {}
                     }
-                    (d.blocked()!=before).then(||d.blocked())
+                    (d.blocked() != before).then(|| d.blocked())
                 });
-                if let Some(on)=changed{tell(Act::Sleep(on));}
-                if message==WM_POWERBROADCAST{return LRESULT(1);}
+                if let Some(on) = changed {
+                    tell(Act::Sleep(on));
+                }
+                if message == WM_POWERBROADCAST {
+                    return LRESULT(1);
+                }
             }
             // Windows shuts down and waits for an answer: files have to be finished now.
             WM_ENDSESSION if w.0 != 0 => {
@@ -237,7 +248,7 @@ unsafe fn register(window: HWND, s: &mut State, keys: &[(Action, Key)]) -> Vec<A
                 }
             }
         }
-        s.shortcuts=keys.iter().copied().filter(|(k,_)|!busy.contains(k)).collect();
+        s.shortcuts = keys.iter().copied().filter(|(k, _)| !busy.contains(k)).collect();
         busy
     }
 }
@@ -343,7 +354,10 @@ mod tests {
             let p = icon_pixels(l, size);
             assert!(p.chunks_exact(4).filter(|p| p[3] > 128).count() > 800, "{l:?}");
             // On the dark colour of a taskbar.
-            rows.extend(p.chunks_exact(4).flat_map(|p| [0, 1, 2, 3].map(|n| if n == 3 { 255 } else { ((p[n] as u32 * p[3] as u32 + 32 * (255 - p[3] as u32)) / 255) as u8 })));
+            rows.extend(
+                p.chunks_exact(4)
+                    .flat_map(|p| [0, 1, 2, 3].map(|n| if n == 3 { 255 } else { ((p[n] as u32 * p[3] as u32 + 32 * (255 - p[3] as u32)) / 255) as u8 })),
+            );
         }
         if let Some(to) = std::env::var_os("REPLAY_LOOKS") {
             crate::picture::save(&std::path::Path::new(&to).join("icons.png"), size as u32, size as u32 * 5, &mut rows).unwrap();

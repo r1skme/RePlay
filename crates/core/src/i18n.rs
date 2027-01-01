@@ -57,8 +57,8 @@ pub fn duration(seconds: u64) -> String {
     if parts.is_empty() { format!("0\u{a0}{}", tr("с", "s")) } else { parts.join(" ") }
 }
 
-pub fn save_last(seconds:u32)->String{
-    format!("{} {}",tr("Сохранить","Save last"),duration(seconds as u64))
+pub fn save_last(seconds: u32) -> String {
+    format!("{} {}", tr("Сохранить", "Save last"), duration(seconds as u64))
 }
 
 /// `1:05`, `1:02:03`.
@@ -76,7 +76,13 @@ pub fn bytes(n: u64) -> String {
         size /= 1024.0;
         unit += 1;
     }
-    let text = if unit < 2 || size >= 100.0 { format!("{size:.0}") } else if size >= 10.0 { format!("{size:.1}") } else { format!("{size:.2}") };
+    let text = if unit < 2 || size >= 100.0 {
+        format!("{size:.0}")
+    } else if size >= 10.0 {
+        format!("{size:.1}")
+    } else {
+        format!("{size:.2}")
+    };
     let text = if is_russian() { text.replace('.', ",") } else { text };
     format!("{text}\u{a0}{}", units[unit])
 }

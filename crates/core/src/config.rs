@@ -101,7 +101,9 @@ pub struct Replay {
 impl Replay {
     /// Keep a preferred shortcut span when a user temporarily shortens
     /// replay history. Both actions can only read the existing window.
-    pub fn quick_seconds(&self)->u32{self.short_seconds.min(self.seconds)}
+    pub fn quick_seconds(&self) -> u32 {
+        self.short_seconds.min(self.seconds)
+    }
 }
 
 impl Default for Replay {
@@ -133,45 +135,50 @@ pub enum Target {
 }
 
 impl Target {
-    pub fn screen(&self)->Option<&str>{
-        match self{
-            Self::Region{screen,..}|Self::Screen(screen)=>Some(screen),
-            Self::Screens(ids)=>ids.first().map(String::as_str),
-            _=>None
+    pub fn screen(&self) -> Option<&str> {
+        match self {
+            Self::Region { screen, .. } | Self::Screen(screen) => Some(screen),
+            Self::Screens(ids) => ids.first().map(String::as_str),
+            _ => None,
         }
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct WindowId {
-    pub handle:isize,
-    pub process:u32,
-    pub thread:u32,
-    pub created:u64,
-    pub class:u32,
+    pub handle: isize,
+    pub process: u32,
+    pub thread: u32,
+    pub created: u64,
+    pub class: u32,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Crop {
-    pub display:(u32,u32),
-    pub area:(u32,u32,u32,u32),
+    pub display: (u32, u32),
+    pub area: (u32, u32, u32, u32),
 }
 
 impl Crop {
     /// Round inward for 4:2:0. Never expand a private area or rescale
     /// coordinates after the resolution/orientation of a display changed.
-    pub fn select(display:(u32,u32),area:(u32,u32,u32,u32))->Option<Self>{
-        let (x,y,w,h)=area;
-        let crop=Self{display,area:(x,y,w & !1,h & !1)};
+    pub fn select(display: (u32, u32), area: (u32, u32, u32, u32)) -> Option<Self> {
+        let (x, y, w, h) = area;
+        let crop = Self { display, area: (x, y, w & !1, h & !1) };
         crop.valid_for(display).then_some(crop)
     }
 
-    pub fn valid_for(self,size:(u32,u32))->bool {
-        let (x,y,w,h)=self.area;
-        self.display==size && (32..=16_384).contains(&w) && (32..=16_384).contains(&h)
-            && w&1==0 && h&1==0 && x<=i32::MAX as u32 && y<=i32::MAX as u32
-            && x.checked_add(w).is_some_and(|r|r<=size.0)
-            && y.checked_add(h).is_some_and(|b|b<=size.1)
+    pub fn valid_for(self, size: (u32, u32)) -> bool {
+        let (x, y, w, h) = self.area;
+        self.display == size
+            && (32..=16_384).contains(&w)
+            && (32..=16_384).contains(&h)
+            && w & 1 == 0
+            && h & 1 == 0
+            && x <= i32::MAX as u32
+            && y <= i32::MAX as u32
+            && x.checked_add(w).is_some_and(|r| r <= size.0)
+            && y.checked_add(h).is_some_and(|b| b <= size.1)
     }
 }
 
@@ -310,7 +317,7 @@ pub struct Shots {
 
 impl Default for Shots {
     fn default() -> Self {
-        Shots { annotate:false,subfolder:false, format: ShotFormat::Png, clipboard: false, save: true, cursor: false }
+        Shots { annotate: false, subfolder: false, format: ShotFormat::Png, clipboard: false, save: true, cursor: false }
     }
 }
 
@@ -330,7 +337,7 @@ impl Default for Notices {
 }
 
 /// Maximum automatic lookback to the start of a streak.
-pub const STREAK_SECONDS:u32=120;
+pub const STREAK_SECONDS: u32 = 120;
 
 /// What a saved moment from a game looks like.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -351,7 +358,7 @@ pub struct Highlights {
 
 impl Default for Highlights {
     fn default() -> Self {
-        Highlights { on: false, kills: 3, save: true, before: 8, after: 4, special: true, deaths:false }
+        Highlights { on: false, kills: 3, save: true, before: 8, after: 4, special: true, deaths: false }
     }
 }
 
@@ -446,7 +453,19 @@ impl Action {
             Action::Marker => (CTRL, 11),
             Action::Shot => (CTRL, 12),
             Action::ShotRegion => (CTRL | SHIFT, 12),
-            Action::Open|Action::Mini|Action::ShotWindow|Action::ShotAll|Action::ShotRepeat|Action::ShotMarkup|Action::ShotPin|Action::ShotText|Action::ShotScroll|Action::ShotGif|Action::ShotRuler|Action::ShotColour|Action::ShotTimer => return None,
+            Action::Open
+            | Action::Mini
+            | Action::ShotWindow
+            | Action::ShotAll
+            | Action::ShotRepeat
+            | Action::ShotMarkup
+            | Action::ShotPin
+            | Action::ShotText
+            | Action::ShotScroll
+            | Action::ShotGif
+            | Action::ShotRuler
+            | Action::ShotColour
+            | Action::ShotTimer => return None,
         };
         Some(Key { mods, code: 0x6F + f })
     }
@@ -508,7 +527,9 @@ impl Config {
             h.before = h.before.clamp(2, 60);
             h.after = h.after.clamp(1, 30);
         }
-        if self.integrations.api.port==0{self.integrations.api.port=Api::default().port;}
+        if self.integrations.api.port == 0 {
+            self.integrations.api.port = Api::default().port;
+        }
         self.share.limit_mb = self.share.limit_mb.clamp(4, 4000);
         self.notices.sound = self.notices.sound.min(100);
     }
@@ -517,7 +538,7 @@ impl Config {
     pub fn buffer_seconds(&self) -> u32 {
         let games = [&self.integrations.cs2, &self.integrations.dota2, &self.integrations.lol];
         // A round with an ace can take two minutes from the first kill to the last.
-        let needed = games.iter().filter(|h|h.on&&h.save).map(|h|STREAK_SECONDS + h.before.min(60) + h.after.min(30) + 2).max().unwrap_or(0);
+        let needed = games.iter().filter(|h| h.on && h.save).map(|h| STREAK_SECONDS + h.before.min(60) + h.after.min(30) + 2).max().unwrap_or(0);
         self.replay.seconds.max(needed).max(self.replay.lead_in)
     }
 }
@@ -578,35 +599,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_save_shortcuts_share_one_window_and_one_upper_bound(){
-        let mut c=Config::default();
-        c.replay.seconds=24*3600;
-        c.replay.short_seconds=12*3600;
+    fn both_save_shortcuts_share_one_window_and_one_upper_bound() {
+        let mut c = Config::default();
+        c.replay.seconds = 24 * 3600;
+        c.replay.short_seconds = 12 * 3600;
         c.repair();
-        assert_eq!(c.replay.quick_seconds(),12*3600);
-        assert_eq!(c.buffer_seconds(),24*3600);
-        c.replay.seconds=1200;
+        assert_eq!(c.replay.quick_seconds(), 12 * 3600);
+        assert_eq!(c.buffer_seconds(), 24 * 3600);
+        c.replay.seconds = 1200;
         c.repair();
-        assert_eq!(c.replay.quick_seconds(),1200);
-        assert_eq!(c.buffer_seconds(),1200);
-        assert_eq!(c.replay.short_seconds,12*3600);
-        c.replay.short_seconds=120;
-        assert_eq!(c.replay.quick_seconds(),120);
-        assert_eq!(c.buffer_seconds(),1200);
+        assert_eq!(c.replay.quick_seconds(), 1200);
+        assert_eq!(c.buffer_seconds(), 1200);
+        assert_eq!(c.replay.short_seconds, 12 * 3600);
+        c.replay.short_seconds = 120;
+        assert_eq!(c.replay.quick_seconds(), 120);
+        assert_eq!(c.buffer_seconds(), 1200);
     }
 
     #[test]
     fn video_area_cannot_include_pixels_outside_a_selection() {
-        let size=(2560,1440);
-        let c=Crop::select(size,(101,239,777,551)).unwrap();
-        assert_eq!(c.area,(101,239,776,550));
+        let size = (2560, 1440);
+        let c = Crop::select(size, (101, 239, 777, 551)).unwrap();
+        assert_eq!(c.area, (101, 239, 776, 550));
         assert!(c.valid_for(size));
-        assert!(!c.valid_for((1440,2560)));
-        for a in [(0,0,31,32),(u32::MAX,0,720,400),(2400,1240,162,202),(0,0,16386,100)]{
-            assert!(Crop::select(size,a).is_none());
+        assert!(!c.valid_for((1440, 2560)));
+        for a in [(0, 0, 31, 32), (u32::MAX, 0, 720, 400), (2400, 1240, 162, 202), (0, 0, 16386, 100)] {
+            assert!(Crop::select(size, a).is_none());
         }
-        let target=Target::Region{screen:"abc".into(),crop:c};
-        assert_eq!(serde_json::from_str::<Target>(&serde_json::to_string(&target).unwrap()).unwrap(),target);
+        let target = Target::Region { screen: "abc".into(), crop: c };
+        assert_eq!(serde_json::from_str::<Target>(&serde_json::to_string(&target).unwrap()).unwrap(), target);
     }
 
     #[test]
@@ -621,7 +642,10 @@ mod tests {
 
     #[test]
     fn old_and_broken_numbers_are_repaired() {
-        let mut c: Config = serde_json::from_str(r#"{"replay":{"seconds":999999},"video":{"fps":9000,"size":{"exact":[1921,99999]}},"audio":{"tracks":[]},"keys":{},"unknown":1}"#).unwrap();
+        let mut c: Config = serde_json::from_str(
+            r#"{"replay":{"seconds":999999},"video":{"fps":9000,"size":{"exact":[1921,99999]}},"audio":{"tracks":[]},"keys":{},"unknown":1}"#,
+        )
+        .unwrap();
         c.repair();
         assert_eq!((c.replay.seconds, c.video.fps, c.video.size), (LONGEST_REPLAY, 500, Size::Exact(1920, 16384)));
         assert_eq!(c.audio.tracks.len(), 4);

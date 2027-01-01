@@ -14,7 +14,7 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Media::Audio::{PlaySoundW, SND_SYNC, SND_MEMORY, SND_NODEFAULT};
+use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SYNC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
@@ -111,7 +111,13 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
 fn run(receive: Receiver<Notice>, open: fn(PathBuf)) -> Result<()> {
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance.into(), lpszClassName: w!("RePlayNotice"), hCursor: LoadCursorW(None, IDC_HAND)?, ..Default::default() };
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance.into(),
+            lpszClassName: w!("RePlayNotice"),
+            hCursor: LoadCursorW(None, IDC_HAND)?,
+            ..Default::default()
+        };
         RegisterClassW(&class);
         let canvas = Canvas::new()?;
         let mut toasts: Vec<Toast> = Vec::new();
@@ -188,7 +194,20 @@ impl Toast {
             let monitor = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
             let picture = canvas.draw(&notice, scale_of(monitor))?;
             let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            let window = CreateWindowExW(style, w!("RePlayNotice"), w!("RePlay"), WS_POPUP, 0, 0, picture.size.0, picture.size.1, None, None, Some(GetModuleHandleW(None)?.into()), None)?;
+            let window = CreateWindowExW(
+                style,
+                w!("RePlayNotice"),
+                w!("RePlay"),
+                WS_POPUP,
+                0,
+                0,
+                picture.size.0,
+                picture.size.1,
+                None,
+                None,
+                Some(GetModuleHandleW(None)?.into()),
+                None,
+            )?;
             // Windows 10 2004 and newer leave it out of every recording.
             let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
             let t = Toast { window, notice, born: now(), picture };
@@ -268,7 +287,14 @@ impl Canvas {
             let size = ((WIDTH * scale) as i32, (HEIGHT * scale) as i32);
             let dc = CreateCompatibleDC(None);
             let about = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size.0, biHeight: -size.1, biPlanes: 1, biBitCount: 32, ..Default::default() },
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size.0,
+                    biHeight: -size.1,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             let mut bits = std::ptr::null_mut();
@@ -288,7 +314,14 @@ impl Canvas {
             self.mark(n.mark, Vector2 { X: 32.0, Y: HEIGHT / 2.0 })?;
             let line = |text: &str, f: &IDWriteTextFormat, top: f32, bottom: f32, hex| -> Result<()> {
                 let wide = HSTRING::from(text);
-                t.DrawText(&wide, f, &D2D_RECT_F { left: 60.0, top, right: WIDTH - 16.0, bottom }, &brush(hex)?, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                t.DrawText(
+                    &wide,
+                    f,
+                    &D2D_RECT_F { left: 60.0, top, right: WIDTH - 16.0, bottom },
+                    &brush(hex)?,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
                 Ok(())
             };
             if n.text.is_empty() {
@@ -378,7 +411,9 @@ pub fn play(tone: Tone, volume: u32) {
     // hotkey cannot replace/free the buffer or layer several tones on top.
     use std::sync::atomic::{AtomicBool, Ordering};
     static BUSY: AtomicBool = AtomicBool::new(false);
-    if BUSY.swap(true, Ordering::AcqRel) { return; }
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
     let result = std::thread::Builder::new().name("notification".into()).spawn(move || {
         let bytes = wave(tone, volume);
         unsafe {
@@ -386,7 +421,9 @@ pub fn play(tone: Tone, volume: u32) {
         }
         BUSY.store(false, Ordering::Release);
     });
-    if result.is_err() { BUSY.store(false, Ordering::Release); }
+    if result.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
 }
 
 fn wave(tone: Tone, volume: u32) -> Vec<u8> {

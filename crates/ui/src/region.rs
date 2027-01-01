@@ -2,6 +2,7 @@
 //! a menu that was open stays in it.
 
 mod video;
+use crate::annotate::Inline;
 use crate::canvas::*;
 use crate::ui::*;
 use crate::window::{self, App, Look, Waker};
@@ -13,7 +14,6 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use crate::annotate::Inline;
 pub(crate) use video::choose;
 use video::{Choice, Video};
 use windows::Win32::Foundation::*;
@@ -36,7 +36,7 @@ pub struct Region {
     c: Config,
     title: String,
     waker: Waker,
-    art:Inline,
+    art: Inline,
     /// Windows from the front to the back.
     windows: Vec<Area>,
     video: Option<Video>,
@@ -51,10 +51,11 @@ pub struct Region {
 
 impl Region {
     pub fn new(shot: Shot, windows: Vec<Area>, c: Config, title: String, waker: Waker) -> Self {
-        let shot=Arc::new(shot);
-        let art=Inline::new(shot.clone(),c.clone(),waker);
+        let shot = Arc::new(shot);
+        let art = Inline::new(shot.clone(), c.clone(), waker);
         Region {
-            shot,art,
+            shot,
+            art,
             mode: if c.shots.annotate { ShotMode::Markup } else { ShotMode::Area },
             origin: (0, 0),
             above: false,
@@ -76,18 +77,25 @@ impl Region {
     }
 
     fn take(&mut self, a: Area) {
-        let mut part=if self.art.unmarked(){
-            let Some(part)=self.shot.part(a)else{self.waker.close();return};
+        let mut part = if self.art.unmarked() {
+            let Some(part) = self.shot.part(a) else {
+                self.waker.close();
+                return;
+            };
             part
-        }else{
-            if matches!(self.mode,ShotMode::Scroll|ShotMode::Gif){
-                self.art.fail(tr("Уберите разметку перед записью GIF или прокруткой","Remove the marks before capturing a GIF or scrolling").into());
-                self.from=None;
-                return
+        } else {
+            if matches!(self.mode, ShotMode::Scroll | ShotMode::Gif) {
+                self.art.fail(tr("Уберите разметку перед записью GIF или прокруткой", "Remove the marks before capturing a GIF or scrolling").into());
+                self.from = None;
+                return;
             }
-            match self.art.output(a){
-                Ok(s)=>s,
-                Err(message)=>{self.art.fail(message);self.from=None;return;}
+            match self.art.output(a) {
+                Ok(s) => s,
+                Err(message) => {
+                    self.art.fail(message);
+                    self.from = None;
+                    return;
+                }
             }
         };
         self.done = true;
@@ -126,9 +134,13 @@ impl App for Region {
         }
         let scale = ui.c.scale;
         let all = rect(0.0, 0.0, self.shot.width as f32 / scale, self.shot.height as f32 / scale);
-        if self.video.is_none(){
-            if self.art.paint(ui,self.origin,self.from.is_some(),&mut self.mode){return}
-        }else{self.art.video(ui,all);}
+        if self.video.is_none() {
+            if self.art.paint(ui, self.origin, self.from.is_some(), &mut self.mode) {
+                return;
+            }
+        } else {
+            self.art.video(ui, all);
+        }
         ui.s.pointer = Pointer::Cross;
         if ui.i.key(VK_ESCAPE) || ui.i.right {
             self.done = true;
@@ -138,7 +150,7 @@ impl App for Region {
         // Whole pixels, as they will be in the file.
         let most = (self.shot.width as f32, self.shot.height as f32);
         let mouse = ((ui.i.mouse.0 * scale).round().clamp(0.0, most.0), (ui.i.mouse.1 * scale).round().clamp(0.0, most.1));
-        if self.video.is_some()&&ui.i.key(VK_TAB) {
+        if self.video.is_some() && ui.i.key(VK_TAB) {
             self.above = !self.above;
         }
         if let Some(video) = &self.video {
@@ -161,7 +173,7 @@ impl App for Region {
         let w = 754.0f32.min(all.w - 12.);
         let b = rect((all.w - w) / 2., if self.above { 20. } else { all.h - 100. }, w, 78.);
         let toolbar = self.from.is_none() && all.h > 150. && all.w > 480.;
-        if ui.i.pressed && !(self.video.is_some()&&toolbar && b.has(ui.i.mouse)) {
+        if ui.i.pressed && !(self.video.is_some() && toolbar && b.has(ui.i.mouse)) {
             self.from = Some(mouse);
         }
         let mut drawn = self
@@ -201,11 +213,11 @@ impl App for Region {
         ui.c.stroke(rect(r.x - 0.75, r.y - 0.75, r.w + 1.5, r.h + 1.5), 0.0, 1.5, ui.t.accent);
 
         let text = if let Some(video) = &self.video { video.tag(drawn, index) } else { format!("{} × {}", a.2, a.3) };
-        let active=self.art.under(ui.i.mouse).unwrap_or(all);
+        let active = self.art.under(ui.i.mouse).unwrap_or(all);
         let tag_width = ui.c.measure(&text, Style::SmallStrong) + 16.0;
-        let y = if r.y>active.y+30. { r.y-28. } else { r.y.max(active.y)+6. };
-        let x=if r.y>active.y+30.{r.x}else{r.x.max(active.x)+6.};
-        let tag=rect(x.clamp(active.x+4.,(active.right()-tag_width-4.).max(active.x+4.)), y.min(active.bottom()-24.),tag_width,22.);
+        let y = if r.y > active.y + 30. { r.y - 28. } else { r.y.max(active.y) + 6. };
+        let x = if r.y > active.y + 30. { r.x } else { r.x.max(active.x) + 6. };
+        let tag = rect(x.clamp(active.x + 4., (active.right() - tag_width - 4.).max(active.x + 4.)), y.min(active.bottom() - 24.), tag_width, 22.);
         ui.c.fill(tag, 4.0, hex(0x0B0C0D).fade(0.85));
         ui.c.text(tag, &text, Style::SmallStrong, hex(0xFFFFFF), Align::Centre);
         if active.w > 520.0 && active.h > 310.0 {
@@ -232,12 +244,12 @@ impl App for Region {
                 video.help(ui, b);
                 return;
             }
-            self.art.strip(ui,self.mode);
+            self.art.strip(ui, self.mode);
         }
     }
 
-    fn desktop_lost(&mut self){
-        self.done=true;
+    fn desktop_lost(&mut self) {
+        self.done = true;
         self.waker.close();
     }
 

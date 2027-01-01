@@ -35,7 +35,7 @@ fn cycles() -> u64 {
     value
 }
 
-fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>, display:usize) -> Result<(), String> {
+fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>, display: usize) -> Result<(), String> {
     let (tx, rx) = mpsc::channel::<Msg>();
     let mut config = Config::default();
     config.audio.tracks.clear();
@@ -46,37 +46,42 @@ fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>, display:usize) -
         _ => return Err(format!("Unknown mode: {mode}")),
     };
     config.video.cursor = mode != "clean";
-    config.video.guide = matches!(mode,"guide"|"guide-auto");
+    config.video.guide = matches!(mode, "guide" | "guide-auto");
     config.video.fps = fps;
     if let Some(h) = height {
         config.video.size = replay_core::config::Size::Height(h);
     }
-    config.video.constant = mode!="sparse";
-    let main=gpu::main_monitor();
-    let mut monitors=gpu::monitors();
-    monitors.sort_by_key(|m| *m!=main);
-    let Some(&monitor)=display.checked_sub(1).and_then(|n|monitors.get(n)) else{return Err("Display unavailable".to_owned());};
-    let faster=std::env::var("REPLAY_BENCH_FASTER").ok().and_then(|s|s.parse::<u32>().ok()).unwrap_or(0).min(5);
+    config.video.constant = mode != "sparse";
+    let main = gpu::main_monitor();
+    let mut monitors = gpu::monitors();
+    monitors.sort_by_key(|m| *m != main);
+    let Some(&monitor) = display.checked_sub(1).and_then(|n| monitors.get(n)) else {
+        return Err("Display unavailable".to_owned());
+    };
+    let faster = std::env::var("REPLAY_BENCH_FASTER").ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0).min(5);
     let before = gpu::now();
-    let mut active =
-        if mode == "idle" { None } else { Some(Session::start(&config, Wanted::Screen(monitor), "", faster, tx.clone(), Default::default())?) };
+    let mut active = if mode == "idle" { None } else { Some(Session::start(&config, Wanted::Screen(monitor), "", faster, tx.clone(), Default::default())?) };
     drop(tx);
     let opened = gpu::now();
     let sink = std::thread::spawn(move || {
         let mut count = 0;
-        let mut tail=0;
-        let mut first_ms=0.;
-        let mut reverse=0;
+        let mut tail = 0;
+        let mut first_ms = 0.;
+        let mut reverse = 0;
         let mut prev = None;
         let mut gaps = 0;
         let mut intervals = Vec::new();
         for msg in rx {
             if let Msg::Packet(p) = msg {
                 let tick = gpu::now();
-                tail=p.pts;
-                if count==0{first_ms=(tick-opened)as f64/10_000.;}
+                tail = p.pts;
+                if count == 0 {
+                    first_ms = (tick - opened) as f64 / 10_000.;
+                }
                 if let Some((pts, t)) = prev {
-                    if p.pts<=pts{reverse+=1;}
+                    if p.pts <= pts {
+                        reverse += 1;
+                    }
                     if p.pts != pts + 1 {
                         gaps += 1;
                     }
@@ -86,7 +91,7 @@ fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>, display:usize) -
                 prev = Some((p.pts, tick));
             }
         }
-        (count, gaps, quantile(&mut intervals, 0.99), tail,first_ms,reverse)
+        (count, gaps, quantile(&mut intervals, 0.99), tail, first_ms, reverse)
     });
     std::thread::sleep(Duration::from_millis(600));
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
@@ -142,8 +147,8 @@ fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>, display:usize) -
         lost = s.stats.lost.load(Ordering::Relaxed);
         ended = s.ended();
     }
-    let (frames, gaps, p99,tail,first_ms,reverse) = sink.join().map_err(|_| "packet thread stopped")?;
-    let tail_s=(tail+1)as f64/fps as f64;
+    let (frames, gaps, p99, tail, first_ms, reverse) = sink.join().map_err(|_| "packet thread stopped")?;
+    let tail_s = (tail + 1) as f64 / fps as f64;
     let shutdown = (gpu::now() - stop_time) as f64 / 10_000.;
     println!(
         "{mode},{backend},{:.1},{:.1},{total},{frames},{repeats},{lost},{gaps},{cpu:.3},{:.1},{:.4},{:.4},{:.4},{:.4},{p99:.2},{ticks:.1},{rendered},{query:.3},{first_ms:.2},{tail_s:.3}",
@@ -158,7 +163,7 @@ fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>, display:usize) -
     if let Some(e) = ended {
         return Err(format!("Session interrupted: {e:?}"));
     }
-    if mode != "idle" && (frames == 0 || (config.video.constant && gaps > 0) || reverse>0 || lost != 0) {
+    if mode != "idle" && (frames == 0 || (config.video.constant && gaps > 0) || reverse > 0 || lost != 0) {
         return Err(format!("{mode} has an incomplete frame stream"));
     }
     Ok(())
@@ -178,7 +183,7 @@ fn main() {
         "mode,backend,start_ms,stop_ms,total,packets,repeats,lost,timestamp_gaps,cpu_percent,private_mib,cursor_query_p99_ms,cursor_query_max_ms,wake_p99_ms,wake_max_ms,packet_interval_p99_ms,million_cycles_sec,converted,screens_p95_ms,first_packet_ms,encoded_seconds"
     );
     let height = args.get(4).and_then(|v| v.parse::<u32>().ok()).map(|h| h.clamp(144, 8640));
-    let display=args.iter().find_map(|v|v.strip_prefix("--display=")).map_or(1,|v|v.parse().unwrap_or(0));
+    let display = args.iter().find_map(|v| v.strip_prefix("--display=")).map_or(1, |v| v.parse().unwrap_or(0));
     let mut errors = 0;
     for mode in modes.split(',') {
         if let Err(e) = run(mode, fps, seconds, height, display) {

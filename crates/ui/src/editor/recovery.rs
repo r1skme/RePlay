@@ -59,8 +59,8 @@ impl Draft {
         self.baseline = None;
         self.changed();
     }
-    pub(super) fn renamed(&mut self,map:impl Fn(&Path)->PathBuf){
-        for state in self.baseline.iter_mut().chain(&mut self.persisted){
+    pub(super) fn renamed(&mut self, map: impl Fn(&Path) -> PathBuf) {
+        for state in self.baseline.iter_mut().chain(&mut self.persisted) {
             state.map_sources(&map);
         }
     }

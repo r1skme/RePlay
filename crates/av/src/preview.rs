@@ -138,10 +138,10 @@ unsafe impl Send for Preview {}
 impl Preview {
     /// `device` is an `ID3D11Device` whose card decodes, if it can.
     pub fn open(path: &Path, device: Option<*mut c_void>, most: (u32, u32)) -> Result<Self> {
-        Self::open_threads(path,device,most,0)
+        Self::open_threads(path, device, most, 0)
     }
 
-    pub(crate) fn open_threads(path:&Path,device:Option<*mut c_void>,most:(u32,u32),threads:u32)->Result<Self>{
+    pub(crate) fn open_threads(path: &Path, device: Option<*mut c_void>, most: (u32, u32), threads: u32) -> Result<Self> {
         let mut reader = Reader::open(path)?;
         let video = reader.video.ok_or(Error::new(replay_core::tr("В этом файле нет видео", "There is no video in this file")))?;
         reader.select(&[video]);
@@ -207,11 +207,13 @@ impl Preview {
 
     /// Exactly the picture that is on the screen at `t`. Gives up with None when `alive` says so.
     pub fn at(&mut self, t: f64, alive: &mut dyn FnMut() -> bool) -> Result<Option<Shown>> {
-        if self.prepare_at(t,alive)?.is_none(){return Ok(None)}
+        if self.prepare_at(t, alive)?.is_none() {
+            return Ok(None);
+        }
         self.show()
     }
 
-    pub(crate) fn prepare_at(&mut self,t:f64,alive:&mut dyn FnMut()->bool)->Result<Option<f64>>{
+    pub(crate) fn prepare_at(&mut self, t: f64, alive: &mut dyn FnMut() -> bool) -> Result<Option<f64>> {
         // The times in files are rounded.
         let t = t + 0.0008;
         if self.held.as_ref().is_none_or(|h| h.1 > t || t - h.1 > 1.0) {
@@ -229,7 +231,7 @@ impl Preview {
                 return Ok(None);
             }
         }
-        Ok(self.held.as_ref().map(|(_,when)|*when))
+        Ok(self.held.as_ref().map(|(_, when)| *when))
     }
 
     /// The picture after the last one, or None at the end.
@@ -255,11 +257,13 @@ pub struct PartSound {
 }
 
 impl PartSound {
-    pub fn part(p:&crate::Part,time:f64,gains:&[f32])->Result<Self>{
-        if p.hold.is_none(){return Self::section(&p.path,time,p.to,p.speed,gains);}
+    pub fn part(p: &crate::Part, time: f64, gains: &[f32]) -> Result<Self> {
+        if p.hold.is_none() {
+            return Self::section(&p.path, time, p.to, p.speed, gains);
+        }
         // Leave all original soundtracks silent through a still. The
         // timeline mixer may still add narration and background audio.
-        Ok(Self{source:None,tempo:None,speed:1.,ready:Vec::new(),remaining:0,finished:true})
+        Ok(Self { source: None, tempo: None, speed: 1., ready: Vec::new(), remaining: 0, finished: true })
     }
 
     /// Begins at `from`, in seconds of the clip.
@@ -279,17 +283,19 @@ impl PartSound {
         source.set_gains(gains);
         source.seek(from)?;
         let tempo = if speed == 1.0 { None } else { Some(Tempo::new(filters()?, speed)?) };
-        Ok(PartSound { source:Some(source), tempo, speed, ready: Vec::new(), remaining, finished: false })
+        Ok(PartSound { source: Some(source), tempo, speed, ready: Vec::new(), remaining, finished: false })
     }
 
     pub fn set_gains(&mut self, gains: &[f32]) {
-        if let Some(source)=&mut self.source{source.set_gains(gains);}
+        if let Some(source) = &mut self.source {
+            source.set_gains(gains);
+        }
     }
 
     /// Adds `count` samples to `out`.
     pub fn next(&mut self, count: usize, out: &mut Vec<f32>) -> Result<()> {
-        let Some(source)=&mut self.source else{
-            out.resize(out.len()+count*2,0.);
+        let Some(source) = &mut self.source else {
+            out.resize(out.len() + count * 2, 0.);
             return Ok(());
         };
         let Some(tempo) = &mut self.tempo else {
@@ -346,7 +352,7 @@ fn waveform(path: &Path, track: usize, per_second: u32, range: Option<(u32, u32)
     let (begin, span) = range.unwrap_or((0, u32::MAX));
     let start = begin as f64;
     let available = (r.info().seconds - start).max(0.);
-    let seconds = if range.is_some() && crate::dub::unindexed(path){span as f64}else{available.min(span as f64)};
+    let seconds = if range.is_some() && crate::dub::unindexed(path) { span as f64 } else { available.min(span as f64) };
     if seconds <= 0. || !seconds.is_finite() {
         return Ok(Vec::new());
     }

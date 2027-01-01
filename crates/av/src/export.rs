@@ -52,7 +52,7 @@ pub fn extract_sound(clip: &Path, track: usize, title: &str) -> Result<PathBuf> 
 pub struct Part {
     /// For a still, hold this exact source timestamp. from..to is then
     /// a virtual, editable span. It must never be read from the source.
-    #[serde(default,skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<f64>,
     pub path: PathBuf,
     pub from: f64,
@@ -62,15 +62,21 @@ pub struct Part {
 }
 
 impl Part {
-    pub fn valid(&self)->bool{
-        self.speed.is_finite() && self.speed>0. && self.from>=0. && self.to>self.from && self.to.is_finite()
-            && self.hold.is_none_or(|t|t.is_finite() && t>=0. && self.speed==1. && self.to<=600.)
+    pub fn valid(&self) -> bool {
+        self.speed.is_finite()
+            && self.speed > 0.
+            && self.from >= 0.
+            && self.to > self.from
+            && self.to.is_finite()
+            && self.hold.is_none_or(|t| t.is_finite() && t >= 0. && self.speed == 1. && self.to <= 600.)
     }
     /// Timeline operations, including splitting, still use virtual time.
     /// Pixels and pointer coordinates are always sampled in source time.
-    pub fn picture_time(&self,clock:f64)->f64{self.hold.unwrap_or(clock)}
-    fn read_time(&self,t:f64)->f64{
-        self.hold.map_or_else(||(t+0.0005).min(self.to-0.00001),|held|held+0.0005)
+    pub fn picture_time(&self, clock: f64) -> f64 {
+        self.hold.unwrap_or(clock)
+    }
+    fn read_time(&self, t: f64) -> f64 {
+        self.hold.map_or_else(|| (t + 0.0005).min(self.to - 0.00001), |held| held + 0.0005)
     }
     /// How long it plays.
     pub fn seconds(&self) -> f64 {
@@ -403,14 +409,7 @@ fn device_error(mut e: Error) -> Error {
 /// formats and driver failures retry once in memory. Cancelling never retries.
 pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() -> Option<Box<dyn VideoProcessor>>) -> Result<u64> {
     let seconds = r.seconds();
-    if r.size.0 < 2
-        || r.size.1 < 2
-        || r.size.0 % 2 != 0
-        || r.size.1 % 2 != 0
-        || r.fps.1 == 0
-        || r.fps.0 == 0
-        || r.parts.iter().any(|p| !p.valid())
-    {
+    if r.size.0 < 2 || r.size.1 < 2 || r.size.0 % 2 != 0 || r.size.1 % 2 != 0 || r.fps.1 == 0 || r.fps.0 == 0 || r.parts.iter().any(|p| !p.valid()) {
         return Err(Error::new("invalid export settings"));
     }
     if !seconds.is_finite() || seconds <= 0.0 {
@@ -441,8 +440,8 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
     if let Some(gpu) = processor.as_deref_mut() {
         match splice::prepare(r, gpu, progress) {
             Ok(Some(prefix)) => {
-                let size = remix::with_prefix(r, &plan, &mut |fraction|progress(0.15+0.85*fraction), Some(&prefix))?;
-                replay_core::log!("Encoded {} leading frames, copied the rest",prefix.iter().map(|h| h.samples.len()).sum::<usize>());
+                let size = remix::with_prefix(r, &plan, &mut |fraction| progress(0.15 + 0.85 * fraction), Some(&prefix))?;
+                replay_core::log!("Encoded {} leading frames, copied the rest", prefix.iter().map(|h| h.samples.len()).sum::<usize>());
                 output.publish()?;
                 return Ok(size);
             }
@@ -510,7 +509,7 @@ fn render_once(r: &Render, plan: &AudioPlan, bits: i64, progress: Progress, mut 
     let total = r.seconds();
     let (mut slot, mut done) = (0i64, 0.0);
     let mut chapters = Vec::new();
-    let mut overlays=crate::inset::Frames::default();
+    let mut overlays = crate::inset::Frames::default();
     for part in &r.parts {
         let mut source = PictureSource::open_device(&part.path, part.picture_time(part.from), device)?;
         for (time, name) in &source.reader.info().chapters {
@@ -641,10 +640,10 @@ impl PictureSource {
         Self::open_device(path, from, None)
     }
 
-    fn open_device(path:&Path,from:f64,device:Option<*mut std::ffi::c_void>)->Result<Self>{
-        Self::open_threads(path,from,device,u32::from(device.is_some()))
+    fn open_device(path: &Path, from: f64, device: Option<*mut std::ffi::c_void>) -> Result<Self> {
+        Self::open_threads(path, from, device, u32::from(device.is_some()))
     }
-    fn open_threads(path:&Path,from:f64,device:Option<*mut std::ffi::c_void>,threads:u32)->Result<Self>{
+    fn open_threads(path: &Path, from: f64, device: Option<*mut std::ffi::c_void>, threads: u32) -> Result<Self> {
         let mut reader = Reader::open(path)?;
         let video = reader.video.ok_or(Error::new("no video in this file"))?;
         reader.select(&[video]);
@@ -949,8 +948,10 @@ impl Drop for Tempo {
 unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) -> Result<(*mut AVFilterGraph, *mut AVFilterContext, *mut AVFilterContext)> {
     unsafe {
         let mut g = (f.avfilter_graph_alloc)();
-        if g.is_null(){return Err(Error::new("out of memory"));}
-        (*g).nb_threads=if source.0==c"buffer"{2}else{1};
+        if g.is_null() {
+            return Err(Error::new("out of memory"));
+        }
+        (*g).nb_threads = if source.0 == c"buffer" { 2 } else { 1 };
         let (mut from, mut to) = (std::ptr::null_mut(), std::ptr::null_mut());
         let mut build = || -> Result<()> {
             check(
@@ -994,17 +995,17 @@ unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) ->
     }
 }
 
-#[path="animated.rs"]
+#[path = "animated.rs"]
 mod animated;
 pub use animated::GifWriter;
 
 /// A compact animation for short clips.
-pub fn gif(parts:&[Part],to:&Path,width:u32,fps:u32,progress:Progress)->Result<u64>{
-    gif_edited(parts,to,(width,0),fps,Shape::Bars,&effects::Effects::default(),progress)
+pub fn gif(parts: &[Part], to: &Path, width: u32, fps: u32, progress: Progress) -> Result<u64> {
+    gif_edited(parts, to, (width, 0), fps, Shape::Bars, &effects::Effects::default(), progress)
 }
 
-pub fn gif_edited(parts:&[Part],to:&Path,size:(u32,u32),fps:u32,shape:Shape,effects:&effects::Effects,progress:Progress)->Result<u64>{
-    animated::render(parts,to,size,fps,shape,effects,progress)
+pub fn gif_edited(parts: &[Part], to: &Path, size: (u32, u32), fps: u32, shape: Shape, effects: &effects::Effects, progress: Progress) -> Result<u64> {
+    animated::render(parts, to, size, fps, shape, effects, progress)
 }
 
 /// The size for a limited file: as large as the bits allow.

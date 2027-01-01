@@ -2,9 +2,9 @@
 //! One scene renders the preview, file, pin and explicit clipboard copies.
 mod callouts;
 mod design;
+mod dock;
 mod extract;
 mod extras;
-mod dock;
 pub(crate) use dock::Inline;
 mod filters;
 mod pin;
@@ -58,9 +58,9 @@ struct Finished {
 type Job = Receiver<Result<Finished, String>>;
 struct Editor {
     panel: Option<extract::Panel>,
-    design:Option<design::Studio>,
+    design: Option<design::Studio>,
     source: Arc<Shot>,
-    has_alpha:bool,
+    has_alpha: bool,
     title: String,
     config: Config,
     waker: Waker,
@@ -93,15 +93,15 @@ struct Editor {
 
 impl Editor {
     fn new(source: Shot, title: String, config: Config, waker: Waker) -> Self {
-        let alpha=source.pixels.chunks_exact(4).any(|p|p[3]!=255);
-        Self::shared(Arc::new(source),title,config,waker,alpha)
+        let alpha = source.pixels.chunks_exact(4).any(|p| p[3] != 255);
+        Self::shared(Arc::new(source), title, config, waker, alpha)
     }
-    fn shared(source:Arc<Shot>,title:String,config:Config,waker:Waker,has_alpha:bool)->Self{
+    fn shared(source: Arc<Shot>, title: String, config: Config, waker: Waker, has_alpha: bool) -> Self {
         let sheet = Sheet::new(&source);
         let weight = (source.width.max(source.height) as f32 / 480.).round().clamp(3., 8.);
         Self {
             panel: None,
-            design:None,
+            design: None,
             has_alpha,
             source,
             title,
@@ -112,13 +112,14 @@ impl Editor {
             before: vec![],
             after: vec![],
             preview: Default::default(),
-            extra:Default::default(),dock:Default::default(),
+            extra: Default::default(),
+            dock: Default::default(),
             tool: Tool::Arrow,
             selected: None,
             drag: None,
             colour: 0xff5d50,
             weight,
-            filled:false,
+            filled: false,
             text: String::new(),
             editing: false,
             adjusting: false,
@@ -167,9 +168,15 @@ impl Editor {
         self.weight = mark.weight;
         self.filled = mark.filled;
         self.colour = mark.colour;
-        if mark.tool.caption(){self.text.clone_from(&mark.label);}
-        if mark.tool==Tool::Emoji{self.extra.emoji.clone_from(&mark.label);}
-        if mark.tool==Tool::Cursor{self.extra.cursor.clone_from(&mark.label);}
+        if mark.tool.caption() {
+            self.text.clone_from(&mark.label);
+        }
+        if mark.tool == Tool::Emoji {
+            self.extra.emoji.clone_from(&mark.label);
+        }
+        if mark.tool == Tool::Cursor {
+            self.extra.cursor.clone_from(&mark.label);
+        }
         self.editing = false;
     }
     fn current(&self) -> Tool {
@@ -194,9 +201,9 @@ impl Editor {
         }
     }
     fn finish(&mut self, action: Action) {
-        self.finish_to(action,None);
+        self.finish_to(action, None);
     }
-    fn finish_to(&mut self,action:Action,chosen:Option<PathBuf>){
+    fn finish_to(&mut self, action: Action, chosen: Option<PathBuf>) {
         if self.busy.is_some() {
             return;
         }
@@ -207,35 +214,39 @@ impl Editor {
         let (source, doc, title, mut c, waker, percent) =
             (self.source.clone(), self.sheet.clone(), self.title.clone(), self.config.clone(), self.waker, self.percent);
         let (tx, rx) = mpsc::channel();
-        let preserve=doc.transparent(self.has_alpha);
-        let cached=self.preview.cached(&doc);
+        let preserve = doc.transparent(self.has_alpha);
+        let cached = self.preview.cached(&doc);
         let worker = move || -> Result<Finished, String> {
             crate::gently();
-            let selected=if action==Action::SaveAs {
-                let folder=shot::folder(&c,&title);
-                let suggested=format!("{} - {}",title,tr("копия","copy"));
-                let path=match chosen{
-                    Some(path)=>path,
-                    None=>crate::destination::choose(waker,&folder,&suggested,crate::destination::Format::Image(c.shots.format))?.ok_or_else(String::new)?,
+            let selected = if action == Action::SaveAs {
+                let folder = shot::folder(&c, &title);
+                let suggested = format!("{} - {}", title, tr("копия", "copy"));
+                let path = match chosen {
+                    Some(path) => path,
+                    None => {
+                        crate::destination::choose(waker, &folder, &suggested, crate::destination::Format::Image(c.shots.format))?.ok_or_else(String::new)?
+                    }
                 };
-                c.shots.format=crate::destination::image_type(&path).ok_or_else(||tr("Выберите PNG или JPEG","Choose PNG or JPEG").to_owned())?;
+                c.shots.format = crate::destination::image_type(&path).ok_or_else(|| tr("Выберите PNG или JPEG", "Choose PNG or JPEG").to_owned())?;
                 Some(path)
-            }else{None};
+            } else {
+                None
+            };
             replay_engine::keep_com();
-            let alpha=preserve && c.shots.format==ShotFormat::Png && matches!(action,Action::Save|Action::SaveAs);
-            let mut out = doc.render_image(&source, percent,alpha,cached.as_deref().map(Vec::as_slice)).map_err(|e| e.message())?;
+            let alpha = preserve && c.shots.format == ShotFormat::Png && matches!(action, Action::Save | Action::SaveAs);
+            let mut out = doc.render_image(&source, percent, alpha, cached.as_deref().map(Vec::as_slice)).map_err(|e| e.message())?;
             let path = match action {
                 Action::Save | Action::SaveAs => {
                     c.shots.save = true;
                     c.shots.clipboard = false;
-                    let path=if let Some(path)=selected{
-                        let pending=replay_core::files::Pending::new(&path).map_err(|e|e.to_string())?;
-                        picture::save_image(pending.path(),out.width,out.height,&mut out.pixels,alpha,94).map_err(|e|e.message())?;
-                        pending.publish().map_err(|e|e.to_string())?;
+                    let path = if let Some(path) = selected {
+                        let pending = replay_core::files::Pending::new(&path).map_err(|e| e.to_string())?;
+                        picture::save_image(pending.path(), out.width, out.height, &mut out.pixels, alpha, 94).map_err(|e| e.message())?;
+                        pending.publish().map_err(|e| e.to_string())?;
                         Some(path)
-                    }else{
-                        let save=if alpha{shot::keep_art}else{shot::keep};
-                        save(&mut out,&c,&title).map_err(|e|e.to_string())?
+                    } else {
+                        let save = if alpha { shot::keep_art } else { shot::keep };
+                        save(&mut out, &c, &title).map_err(|e| e.to_string())?
                     };
                     if !waker.handle().is_invalid() {
                         let _ = ipc::ask(&Command::Taken { path: path.clone(), copied: false });
@@ -298,7 +309,10 @@ impl App for Editor {
         self.poll();
         self.poll_photo();
         let r = ui.c.area();
-        if self.design.is_some(){self.design_panel(ui,r);return;}
+        if self.design.is_some() {
+            self.design_panel(ui, r);
+            return;
+        }
         let was = ui.enabled;
         ui.enabled &= !self.ask_close && self.panel.is_none();
         if ui.enabled {
@@ -306,11 +320,11 @@ impl App for Editor {
         }
         self.header(ui, r);
         self.toolbar(ui, r);
-        let zone=rect(0., r.h-62.,r.w,62.);
+        let zone = rect(0., r.h - 62., r.w, 62.);
         let area = rect(0., 100., r.w, (r.h - 208.).max(1.));
         self.workspace(ui, area);
         self.footer(ui, area);
-        self.docked_tools(ui,zone);
+        self.docked_tools(ui, zone);
         ui.enabled = was;
         if self.ask_close {
             self.confirm(ui, r);
@@ -340,8 +354,12 @@ impl App for Editor {
             _ => LIGHT,
         }
     }
-    fn open(&mut self, words:Vec<String>){
-        if !self.ask_close && self.design.is_none() && self.panel.is_none() && let Some(p)=words.first(){
+    fn open(&mut self, words: Vec<String>) {
+        if !self.ask_close
+            && self.design.is_none()
+            && self.panel.is_none()
+            && let Some(p) = words.first()
+        {
             self.pick_photo(Some(PathBuf::from(p)));
         }
     }
@@ -375,7 +393,7 @@ pub fn from_path(path: &Path) -> Result<(), String> {
     }
     c.output.by_game = false;
     // Existing files already have a destination, possibly Screenshots itself.
-    c.shots.subfolder=false;
+    c.shots.subfolder = false;
     start(Shot { width, height, pixels }, title, c, None)
 }
 pub fn run(shot: Shot, title: String) -> Result<(), String> {
