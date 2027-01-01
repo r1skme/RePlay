@@ -287,7 +287,7 @@ impl Main {
         if old != self.page {
             self.s.thumbs.drop_waiting();
             if old == Page::Editor {
-                self.editor.pause();
+                self.editor.leave();
             }
             if old == Page::Settings {
                 self.settings.stop_waiting(&self.s);

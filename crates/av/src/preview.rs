@@ -70,7 +70,18 @@ impl ToScreen {
             if self.made_for != (s.width, s.height, s.format) {
                 (self.f.sws_freeContext)(self.ctx);
                 let flags = if w * 2 < s.width { SWS_AREA } else { SWS_BILINEAR };
-                self.ctx = (self.f.sws_getContext)(s.width, s.height, s.format, w, h, AV_PIX_FMT_BGRA, flags as i32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                self.ctx = (self.f.sws_getContext)(
+                    s.width,
+                    s.height,
+                    s.format,
+                    w,
+                    h,
+                    AV_PIX_FMT_BGRA,
+                    flags as i32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
                 if self.ctx.is_null() {
                     return Err(Error::new("this kind of picture can't be scaled"));
                 }
@@ -271,38 +282,85 @@ impl PartSound {
 
 /// How loud a sound track is over time, for drawing: 0 to 255, `per_second` values each second.
 pub fn peaks(path: &Path, track: usize, per_second: u32, alive: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
+    waveform(path, track, per_second, None, alive)
+}
+
+/// A bounded, seekable section of an audio timeline. The first value
+/// corresponds to the requested second, even if decoding needs preroll.
+pub fn peaks_range(path: &Path, track: usize, per_second: u32, from: u32, seconds: u32, alive: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
+    waveform(path, track, per_second, Some((from, seconds)), alive)
+}
+
+fn waveform(path: &Path, track: usize, per_second: u32, range: Option<(u32, u32)>, alive: &mut dyn FnMut() -> bool) -> Result<Vec<u8>> {
+    if !alive() {
+        return Ok(Vec::new());
+    }
     let mut r = Reader::open(path)?;
     let Some(stream) = r.sound.get(track).copied() else { return Ok(Vec::new()) };
     r.select(&[stream]);
+    let rate = per_second.clamp(1, 1000) as i64;
+    let (begin, span) = range.unwrap_or((0, u32::MAX));
+    let start = begin as f64;
+    let available = (r.info().seconds - start).max(0.);
+    let seconds = available.min(span as f64);
+    if seconds <= 0. || !seconds.is_finite() {
+        return Ok(Vec::new());
+    }
+    let entries = seconds * rate as f64;
+    if entries > 16_000_000. {
+        return Err(Error::new("waveform exceeds the sample limit"));
+    }
+    let n = if range.is_some() { entries.ceil() as usize } else { entries as usize + 1 };
+    let mut list = vec![0; n];
     let mut d = SoundDecoder::open(&r, stream)?;
-    let each = (RATE / per_second.max(1)) as i64;
-    let mut list = vec![0u8; (r.info().seconds * per_second as f64) as usize + 1];
+    if begin > 0 {
+        r.seek((start - 0.25).max(0.))?;
+    }
     let mut count = 0;
     while let Some(p) = r.read()? {
+        if p.time > start + seconds + 0.05 {
+            break;
+        }
         d.decode(&p, |t, samples| {
-            let first = (t * RATE as f64) as i64;
-            for (n, s) in samples.chunks_exact(2).enumerate() {
-                let at = (first + n as i64) / each;
-                if at >= 0
-                    && let Some(v) = list.get_mut(at as usize)
-                {
-                    *v = (*v).max((s[0].abs().max(s[1].abs()).min(1.0) * 255.0) as u8);
+            let first = ((t - start) * RATE as f64).round() as i64;
+            for (i, s) in samples.chunks_exact(2).enumerate() {
+                let sample = first + i as i64;
+                if sample < 0 {
+                    continue;
                 }
+                let at = sample.saturating_mul(rate) / RATE as i64;
+                let Some(bin) = list.get_mut(at as usize) else {
+                    break;
+                };
+                *bin = (*bin).max((s[0].abs().max(s[1].abs()).min(1.) * 255.) as u8);
             }
         })?;
         count += 1;
-        if count % 256 == 0 && !alive() {
+        if count % 32 == 0 && !alive() {
             return Ok(Vec::new());
         }
     }
     Ok(list)
 }
 
+/// Frame accurate thumbnails for close-up timeline views. A single CPU
+/// decoder per worker avoids oversubscribing the recorder or the GPU.
+pub fn detail_thumbnail(path: &Path, seconds: f64, width: u32, alive: &mut dyn FnMut() -> bool) -> Result<Option<Shown>> {
+    let mut reader = Reader::open(path)?;
+    let Some(video) = reader.video else { return Err(Error::new("no video in this file")) };
+    reader.select(&[video]);
+    let decoder = VideoDecoder::open(&reader, None, 1)?;
+    let size = fit_into((reader.info().width, reader.info().height), (width.clamp(2, 1024), 1024));
+    let mut preview = Preview { reader, decoder, to: ToScreen::new(size)?, held: None, pending: None, ended: false };
+    let last = (preview.info().seconds - 0.0001).max(0.);
+    preview.at(seconds.clamp(0., last), alive)
+}
+
 /// One picture of a clip as BGRA, for thumbnails.
 pub fn thumbnail(path: &Path, seconds: f64, width: u32) -> Result<(u32, u32, Vec<u8>)> {
     let mut reader = Reader::open(path)?;
     let video = reader.video.ok_or(Error::new("no video in this file"))?;
-    let at = seconds.min(reader.info().seconds * 0.9);
+    let at = seconds.clamp(0., (reader.info().seconds - 1. / reader.info().rate().max(1.)).max(0.));
     reader.select(&[video]);
     reader.seek(at)?;
     let mut decoder = VideoDecoder::open(&reader, None, 1)?;
@@ -318,7 +376,7 @@ pub fn thumbnail(path: &Path, seconds: f64, width: u32) -> Result<(u32, u32, Vec
             }
         }
     };
-    let size = fit_into((frame.get().width as u32, frame.get().height as u32), (width, u32::MAX));
+    let size = fit_into((frame.get().width as u32, frame.get().height as u32), (width.clamp(2, 2048), 2048));
     Ok((size.0, size.1, ToScreen::new(size)?.convert(&frame)?))
 }
 

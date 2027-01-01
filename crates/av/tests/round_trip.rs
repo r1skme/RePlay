@@ -34,12 +34,13 @@ fn clip(container: Container, survives: bool, sound: SoundCodec) -> (std::path::
         first.push(&tone, |o| packets.push((1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
         second.push(&vec![0.0; 1600], |o| packets.push((2, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
     }
-    first.finish(|o|packets.push((1,true,o.pts,o.dts,o.data.to_vec()))).unwrap();
-    second.finish(|o|packets.push((2,true,o.pts,o.dts,o.data.to_vec()))).unwrap();
+    first.finish(|o| packets.push((1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
+    second.finish(|o| packets.push((2, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
     video.finish().unwrap();
     video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
     let keyframe = packets.iter().find(|p| p.0 == 0 && p.1).unwrap().4.clone();
-    let format = Format { streams: vec![video.stream(Some(&keyframe)), first.stream("Mix"), second.stream("Mic")], began: 1_798_741_805_000, game: "Test".into() };
+    let format =
+        Format { streams: vec![video.stream(Some(&keyframe)), first.stream("Mix"), second.stream("Mic")], began: 1_798_741_805_000, game: "Test".into() };
     assert!(!format.streams[0].extradata.is_empty());
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -171,7 +172,8 @@ fn montages() {
 
     // Encoded again: standing, slow motion, another rate, and not larger than allowed.
     for (shape, speed, fps, most) in [(Shape::Fill(0.5), 0.5, 30, 0u64), (Shape::Blur, 2.0, 60, 0), (Shape::Bars, 1.0, 60, 200_000)] {
-        let r = Render { effects: Default::default(),
+        let r = Render {
+            effects: Default::default(),
             parts: vec![part(0.5, 2.5, speed), part(0.0, 0.5, 1.0)],
             to: out.clone(),
             container: Container::Mp4,
@@ -268,12 +270,21 @@ fn the_editor_finds_every_picture() {
     assert!((p.at(89.0 / 60.0, &mut always).unwrap().unwrap().time - 89.0 / 60.0).abs() < 0.001);
     assert!((p.at(9.0, &mut always).unwrap().unwrap().time - 179.0 / 60.0).abs() < 0.001);
     assert!(p.next().unwrap().is_none());
+    let frame = detail_thumbnail(&path, 2.95, 160, &mut always).unwrap().unwrap();
+    assert!((frame.time - 2.95).abs() < 0.001, "last second thumbnail is exact");
+    assert_eq!((frame.width, frame.height), (160, 90));
+    assert!(detail_thumbnail(&path, 1.87, 160, &mut || false).unwrap().is_none());
     let near = p.near(1.5).unwrap().unwrap().time;
     assert!((0.9..=1.01).contains(&near), "{near}");
     assert!(p.at(0.5, &mut || false).unwrap().is_none(), "a search can be given up");
 
     let list = peaks(&path, 0, 20, &mut always).unwrap();
     assert!((60..=62).contains(&list.len()) && list[5..55].iter().all(|v| (115..145).contains(v)), "{list:?}");
+    let range = peaks_range(&path, 0, 20, 1, 1, &mut always).unwrap();
+    assert_eq!(range.len(), 20);
+    assert!(range.iter().zip(&list[20..40]).all(|(a, b)| a.abs_diff(*b) <= 2));
+    assert!(peaks_range(&path, 0, 20, 8, 1, &mut always).unwrap().is_empty());
+    assert!(peaks_range(&path, 0, 20, 0, 1, &mut || false).unwrap().is_empty());
     assert!(peaks(&path, 1, 20, &mut always).unwrap().iter().all(|v| *v < 3));
     for speed in [1.0, 0.5, 2.0] {
         let mut sound = PartSound::open(&path, 0.5, speed, &[1.0, 1.0]).unwrap();
@@ -292,11 +303,21 @@ fn the_editor_finds_every_picture() {
 fn volume_edit_preserves_each_encoded_picture_and_marker() {
     let (path, _) = clip(Container::Mp4, false, SoundCodec::Aac);
     let out = path.with_extension("mix.mp4");
-    let job = Render { effects: Default::default(),
+    let job = Render {
+        effects: Default::default(),
         parts: vec![Part { path: path.clone(), from: 0.0, to: 3.0, speed: 1.0 }],
-        to: out.clone(), container: Container::Mp4, size: (640, 360), fps: (60,1), shape: Shape::Bars,
-        codec: replay_core::config::CodecWish::Auto, quality: Quality::High,
-        most_bytes: 0, gains: vec![0.4, 0.0], kbps: 160, fade: 0.25, vendor: 0,
+        to: out.clone(),
+        container: Container::Mp4,
+        size: (640, 360),
+        fps: (60, 1),
+        shape: Shape::Bars,
+        codec: replay_core::config::CodecWish::Auto,
+        quality: Quality::High,
+        most_bytes: 0,
+        gains: vec![0.4, 0.0],
+        kbps: 160,
+        fade: 0.25,
+        vendor: 0,
     };
     let video = |file: &std::path::Path| {
         let mut r = Reader::open(file).unwrap();
@@ -304,7 +325,9 @@ fn volume_edit_preserves_each_encoded_picture_and_marker() {
         let mut d = VideoDecoder::open(&r, None, 2).unwrap();
         let mut rows = Vec::new();
         while let Some(p) = r.read().unwrap() {
-            if p.stream != v { continue; }
+            if p.stream != v {
+                continue;
+            }
             d.send(&p).unwrap();
             while let Some((f, _)) = d.receive().unwrap() {
                 let data = f.get();
@@ -348,13 +371,15 @@ fn selecting_an_audio_track_also_filters_probe_packets() {
         let mut r = Reader::open(&path).unwrap();
         let stream = r.sound[track];
         r.select(&[stream]);
-        let mut count=0;
+        let mut count = 0;
         while let Some(p) = r.read().unwrap() {
-            if p.stream != stream { mismatches.push((track,stream,p.stream)); }
-            count+=1;
+            if p.stream != stream {
+                mismatches.push((track, stream, p.stream));
+            }
+            count += 1;
         }
-        assert!(count>100);
+        assert!(count > 100);
     }
     std::fs::remove_file(path).unwrap();
-    assert!(mismatches.is_empty(),"{} unexpected audio packets, first = {:?}",mismatches.len(),mismatches.first());
+    assert!(mismatches.is_empty(), "{} unexpected audio packets, first = {:?}", mismatches.len(), mismatches.first());
 }

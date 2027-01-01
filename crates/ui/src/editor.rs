@@ -9,6 +9,7 @@ mod inspector;
 mod preview;
 mod project;
 mod recovery;
+mod waves;
 use crate::ui::*;
 use crate::window::Waker;
 use project::{Graphic, GraphicKind, Snapshot, default_levels, mixed};
@@ -55,8 +56,6 @@ enum Drag {
 /// Where a part began and ended when the mouse took it.
 type Part3 = (f64, f64, f64);
 
-type Peaks = Arc<Mutex<HashMap<PathBuf, Option<Arc<Vec<u8>>>>>>;
-const PEAKS: u32 = 20;
 const SHORTEST: f64 = 0.1;
 
 pub struct Editor {
@@ -106,7 +105,7 @@ pub struct Editor {
     picture: Option<(Image, Image)>,
     canvas: u32,
     size: (u32, u32),
-    peaks: Peaks,
+    peaks: waves::Waves,
     suggestions: Vec<PathBuf>,
 }
 
@@ -175,6 +174,11 @@ impl Editor {
         self.picture.is_some()
     }
 
+    pub fn leave(&mut self){
+        self.peaks.clear();
+        self.pause();
+    }
+
     pub fn pause(&self) {
         self.player.tell(Cmd::Play(false));
     }
@@ -207,6 +211,7 @@ impl Editor {
     fn open_sources(&mut self,s:&mut Shared,files:Vec<PathBuf>,best:bool){
         self.pause();
         self.parts.clear();
+        self.peaks.clear();
         self.infos.clear();
         self.past.clear();
         self.future.clear();
@@ -267,17 +272,6 @@ impl Editor {
             self.effects.guides.insert(path.into(), Guide { track: Arc::new(track), style: Default::default() });
         }
         self.infos.insert(path.into(), info.clone());
-        let (peaks, waker, path) = (self.peaks.clone(), self.waker, path.to_path_buf());
-        // Long recordings have no waveform: reading hours of sound would take too long.
-        if info.seconds < 1800.0 && !peaks.lock().unwrap().contains_key(&path) {
-            peaks.lock().unwrap().insert(path.clone(), None);
-            let _ = std::thread::Builder::new().name("peaks".into()).spawn(move || {
-                crate::gently();
-                let list = replay_av::peaks(&path, 0, PEAKS, &mut || true).unwrap_or_default();
-                peaks.lock().unwrap().insert(path, Some(Arc::new(list)));
-                waker.wake();
-            });
-        }
         Ok(info)
     }
 
@@ -609,6 +603,7 @@ impl Editor {
             mark += step;
         }
 
+        self.peaks.begin();
         // Parts
         let has_zoom = self.effects.guides.values().any(|g| !g.style.zooms.is_empty());
         let has_layers = !self.graphics.is_empty();
@@ -879,9 +874,12 @@ impl Editor {
             if x + each > seen.x && x < seen.right() {
                 // The same few moments for every zoom, so most pictures are there already.
                 let at = p.from + (x - b.x) as f64 * per;
-                let grid = [0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0].into_iter().find(|g| *g >= each as f64 * per * 0.7).unwrap_or(120.0);
-                let at = (at / grid).round() * grid;
-                if let Some(i) = s.thumbs.moment(&p.path, at.min(info.seconds)) {
+                let span=each as f64*per;
+                let frame=1./info.rate().max(1.);
+                let precise=span<=1.0 || p.to-p.from<2.;
+                let grid=if precise{frame}else{[0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0].into_iter().find(|g| *g >= span*0.7).unwrap_or(120.)};
+                let at=((at/grid).round()*grid).clamp(p.from,(p.to-frame).max(p.from));
+                if let Some(i) = s.thumbs.moment(&p.path, at.min(info.seconds),precise) {
                     let w = each.min(b.right() - x);
                     let part = rect(0.0, 0.0, i.width as f32 * w / each, i.height as f32);
                     ui.c.image_part(i, part, rect(x, pictures.y, w, pictures.h), 0.0, 1.0);
@@ -891,17 +889,29 @@ impl Editor {
         }
         let wave = rect(b.x, pictures.bottom(), b.w, b.h - pictures.h);
         ui.c.fill(wave, 0.0, t.panel);
-        let peaks = self.peaks.lock().unwrap().get(&p.path).cloned().flatten();
-        if let Some(list) = peaks.filter(|l| !l.is_empty()) {
-            let middle = wave.y + wave.h / 2.0;
-            let mut x = seen.x.max(b.x + 2.0);
-            while x < seen.right().min(b.right() - 2.0) {
-                let (a, z) = (p.from + (x - b.x) as f64 * per, p.from + (x + 3.0 - b.x) as f64 * per);
-                let (a, z) = ((a * PEAKS as f64) as usize, (z * PEAKS as f64) as usize);
-                let most = list.get(a.min(list.len() - 1)..=z.min(list.len() - 1)).and_then(|l| l.iter().max()).copied().unwrap_or(0);
-                let h = (most as f32 / 255.0).sqrt() * (wave.h / 2.0 - 4.0);
-                ui.c.fill(rect(x, middle - h.max(0.5), 2.0, h.max(0.5) * 2.0), 1.0, if on { t.text.fade(0.75) } else { t.muted.fade(0.8) });
-                x += 3.0;
+        if !info.sound.is_empty() && seen.w>4. {
+            // Show the soloed source when exactly one track is active.
+            let mut active=self.volumes.get(&p.path).into_iter().flatten().enumerate().filter(|(_,v)|**v>0.);
+            let (track,volume)=match (active.next(),active.next()){
+                (None,_) =>(0,0.),
+                (Some((n,gain)),None)=>(n+usize::from(mixed(&info)),*gain),
+                _=>(0,1.),
+            };
+            let seconds=|x:f32| (p.from+(x-b.x) as f64*per).clamp(p.from,p.to);
+            let middle = wave.y + wave.h / 2.;
+            if volume==0. {
+                ui.c.hair(seen.x,middle,seen.w,0.,t.muted.fade(0.5));
+            }else if let Some(region)=self.peaks.visible(&p.path,track,seconds(seen.x),seconds(seen.right()),self.waker) {
+                let mut x = seen.x.max(b.x + 2.0);
+                while x < seen.right().min(b.right() - 2.0) {
+                    if let Some(most)=region.peak(seconds(x),seconds(x+3.)){
+                        let h=(most as f32*volume/255.).min(1.).sqrt()*(wave.h/2.-4.);
+                        ui.c.fill(rect(x, middle - h.max(0.5), 2.0, h.max(0.5) * 2.0), 1.0, if on { t.text.fade(0.75) } else { t.muted.fade(0.8) });
+                    }
+                    x+=3.;
+                }
+            }else if seen.w>300. {
+                ui.c.text(rect(seen.x,wave.y,seen.w,wave.h),tr("Увеличьте шкалу, чтобы увидеть звук","Zoom in to see the waveform"),Style::Small,t.muted,Align::Centre);
             }
         }
         if p.speed != 1.0 {
