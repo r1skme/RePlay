@@ -11,6 +11,8 @@ pub use relink::Relink;
 pub(super) enum GraphicKind {
     Title,
     Mask,
+    Mosaic,
+    Focus,
     Box,
     Arrow,
     Picture,
@@ -24,6 +26,7 @@ pub(super) enum Lettering {
     Plain,
 }
 
+fn block_size()->u8{36}
 fn opaque() -> f32 {
     1.
 }
@@ -31,6 +34,8 @@ fn opaque() -> f32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Graphic {
     pub kind: GraphicKind,
+    #[serde(default="block_size")]
+    pub block:u8,
     pub text: String,
     pub colour: u8,
     #[serde(default,skip_serializing_if="Option::is_none")]
@@ -60,12 +65,14 @@ impl Graphic {
         let (centre, size, colour) = match kind {
             Title => ([0.5, 0.82], [0.5, 0.12], 1),
             Mask => ([0.5, 0.5], [0.38, 0.14], 0),
+            Mosaic => ([0.5, 0.5], [0.36, 0.36], 0),
+            Focus => ([0.5, 0.5], [0.43, 0.38], 0),
             Box => ([0.5, 0.5], [0.33, 0.25], 2),
             Arrow => ([0.5, 0.5], [0.22, 0.2], 2),
             Picture => ([0.82, 0.16], [0.26, 0.20], 1),
         };
         let to = if matches!(kind, Mask | Picture) { total } else { (from + 3.).min(total) };
-        Self { kind, text, colour, custom:None,centre, path:Default::default(),size, from, to, image: None,video:None, lettering: Default::default(), opacity: 1., animation: None }
+        Self { kind, block:block_size(), text, colour, custom:None,centre, path:Default::default(),size, from, to, image: None,video:None, lettering: Default::default(), opacity: if kind==Focus{0.64}else{1.}, animation: None }
     }
     pub fn fraction(&self,time:f64)->f64{((time-self.from)/(self.to-self.from).max(0.000001)).clamp(0.,1.)}
     pub fn absolute(&self,at:f64)->f64{self.from+at*(self.to-self.from)}
@@ -81,16 +88,18 @@ impl Graphic {
         }else{self.path.put(key,0.0004/(self.to-self.from).max(0.001))}
     }
     pub fn motion(&self) -> Animation {
-        if self.kind == GraphicKind::Mask {
+        if matches!(self.kind, GraphicKind::Mask | GraphicKind::Mosaic) {
             return Animation::Still;
         }
-        self.animation.unwrap_or(if self.kind == GraphicKind::Title { Animation::Fade } else { Animation::Still })
+        self.animation.unwrap_or(if matches!(self.kind, GraphicKind::Title | GraphicKind::Focus) { Animation::Fade } else { Animation::Still })
     }
 
     pub fn label(&self) -> &str {
         match self.kind {
             GraphicKind::Title => &self.text,
             GraphicKind::Mask => tr("Скрыто", "Cover"),
+            GraphicKind::Mosaic => tr("Мозаика","Pixelate"),
+            GraphicKind::Focus => tr("Подсветка","Spotlight"),
             GraphicKind::Box => tr("Рамка", "Outline"),
             GraphicKind::Arrow => tr("Стрелка", "Arrow"),
             GraphicKind::Picture => self.image.as_ref().or_else(||self.video.as_ref().map(|v|&v.path)).and_then(|p| p.file_stem()).and_then(|n| n.to_str()).unwrap_or(tr("Картинка", "Image")),
@@ -485,7 +494,8 @@ impl Snapshot {
             g.colour = g.colour.min(5);
             g.custom=g.custom.filter(|rgb| *rgb<=0xffffff);
             g.opacity = g.opacity.clamp(0.02, 1.);
-            if g.kind == GraphicKind::Mask {
+            g.block=g.block.clamp(8,100);
+            if matches!(g.kind,GraphicKind::Mask|GraphicKind::Mosaic) {
                 g.opacity = 1.;
                 g.animation = None;
             }

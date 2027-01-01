@@ -60,7 +60,7 @@ fn make_scene(folder:&Path,changes:bool)->(PathBuf,Effects){
     assert_eq!(style.zooms.len(), 1);
     let mut effects = Effects::default();
     effects.guides.insert(path.clone(), Guide { track, style });
-    effects.layers.push(Layer {
+    effects.layers.push(Layer {treatment:Treatment::Artwork,
         video:None,
         from: 0.65,
         to: 1.8,
@@ -169,7 +169,7 @@ fn two_moving_insets_reuse_frames_at_different_times_without_changing_the_backgr
     let video=inset::Video::open(source.clone()).unwrap();
     for n in 0..2{
         let input=inset::Video{start:0.25,speed:if n==0{1.}else{0.5},frame:inset::Frame::Circle,mirror:n==0,..video.clone()};
-        effects.layers.push(Layer{
+        effects.layers.push(Layer{treatment:Treatment::Artwork,
             from:0.5,to:2.75,stamp:Stamp::new(Bitmap::solid([0;4]),[0.05+0.25*n as f32,0.15,0.225,0.4]),
             path:Default::default(),video:Some(input),fade:0.,animation:Default::default()
         });
@@ -240,7 +240,7 @@ fn long_gifs_coalesce_holds_keep_their_clock_and_cancel_cleanly(){
     let gif=fixture.0.join("twelve.gif");
     let mut effects=Effects::default();
     // Boundaries deliberately fall both inside and across palette batches.
-    effects.layers.push(Layer{
+    effects.layers.push(Layer{treatment:Treatment::Artwork,
         video:None,from:3.75,to:9.2,path:Default::default(),
         stamp:Stamp::new(Bitmap::solid([0,0,255,255]),[0.1,0.2,0.22,0.5]),
         fade:0.,animation:Animation::Still,
@@ -277,4 +277,61 @@ fn long_gifs_coalesce_holds_keep_their_clock_and_cancel_cleanly(){
     }
     assert!(gif_edited(&parts,&gif,(160,90),12,Shape::Bars,&effects,&mut |_|true).is_err());
     assert_eq!(gif.metadata().unwrap().len(),bytes);
+}
+
+#[test]
+fn overlapping_spotlights_and_keyframed_mosaic_use_the_same_picture_grid() {
+    let dir=std::env::temp_dir().join(format!("replay-tutorial-{}-spots-{}",std::process::id(),replay_core::files::unix_ms()));
+    std::fs::create_dir(&dir).unwrap();
+    let fixture=Fixture(dir);
+    let (path,_)=scene(&fixture.0);
+    let part=Part{path:path.clone(),from:0.,to:3.,speed:1.};
+    let mut effects=Effects::default();
+    for (treatment,rect) in [
+        (Treatment::Mosaic(90),[0.375,0.4,0.25,0.2]),
+        (Treatment::Focus,[0.35,0.24,0.26,0.54]),
+        (Treatment::Focus,[0.57,0.27,0.2,0.42]),
+    ]{
+        let mut stamp=Stamp::new(Bitmap::solid([0,0,0,255]),rect);
+        if treatment==Treatment::Focus{stamp.opacity=0.6;}
+        effects.layers.push(Layer{treatment,video:None,from:0.5,to:2.5,path:Default::default(),stamp,fade:0.,animation:Animation::Still});
+    }
+    for (at,x) in [(0.,0.5),(0.4,0.5),(0.85,0.8)]{
+        effects.layers[0].path.put(motion::Keyframe{at,centre:[x,0.5],size:[0.25,0.2]},0.);
+    }
+    for accelerated in [false,true]{
+        let to=fixture.0.join(format!("regions-{accelerated}.mp4"));
+        let job=Render{
+            parts:vec![part.clone()],to:to.clone(),container:Container::Mp4,size:(640,360),fps:(30,1),
+            shape:Shape::Bars,codec:CodecWish::H264,quality:Quality::High,most_bytes:0,gains:vec![],kbps:96,
+            fade:0.,vendor:0,effects:effects.clone(),
+        };
+        let run=if accelerated{replay_engine::gpu::editing::render}else{render};
+        run(&job,&mut |_|true).unwrap();
+        let mut reader=PictureSource::open(&to,0.).unwrap();
+        for time in [0.15,1.,2.35,2.85]{
+            let image=luma(&mut reader,time);
+            let sample=|x:usize| image[178*640+x];
+            let pixels=[312,327,350,380,415,550].map(sample);
+            println!("tiles accelerated={accelerated} t={time} {pixels:?}");
+            let r=if time==1.{[102,102]}else{[24,180]};
+            let expected=[r[0],r[1],180,180,180,if (0.5..2.5).contains(&time){82}else{180}];
+            for (v,expected) in pixels.into_iter().zip(expected){
+                assert!(v.abs_diff(expected)<12,"{v} expected {expected}");
+            }
+        }
+    }
+    let pixels=still(&part,1.,1.,3.,(640,360),Shape::Bars,&effects).unwrap();
+    let check=|pixels:&[u8]|{
+        let pixel=|x:usize|pixels[(178*640+x)*4];
+        assert!(pixel(312).abs_diff(pixel(327))<4 && (80..120).contains(&pixel(312)));
+        assert!(pixel(380)>160 && pixel(415)>160 && pixel(550)<96);
+    };
+    check(&pixels);
+    let gif=fixture.0.join("focus.gif");
+    gif_edited(&[part],&gif,(640,360),12,Shape::Bars,&effects,&mut |_|true).unwrap();
+    let video=inset::Video::open(gif).unwrap();
+    let request=inset::Request{video,time:1.,layer:0,stamp:0,bounds:(640,360)};
+    let frame=inset::Frames::default().decode(&[request],&mut||true).unwrap().unwrap();
+    check(&frame[0].pixels);
 }

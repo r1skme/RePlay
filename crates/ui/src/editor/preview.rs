@@ -1,6 +1,6 @@
 use super::*;
 use project::GraphicKind::*;
-use replay_av::effects::{Layer, Stamp};
+use replay_av::effects::{Layer, Stamp, Treatment};
 
 pub(super) const COLOURS: [u32; 6] = [0x121419, 0xFFFFFF, 0xFFB538, 0x45CDA1, 0x5ABAFF, 0xF16465];
 
@@ -27,7 +27,7 @@ impl Editor {
             return Some(bitmap.clone());
         }
         let colour = hex(g.rgb());
-        let bitmap = if g.kind == Mask {
+        let bitmap = if matches!(g.kind,Mask|Mosaic|Focus) {
             Bitmap::solid([(colour.b * 255.) as u8, (colour.g * 255.) as u8, (colour.r * 255.) as u8, 255])
         } else {
             if self.letters.is_none() {
@@ -90,7 +90,7 @@ impl Editor {
                     c.shape(&[(1., 69.), (118., 16.), (94., 8.), (158., 1.), (123., 48.), (124., 29.), (5., 78.)], colour);
                     (160., 80.)
                 }
-                Mask | Picture => unreachable!(),
+                Mask | Picture | Mosaic | Focus => unreachable!(),
             };
             c.end().ok()?;
             let (width, height) = ((w * 2.).round() as u32, (h * 2.).round() as u32);
@@ -144,7 +144,12 @@ impl Editor {
                 stamp.opacity = g.opacity;
             }
             let animation = g.motion();
-            self.effects.layers.push(Layer { video:g.video.clone(), from: g.from, to: g.to, stamp, path,fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
+            let treatment=match g.kind{
+                Mosaic=>Treatment::Mosaic(g.block),
+                Focus=>Treatment::Focus,
+                _=>Treatment::Artwork,
+            };
+            self.effects.layers.push(Layer { treatment,video:g.video.clone(), from: g.from, to: g.to, stamp, path,fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
         }
     }
 
@@ -224,11 +229,23 @@ impl Editor {
             let src = within(rect(0., 0., i.width as f32, i.height as f32), scene.crop);
             let dst = within(b, scene.area);
             ui.c.image_part(i, src, dst, if scene.area == guide::WHOLE { 3. } else { 0. }, 1.);
+            if !scene.mosaics.is_empty() || !self.tiles.is_empty(){
+                draw_mosaics(ui, b, output, &scene, &self.frame_pixels, (i.width,i.height), &mut self.tiles);
+            }
             for (index,stamp) in scene.stamps.iter().enumerate() {
-                if stamp.bounds().is_none() {
+                let Some(bounds)=stamp.bounds() else{continue};
+                let pic = &stamp.bitmap;
+                // Round shared edges to the very same physical pixel.
+                // Antialiasing adjacent, translucent bitmaps creates seams.
+                if pic.width==1 && pic.height==1 && pic.pixels[3]==255 && !scene.inserts.iter().any(|r|r.stamp==index){
+                    let p=&pic.pixels;
+                    let colour=hex(u32::from_le_bytes([p[0],p[1],p[2],0])).fade(stamp.opacity);
+                    let edge=|v:f32|(v*ui.c.scale).round()/ui.c.scale;
+                    let [x,y,w,h]=bounds;
+                    let [left,top,right,bottom]=[b.x+x*b.w,b.y+y*b.h,b.x+(x+w)*b.w,b.y+(y+h)*b.h].map(edge);
+                    ui.c.fill(rect(left,top,right-left,bottom-top),0.,colour);
                     continue;
                 }
-                let pic = &stamp.bitmap;
                 let image=if let Some(n)=scene.inserts.iter().position(|req|req.stamp==index){
                     self.movies.texture(ui,n,pic)
                 }else{
@@ -297,4 +314,39 @@ fn adjust(pixels: &[u8], g: Grade) -> Vec<u8> {
         }
     }
     out
+}
+
+/// Map the sampled output grid back through the same crop as the D2D
+/// preview. Upload only one pixel per tile, reusing the small texture.
+fn draw_mosaics(ui:&Ui,view:Rect,output:(u32,u32),scene:&replay_av::effects::Scene,source:&[u8],(width,height):(u32,u32),textures:&mut Vec<Option<Image>>){
+    textures.resize_with(scene.mosaics.len(),||None);
+    if width==0 || height==0 || source.len()!=width as usize*height as usize*4{return;}
+    let [u,v,uw,vh]=scene.crop;
+    let [dx,dy,dw,dh]=scene.area;
+    let (ow,oh)=(output.0 as f32,output.1 as f32);
+    for (&m,slot) in scene.mosaics.iter().zip(textures){
+        let (cols,rows)=m.grid();
+        let samples=m.average(|x,y|{
+            let fx=u+((x as f32+0.5)/ow-dx)*uw/dw;
+            let fy=v+((y as f32+0.5)/oh-dy)*vh/dh;
+            let i=((fx*width as f32)as u32).min(width-1);
+            let j=((fy*height as f32)as u32).min(height-1);
+            let n=(j as usize*width as usize+i as usize)*4;
+            [source[n],source[n+1],source[n+2]]
+        });
+        let mut pixels=Vec::with_capacity(cols as usize*rows as usize*4);
+        for [b,g,r] in samples{pixels.extend_from_slice(&[b,g,r,255]);}
+        if scene.grade!=Grade::default(){pixels=adjust(&pixels,scene.grade);}
+        if let Some(image)=slot && (image.width,image.height)==(cols,rows){
+            if ui.c.refill(image,&pixels).is_err(){*slot=None;}
+        }else{
+            *slot=ui.c.load(cols,rows,&pixels).ok();
+        }
+        if let Some(image)=slot{
+            let [x,y,w,h]=m.rect().map(|n|n as f32);
+            let step=m.step()as f32;
+            let dest=within(view,[x/ow,y/oh,w/ow,h/oh]);
+            ui.c.nearest(image,rect(0.,0.,w/step,h/step),dest);
+        }
+    }
 }

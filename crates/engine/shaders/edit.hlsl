@@ -123,3 +123,30 @@ float4 stamp_uv(float4 pos : SV_Position) : SV_Target {
     float2 uv = (c.br-y) / float2(1.8556, 1.5748);
     return float4((uv * 224 + 128*c.a) / 255,0,c.a);
 }
+
+// Average the current picture once per block. Reading back the whole
+// frame to system memory would add a sync point to every export frame.
+// Only the selected NV12 rectangle was copied into t0/t1, at (0,0).
+float4 edit_tiles(float4 pos : SV_Position) : SV_Target {
+    uint step = (uint)options.x;
+    uint2 tile = uint2(pos.xy) * step;
+    uint2 extent = min((uint2)source.zw - tile, uint2(step,step));
+    float3 sum = 0;
+    [unroll] for (uint j=1; j<8; j+=2) {
+        [unroll] for (uint i=1; i<8; i+=2) {
+            uint2 at = tile + (extent * uint2(i,j) / 8);
+            sum += float3(luma.Load(int3(at,0)), chroma.Load(int3(at/2,0)));
+        }
+    }
+    return float4(sum/16,1);
+}
+
+float edit_tiles_y(float4 pos : SV_Position) : SV_Target {
+    uint2 tile=(uint2(pos.xy)-(uint2)source.xy)/(uint)options.x;
+    return blurred.Load(int3(tile,0)).r;
+}
+
+float2 edit_tiles_uv(float4 pos : SV_Position) : SV_Target {
+    uint2 tile=(uint2(pos.xy)*2-(uint2)source.xy)/(uint)options.x;
+    return blurred.Load(int3(tile,0)).gb;
+}

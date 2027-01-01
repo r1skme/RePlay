@@ -595,7 +595,15 @@ impl Editor {
         if ui.button_on(id("add inset",0),add_layer.take_right(111.),tr("Видео / GIF","Video / GIF"),Some('\u{E710}'),Kind::Ghost,self.graphics.len()<assets::MAX_LAYERS){
             self.pick_inset(s,time,None);
         }
-        ui.text(add_layer,tr("Добавить на видео","Add to video"),Style::Strong,ui.t.text);
+        if ui.button_on(id("add effect",0),add_layer,tr("Эффекты","Effects"),Some('\u{E945}'),Kind::Ghost,self.graphics.len()<assets::MAX_LAYERS){
+            ui.open_menu(id("region effect",0),add_layer,vec![tr("Подсветить область","Spotlight an area").into(),tr("Мозаика на видео","Pixelate a region").into()],usize::MAX);
+        }
+        if let Some(n)=ui.chosen(id("region effect",0)) && self.graphics.len()<assets::MAX_LAYERS {
+            let from=time.min((total-0.3).max(0.));
+            self.graphics.push(Graphic::new(if n==0{Focus}else{Mosaic},from,total));
+            self.selected_layer=self.graphics.len()-1;
+            self.pause_at(from+(total-from).min(0.2));
+        }
         let choices = [
             (Title, tr("Текст", "Text"), '\u{E8D2}'),
             (Mask, tr("Скрыть", "Cover"), '\u{E72E}'),
@@ -682,12 +690,13 @@ impl Editor {
             }
             return;
         }
-        if i < last && ui.icon_button(id("raise layer", 0), tools.take_right(32.), '\u{E74A}', tr("Переместить выше", "Bring forward")) {
+        let affects_video=matches!(self.graphics[i].kind,Mosaic|Focus);
+        if i < last && !affects_video && ui.icon_button(id("raise layer", 0), tools.take_right(32.), '\u{E74A}', tr("Переместить выше", "Bring forward")) {
             self.graphics.swap(i, i + 1);
             self.selected_layer += 1;
             return;
         }
-        if i > 0 && ui.icon_button(id("lower layer", 0), tools.take_right(32.), '\u{E74B}', tr("Переместить ниже", "Send backward")) {
+        if i > 0 && !affects_video && ui.icon_button(id("lower layer", 0), tools.take_right(32.), '\u{E74B}', tr("Переместить ниже", "Send backward")) {
             self.graphics.swap(i, i - 1);
             self.selected_layer -= 1;
             return;
@@ -697,6 +706,8 @@ impl Editor {
             self.video_panel(ui,s,c,time,i,total);
             return;
         }
+        let (size,_)=self.output();
+        let source_side=size.0.min(size.1);
         let g = &mut self.graphics[i];
         ui.text(tools, &format!("{}  –  {}", fine(g.from), fine(g.to)), Style::Small, ui.t.muted);
         c.y += 9.;
@@ -706,7 +717,18 @@ impl Editor {
             }
             c.y += 6.;
         }
-        if g.kind != Picture {
+        if g.kind==Mosaic{
+            let mut strength=g.block as f32;
+            let size=(strength*source_side as f32/1000.)as u32;
+            let label=format!("{} px",(size+1).max(4)&!1);
+            if c.slide(ui,id("mosaic size",i),tr("Размер блока","Block size"),&label,&mut strength,8.,100.){
+                g.block=strength.round() as u8;
+            }
+            c.note(ui,tr("Только на исходном видео. Для паролей и личных данных используйте «Скрыть».","Affects the main video. Use Cover for passwords and personal details."));
+        }else if g.kind==Focus{
+            c.percent(ui,"focus strength",tr("Затемнение фона","Dim background"),&mut g.opacity,0.02,1.);
+            c.note(ui,tr("Добавьте ещё одну подсветку, чтобы выделить сразу несколько мест.","Add more spotlights to highlight several areas together."));
+        }else if g.kind != Picture {
             let mut palette = c.row(35.);
             if let Some(custom)=ui.colour_button(id("layer custom",i),palette.take_right(32.),g.rgb(),g.custom.is_some()){
                 g.custom=Some(custom);
@@ -759,8 +781,8 @@ impl Editor {
                 &mut g.lettering,
             );
         }
-        if g.kind != Mask {
-            c.percent(ui, "opacity", tr("Непрозрачность", "Opacity"), &mut g.opacity, 0.02, 1.);
+        if !matches!(g.kind,Mask|Mosaic) {
+            if g.kind!=Focus{c.percent(ui, "opacity", tr("Непрозрачность", "Opacity"), &mut g.opacity, 0.02, 1.);}
             let mut animation = g.motion();
             c.pick(
                 ui,

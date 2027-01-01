@@ -1,5 +1,7 @@
 //! A single normalized scene for preview, GPU export, memory export and GIF.
 //! Pixel assets are shared. Moving an overlay changes four numbers only.
+mod regions;
+pub use regions::{Treatment,Mosaic};
 use crate::{Frame, Shape};
 use replay_core::guide::{self, WHOLE};
 use std::collections::HashMap;
@@ -96,6 +98,7 @@ pub enum Animation {
 
 #[derive(Debug, Clone)]
 pub struct Layer {
+    pub treatment: Treatment,
     pub video:Option<crate::inset::Video>,
     pub from: f64,
     pub to: f64,
@@ -206,6 +209,7 @@ pub struct Effects {
 
 #[derive(Debug, Clone)]
 pub struct Scene {
+    pub mosaics: Vec<Mosaic>,
     pub inserts:Vec<crate::inset::Request>,
     /// Crop within the source and destination inside the output, normalized.
     pub crop: [f32; 4],
@@ -216,7 +220,7 @@ pub struct Scene {
 
 impl Default for Scene {
     fn default() -> Self {
-        Self { inserts:vec![],crop: WHOLE, area: WHOLE, grade: Grade::default(), stamps: Vec::new() }
+        Self { mosaics:vec![],inserts:vec![],crop: WHOLE, area: WHOLE, grade: Grade::default(), stamps: Vec::new() }
     }
 }
 
@@ -257,6 +261,7 @@ impl Effects {
             Shape::Fill(place) => scene.crop = fill(input, output, place as f32),
             Shape::Bars | Shape::Blur => scene.area = fit(input, output),
         }
+        scene.regions(&self.layers,t,output);
         if let Some(g) = self.guides.get(path) {
             let view = g.style.view(&g.track, at);
             scene.crop = view.crop(scene.crop);
@@ -295,6 +300,7 @@ impl Effects {
             }
         }
         for (index,layer) in self.layers.iter().enumerate(){
+            if layer.treatment!=Treatment::Artwork {continue}
             let Some(stamp)=layer.sample(t) else{continue};
             if let Some(video)=&layer.video{
                 let [w,h]=layer.path.keys().iter().fold([layer.stamp.rect[2],layer.stamp.rect[3]],|[w,h],key|[w.max(key.size[0]),h.max(key.size[1])]);
@@ -411,12 +417,17 @@ impl Scene {
                 }
             }
         }
+        for mosaic in &self.mosaics {mosaic.paint(f);}
         for stamp in &self.stamps {
             let Some([l, t, width, height]) = stamp.bounds() else {
                 continue;
             };
-            let (x1, y1) = ((l * w as f32).floor() as usize, (t * h as f32).floor() as usize);
-            let (x2, y2) = ((((l + width) * w as f32).ceil() as usize).min(w), (((t + height) * h as f32).ceil() as usize).min(h));
+            // Avoid a second application on shared band edges due to
+            // normalized coordinates drifting a fraction of an ulp.
+            let lo=|x:f32,w:usize|((x*w as f32+0.003).floor()as usize).min(w);
+            let hi=|x:f32,w:usize|((x*w as f32-0.003).ceil()as usize).min(w);
+            let (x1,y1)=(lo(l,w),lo(t,h));
+            let (x2,y2)=(hi(l+width,w),hi(t+height,h));
             let b = &stamp.bitmap;
             let [sx, sy, sw, sh] = stamp.rect;
             let opacity = stamp.opacity.min(1.);
@@ -488,7 +499,7 @@ mod tests {
     fn short_overlay_reaches_its_requested_opacity_and_keeps_centre() {
         let mut stamp = Stamp::new(Bitmap::solid([10, 20, 30, 255]), [0.3, 0.4, 0.4, 0.2]);
         stamp.opacity = 0.6;
-        let mut layer = Layer { video:None,from: 1., to: 1.25, stamp, path:Default::default(),fade: 0.3, animation: Animation::Pop };
+        let mut layer = Layer { treatment:Default::default(),video:None,from: 1., to: 1.25, stamp, path:Default::default(),fade: 0.3, animation: Animation::Pop };
         assert!(layer.sample(0.).is_none());
         assert!(layer.sample(1.25).is_none());
         assert_eq!(layer.sample(1.125).unwrap().opacity, 0.6);

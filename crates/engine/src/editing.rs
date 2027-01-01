@@ -48,7 +48,9 @@ struct Back {
 
 impl Back {
     fn new(gpu: &Gpu, size: (u32, u32)) -> Result<Self> {
-        let size = ((size.0 / 24).max(8), (size.1 / 24).max(8));
+        Self::scratch(gpu,((size.0 / 24).max(8), (size.1 / 24).max(8)))
+    }
+    fn scratch(gpu:&Gpu,size:(u32,u32))->Result<Self>{
         let texture =
             gpu.texture(size.0, size.1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_USAGE_DEFAULT, (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0, 0)?;
         let view = gpu.view(&texture)?;
@@ -86,7 +88,56 @@ impl Moving{
     }
 }
 
+/// The two scratch textures live only for an export with mosaic layers.
+/// Use buckets to avoid reallocating for every interpolated keyframe size.
+#[derive(Default)]
+struct Tiles {
+    input: Option<Source>,
+    grid: Option<Back>,
+}
+
+impl Tiles {
+    fn paint(&mut self,cv:&mut Converter,n:usize,m:replay_av::effects::Mosaic,shaders:&[ID3D11PixelShader;3])->Result<()> {
+        let [x,y,w,h]=m.rect();
+        if !m.valid_for(cv.size.0,cv.size.1){return Err(Error::from(E_INVALIDARG))}
+        let (cols,rows)=m.grid();
+        if self.input.as_ref().is_none_or(|s|s.size.0<w||s.size.1<h) {
+            self.input=Some(Source::new(&cv.gpu,(w.next_multiple_of(128),h.next_multiple_of(128)))?);
+        }
+        if self.grid.as_ref().is_none_or(|s|s.size.0<cols||s.size.1<rows){
+            self.grid=Some(Back::scratch(&cv.gpu,(cols.next_multiple_of(32),rows.next_multiple_of(32)))?);
+        }
+        let picture=self.input.as_ref().unwrap();
+        let grid=self.grid.as_ref().unwrap();
+        let region=D3D11_BOX{left:x,top:y,right:x+w,bottom:y+h,front:0,back:1};
+        let target=&cv.targets[n];
+        unsafe{cv.gpu.context.CopySubresourceRegion(&picture.texture,0,0,0,0,&target.texture,target.slice,Some(&region))};
+        let settings=Settings{source:[x as f32,y as f32,w as f32,h as f32],range:[m.step()as f32,0.,0.,0.],..Default::default()};
+        cv.bind(settings,[Some(picture.planes[0].clone()),Some(picture.planes[1].clone()),None]);
+        cv.draw(&grid.target,&shaders[0],cols,rows);
+        cv.release();
+        cv.bind(settings,[None,None,Some(grid.view.clone())]);
+        let c=&cv.gpu.context;
+        for (plane,out) in [&cv.targets[n].luma,&cv.targets[n].chroma].into_iter().enumerate(){
+            let viewport=D3D11_VIEWPORT{
+                TopLeftX:(x>>plane)as f32,TopLeftY:(y>>plane)as f32,
+                Width:(w>>plane)as f32,Height:(h>>plane)as f32,MaxDepth:1.,..Default::default()
+            };
+            unsafe{
+                c.OMSetRenderTargets(Some(&[Some(out.clone())]),None);
+                c.RSSetViewports(Some(&[viewport]));
+                c.PSSetShader(&shaders[plane+1],None);
+                c.Draw(3,0);
+            }
+        }
+        cv.release();
+        Ok(())
+    }
+}
+
 struct Processor {
+    tiles: Tiles,
+    mosaic: [ID3D11PixelShader;3],
     moving:[Option<Moving>;replay_av::inset::MAX_ACTIVE],
     converter: Converter,
     source: Option<Source>,
@@ -133,7 +184,12 @@ impl Processor {
             gpu.device.CreateBlendState(&desc, Some(&mut state))?;
         }
         let blend = state.ok_or(Error::from(E_POINTER))?;
-        Ok(Self { moving:Default::default(),converter, source: None, background: None, y, uv, blur, stamp, blend, assets: Vec::new() })
+        let mosaic=[
+            shader(include_bytes!(concat!(env!("OUT_DIR"), "/edit_tiles.cso")))?,
+            shader(include_bytes!(concat!(env!("OUT_DIR"), "/edit_tiles_y.cso")))?,
+            shader(include_bytes!(concat!(env!("OUT_DIR"), "/edit_tiles_uv.cso")))?,
+        ];
+        Ok(Self { tiles:Tiles::default(),mosaic,moving:Default::default(),converter, source: None, background: None, y, uv, blur, stamp, blend, assets: Vec::new() })
     }
 
     fn process(&mut self, source: &Frame, target: &mut Frame, shape: Shape, scene: &Scene) -> Result<()> {
@@ -217,11 +273,14 @@ impl Processor {
     }
 
     fn overlay(&mut self, target: &Frame, scene: &Scene) -> Result<()> {
-        if scene.stamps.is_empty() {
+        if scene.stamps.is_empty() && scene.mosaics.is_empty() {
             return Ok(());
         }
         let cv = &mut self.converter;
         let n = cv.target(target)?;
+        for &mosaic in &scene.mosaics {
+            self.tiles.paint(cv,n,mosaic,&self.mosaic)?;
+        }
         let (w, h) = (cv.size.0 as f32, cv.size.1 as f32);
         for (index,stamp) in scene.stamps.iter().enumerate() {
             let Some([x, y, bw, bh]) = stamp.bounds() else {

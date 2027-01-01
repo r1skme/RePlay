@@ -1253,3 +1253,49 @@ fn picture_in_picture_reopens_after_a_split_and_shows_the_right_frames(){
         assert_eq!(difference>24,inside,"unexpected shape or colour at {at}s ({x},{y}) = {pixel:?}");
     }
 }
+
+#[test]
+fn local_video_effects_export_open_and_undo(){
+    let p=clips("spotlights");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let clip=m.s.library.list()[0].path.clone();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![clip.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.click(&mut m,1031.,116.);
+    stage.click(&mut m,850.,162.);
+    stage.click(&mut m,853.,199.);
+    until(&mut stage,&mut m,"spotlight",|m|(m.editor.time()-0.2).abs()<0.04);
+    settle(&mut stage,&mut m);
+    keep(&stage,"editor-spotlight");
+    stage.click(&mut m,850.,162.);
+    stage.click(&mut m,853.,231.);
+    until(&mut stage,&mut m,"pixelation",|m|(m.editor.time()-0.4).abs()<0.04);
+    settle(&mut stage,&mut m);
+    keep(&stage,"editor-mosaic");
+    stage.key(&mut m,VK_S,true);
+    let path=std::fs::read_dir(clip.parent().unwrap()).unwrap().flatten().map(|e|e.path()).find(|p|p.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let graphics=||{
+        let doc:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        doc["montage"]["graphics"].as_array().unwrap().clone()
+    };
+    let effects=graphics();
+    assert_eq!(effects[0]["kind"],"Focus");
+    assert_eq!(effects[1]["kind"],"Mosaic");
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(graphics().len(),1);
+    stage.key(&mut m,VK_Y,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(graphics(),effects);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![path.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    let info=save(&mut stage,&mut m);
+    let mut decoder=replay_av::Preview::open(&info.path,None,(640,360)).unwrap();
+    let level=|pixels:&[u8],x:usize,y:usize|pixels[4*(y*640+x)]as u32;
+    let active=decoder.at(1.,&mut ||true).unwrap().unwrap();
+    let clear=decoder.at(4.,&mut ||true).unwrap().unwrap();
+    assert!(level(&active.pixels,110,80)<level(&clear.pixels,110,80)*2/3);
+    assert!(level(&active.pixels,320,128)>level(&active.pixels,110,80));
+}
