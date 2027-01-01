@@ -82,7 +82,9 @@ pub fn exercise(c: &mut Config, home: &std::path::Path) {
     std::thread::sleep(Duration::from_millis(850));
     control.send(Action::Resize).unwrap();
     std::thread::sleep(Duration::from_millis(950));
-    assert!(status().recording);
+    let resized=until("capture resized",3,|s|s.source_size==(640,360));
+    assert!(resized.recording);
+    assert_eq!((resized.width,resized.height),(480,270));
     control.send(Action::Finish).unwrap();
     worker.join().unwrap();
     assert!(window::resolve(key).is_none());

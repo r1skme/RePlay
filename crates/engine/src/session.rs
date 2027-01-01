@@ -17,6 +17,8 @@ use std::thread::JoinHandle;
 
 #[derive(Default, Debug)]
 pub struct Stats {
+    /// Single snapshot, even if a mode change coincides with a status request.
+    display: AtomicU64,
     force_keyframe: AtomicBool,
     pub sampling: AtomicU32,
     pub saturated: AtomicBool,
@@ -29,6 +31,21 @@ pub struct Stats {
     pub rate: AtomicU32,
     /// Megabits in the last second, times ten.
     pub mbits: AtomicU32,
+}
+
+impl Stats {
+    fn refresh(&self,source:&Source){
+        let (w,h)=source.size();
+        let code=u64::from(source.name()=="DXGI")<<63 | (w as u64)<<32 | h as u64;
+        if self.display.load(Ordering::Relaxed)!=code{
+            self.display.store(code,Ordering::Relaxed);
+        }
+    }
+    pub fn source(&self)->(&'static str,(u32,u32)){
+        let code=self.display.load(Ordering::Relaxed);
+        let api=if code>>63!=0{"DXGI"}else{"WGC"};
+        (api,((code>>32)as u32&0x7fff_ffff,code as u32))
+    }
 }
 
 /// Why a session ended without being asked to.
@@ -44,7 +61,7 @@ pub enum End {
 #[derive(Clone, Debug)]
 pub struct About {
     pub source: String,
-    pub source_size: (u32,u32),
+
     pub encoder: String,
     pub hardware: bool,
     pub width: u32,
@@ -170,7 +187,7 @@ impl Session {
 
         let about = About {
             source: source.name().into(),
-            source_size:source.size(),
+
             encoder: encoder.name.clone(),
             hardware: encoder.hardware,
             width: size.0,
@@ -185,6 +202,7 @@ impl Session {
         let _ = store.send(Msg::Start);
         let stop = Arc::new(Signal::new(true).map_err(text("event"))?);
         let stats = Arc::new(Stats::default());
+        stats.refresh(&source);
         stats.sampling.store(v.fps,Ordering::Relaxed);
         let hz=crate::gpu::info(wanted.monitor()).map_or(0,|(_,name,_)|crate::gpu::refresh_of(&name));
         let end = Arc::new(Mutex::new(None));
@@ -339,6 +357,7 @@ impl Film {
                 let why = gone.err().map_or(String::new(), |r| format!(", the graphics card was reset: {}", r.message()));
                 return Some(End::Failed(format!("{} ({:#010x}){why}", e.message(), e.code().0)));
             }
+            self.stats.refresh(&self.source);
             let t = now();
             if t >= second {
                 let (f, b) = (self.stats.fresh.load(Ordering::Relaxed), self.stats.bytes.load(Ordering::Relaxed));
@@ -364,6 +383,7 @@ impl Film {
     /// replay nor a recording is torn apart.
     fn reopen(&mut self, stop: &Signal) -> bool {
         let begin = now();
+        self.source.release_duplication();
         self.pending = false;
         while !stop.is_set() && now() - begin < 3 * SECOND {
             match Source::open(&self.gpu, self.wanted, &self.options) {

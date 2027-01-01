@@ -203,6 +203,17 @@ impl Source {
         }
     }
 
+    /// Retire the old duplication before opening a replacement. DXGI
+    /// permits one interface per process and display. The stale source
+    /// must never force a working recorder onto a compositor capture.
+    pub(crate) fn release_duplication(&mut self){
+        if let Kind::Duplicate(d)=&mut self.kind{
+            d.let_go();
+            d.first=None;
+            d.source=None;
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self.kind {
             Kind::Graphics(_) => "WGC",
@@ -794,6 +805,27 @@ mod tests {
             println!("clean {phase} · {} · {frames} pictures, peer {}",source.name(),peer.is_some());
             if phase==0{assert!(frames>0);}
         }
+    }
+
+    #[test]
+    #[ignore = "Requires explicit desktop capture permission and a DXGI display."]
+    fn replace_duplication_on_the_same_monitor(){
+        crate::keep_com();
+        let _scale=gpu::physical_pixels();
+        let monitor=main_monitor();
+        let gpu=Gpu::open(monitor).unwrap();
+        let stop=Signal::new(true).unwrap();
+        let options=Options{method:Method::Duplication,cursor:true,fps:60.,hdr:true};
+        let open=||Source::open(&gpu,Wanted::Screen(monitor),&options).unwrap();
+        let mut source=open();
+        for _ in 0..4{
+            assert_eq!(source.name(),"DXGI");
+            assert!(matches!(source.wait(0,now()+SECOND,&stop).unwrap(),Got::New(_)));
+            source.release_duplication();
+            assert!(source.picture().is_none());
+            source=open();
+        }
+        assert_eq!(source.name(),"DXGI");
     }
 
     /// A screenshot must not disturb a running recording.

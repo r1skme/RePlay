@@ -490,7 +490,7 @@ impl Control {
                     self.still = (fresh, t);
                 }
                 if t - self.still.1 > 3 * SECOND
-                    && s.about.source == "WGC"
+                    && s.stats.source().0 == "WGC"
                     && self.c.video.method == Method::Auto
                     && let Some(g) = self.game.as_ref().filter(|g| g.is_in_front())
                     && matches!(s.wanted, Wanted::Screen(_))
@@ -807,7 +807,7 @@ impl Control {
         }else{None};
         let (c,title,frame,handle)=(self.c.clone(),self.title(),self.outside.frame,self.handle.clone());
         let previous=self.last_region;
-        let active=self.session.as_ref().filter(|s|s.about.source=="DXGI")
+        let active=self.session.as_ref().filter(|s|s.stats.source().0=="DXGI")
             .and_then(|s| self.outside.capture_exe.clone().map(|exe|(s.wanted,exe)));
         let guard=self.shot_workers.clone();
         std::thread::Builder::new().name("shot".into()).spawn(move||{
@@ -1000,8 +1000,9 @@ impl Control {
         };
         if let Some(x) = &self.session {
             let a = &x.about;
-            s.source_size=a.source_size;
-            (s.source, s.encoder, s.hardware) = (a.source.clone(), a.encoder.clone(), a.hardware);
+            let (name,size)=x.stats.source();
+            s.source_size=size;
+            (s.source, s.encoder, s.hardware) = (name.into(), a.encoder.clone(), a.hardware);
             (s.width, s.height, s.fps) = (a.width, a.height, x.stats.sampling.load(Relaxed));
             s.requested_fps=self.c.video.fps;
             s.repeated=x.stats.repeated.load(Relaxed);

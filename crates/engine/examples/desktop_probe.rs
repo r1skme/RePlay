@@ -123,7 +123,7 @@ fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>) -> Result<(), St
     if let Some(s) = &mut active {
         s.stop();
         let a = &s.about;
-        backend = format!("{} {} {}x{}@{}", a.source, a.encoder, a.width, a.height, a.fps);
+        backend = format!("{} {} {}x{}@{}", s.stats.source().0, a.encoder, a.width, a.height, a.fps);
         total = s.stats.total.load(Ordering::Relaxed);
         repeats = s.stats.repeated.load(Ordering::Relaxed);
         rendered = s.stats.fresh.load(Ordering::Relaxed);
