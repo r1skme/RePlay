@@ -293,7 +293,7 @@ fn install(packed: &[u8], folder: &Path, at: &Places, desktop: bool) -> Result<(
     let exe = exe.display();
     for (name, value) in [
         ("DisplayName", "RePlay".to_string()),
-        ("DisplayVersion", crate::VERSION.into()),
+        ("DisplayVersion", replay_core::version().into()),
         ("Publisher", "RePlay".into()),
         ("DisplayIcon", format!("{exe},0")),
         ("InstallLocation", folder.display().to_string()),

@@ -58,7 +58,7 @@ if [ ! -f ffbuild/config.mak ]; then
     --enable-hwaccel=h264_d3d11va,h264_d3d11va2,hevc_d3d11va,hevc_d3d11va2,av1_d3d11va,av1_d3d11va2,vp9_d3d11va,vp9_d3d11va2 \
     --enable-muxer=mp4,mov,matroska,webm,gif,ipod,wav,flac,mpegts,null \
     --enable-demuxer=mov,matroska,gif,wav,flac,mp3,aac,ogg,mpegts,avi \
-    --enable-parser=h264,hevc,av1,vp9,vp8,aac,opus,flac,mpegaudio,vorbis,png,mjpeg,mpeg4video,gif \
+    --enable-parser=h264,hevc,av1,vp9,vp8,aac,opus,flac,mpegaudio,vorbis,png,mjpeg,mpeg4video \
     --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,extract_extradata,h264_metadata,hevc_metadata,av1_metadata,av1_frame_merge,aac_adtstoasc,vp9_superframe,dump_extra,null \
     --enable-protocol=file \
     --enable-filter=buffer,buffersink,abuffer,abuffersink,scale,format,fps,split,palettegen,paletteuse,aformat,aresample,atempo,volume,amix,afade,alimiter,null,anull \

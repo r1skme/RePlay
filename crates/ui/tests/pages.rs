@@ -1420,6 +1420,9 @@ fn choose_any_subset_and_control_a_recording_by_persistent_display_id() {
     settle(&mut stage, &mut m);
     stage.click(&mut m, 726., 295.);
     assert!(matches!(&m.s.dialog,Some(Dialog::Displays{selected,..})if selected==&["a","b"]));
+    stage.point(&mut m, 0., 0.);
+    settle(&mut stage, &mut m);
+    keep(&stage, "displays-order");
     stage.click(&mut m, 723., 524.);
     assert!(m.s.dialog.is_none());
     assert_eq!(m.s.c.video.target, Target::Screens(vec!["a".into(), "b".into()]));

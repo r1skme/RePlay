@@ -167,7 +167,7 @@ pub fn checked_report(c: &Config, mut progress: impl FnMut(&str) -> bool) -> Opt
     let mut line = |text: String| {
         let _ = writeln!(r, "{text}");
     };
-    line(format!("RePlay {}, FFmpeg {}", env!("CARGO_PKG_VERSION"), replay_av::version()));
+    line(format!("RePlay {}, FFmpeg {}", replay_core::version(), replay_av::version()));
     line(format!(
         "Windows {}, {} threads, {} GB",
         windows_version(),

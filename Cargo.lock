@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "replay"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "replay-av",
  "replay-core",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "replay-av"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "gif",
  "replay-core",
@@ -122,7 +122,7 @@ dependencies = [
 
 [[package]]
 name = "replay-core"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "replay-engine"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "replay-av",
  "replay-core",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "replay-integrations"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "replay-core",
  "serde_json",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "replay-ui"
-version = "0.2.0"
+version = "1.0.0"
 dependencies = [
  "qrcodegen",
  "replay-av",

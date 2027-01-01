@@ -12,10 +12,17 @@ try {
     $manifest = & cargo metadata --no-deps --format-version 1 --locked --offline
     if ($LASTEXITCODE) { throw 'Cargo metadata failed.' }
     $metadata = $manifest | ConvertFrom-Json
-    $version = ($metadata.packages | Where-Object name -eq 'replay').version
+    $version = ($metadata.packages | Where-Object name -eq 'replay').version -replace '\.0$',''
     $exe = Join-Path $metadata.target_directory 'release\replay.exe'
     if (-not $version -or (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $version) {
         throw 'Rebuild replay.exe. The embedded version must match the Cargo workspace.'
+    }
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    $ascii = [Text.Encoding]::UTF8.GetString($bytes)
+    foreach ($path in @($env:USERPROFILE,$PSScriptRoot,$env:CARGO_HOME)) {
+        if ($path -and $path.Length -gt 4 -and $ascii.IndexOf($path,[StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw 'The binary still contains a local build path. Rebuild via c.ps1 release.'
+        }
     }
     if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'dist' }
     $dist = [IO.Directory]::CreateDirectory($OutputDirectory).FullName

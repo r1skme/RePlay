@@ -15,3 +15,9 @@ pub mod ring;
 pub const SECOND: i64 = 10_000_000;
 
 pub use i18n::tr;
+
+/// Keep the patch number for fixes, omit a trailing zero in the Windows UI.
+pub fn version() -> &'static str {
+    let version = env!("CARGO_PKG_VERSION");
+    version.strip_suffix(".0").unwrap_or(version)
+}

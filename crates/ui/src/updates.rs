@@ -48,7 +48,11 @@ fn read(v: &Value, mine: &str) -> Option<News> {
 }
 
 fn numbers(version: &str) -> Option<Vec<u32>> {
-    version.split('.').map(|n| n.parse().ok()).collect()
+    let mut numbers: Vec<u32> = version.split('.').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+    while numbers.len() > 1 && numbers.last() == Some(&0) {
+        numbers.pop();
+    }
+    Some(numbers)
 }
 
 #[cfg(test)]
@@ -60,6 +64,8 @@ mod tests {
         let news = |version: &str, page: &str| read(&json!({ "version": version, "page": page }), "1.9.0");
         assert_eq!(news("1.10.0", "https://a.b/c").unwrap().version, "1.10.0");
         assert_eq!(news("1.9.0", "https://a.b/c"), None);
+        assert_eq!(numbers("1.0"), numbers("1.0.0"));
+        assert!(numbers("1.0.1") > numbers("1.0"));
         assert_eq!(news("2.0.0", "file:///C:/bad.exe"), None);
         assert_eq!(news("two", "https://a.b/c"), None);
     }

@@ -9,6 +9,7 @@ fn main() {
     let assets = Path::new("../../assets").canonicalize().unwrap().to_string_lossy().replace(r"\\?\", "").replace('\\', "/");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let numbers = format!("{},0", version.split('-').next().unwrap().replace('.', ","));
+    let product = version.strip_suffix(".0").unwrap_or(&version);
     let out = std::env::var("OUT_DIR").unwrap();
     let source = Path::new(&out).join("replay.rc");
     let object = Path::new(&out).join("replay-resources.o");
@@ -32,7 +33,7 @@ BEGIN
       VALUE "InternalName", "replay"
       VALUE "OriginalFilename", "replay.exe"
       VALUE "ProductName", "RePlay"
-      VALUE "ProductVersion", "{version}"
+      VALUE "ProductVersion", "{product}"
     END
   END
   BLOCK "VarFileInfo"

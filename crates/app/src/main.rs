@@ -33,8 +33,6 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW};
 use windows::core::{HSTRING, w};
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-
 fn main() {
     log::catch_panics();
     replay_engine::keep_com();
@@ -152,7 +150,7 @@ fn engine(again: bool) -> Result<(), String> {
     };
     let c = Config::load();
     i18n::set(c.lang);
-    log!("RePlay {VERSION} starts.");
+    log!("RePlay {} starts.", replay_core::version());
     let (handle, acts) = control::handle();
     let shell = shell::create(handle.clone(), open).map_err(|e| e.message())?;
     shell.keys(Some(&c));

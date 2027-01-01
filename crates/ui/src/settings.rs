@@ -1203,7 +1203,7 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     }
 
     f.heading(tr("О программе", "About"));
-    fact(f, "RePlay", env!("CARGO_PKG_VERSION"));
+    fact(f, "RePlay", replay_core::version());
     f.remark(
         tr(
             "Видео кодирует и режет FFmpeg (LGPL 2.1+). Его библиотеки лежат рядом с программой, их можно заменить своими.",
