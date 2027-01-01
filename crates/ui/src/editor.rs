@@ -6,6 +6,9 @@ use crate::clips::{rate, vendor};
 use crate::link::Outcome;
 use crate::player::{Cmd, Mix, Player, length, locate};
 mod assets;
+mod cues;
+use cues::CueEdit;
+use replay_av::dub::{self,Cue,Role};
 mod inspector;
 mod keyframes;
 mod lanes;
@@ -109,6 +112,7 @@ pub struct Editor {
     review:Option<review::Review>,
     graphics: Vec<Graphic>,
     selected_layer: usize,
+    selected_cue: Option<usize>,
     moving_layer: Option<placement::Placement>,
     assets: HashMap<(GraphicKind, u32, String, Lettering), Arc<Bitmap>>,
     images: HashMap<PathBuf, Arc<Bitmap>>,
@@ -170,6 +174,7 @@ impl Editor {
             review:None,
             graphics: Vec::new(),
             selected_layer: 0,
+            selected_cue: None,
             moving_layer: None,
             assets: HashMap::new(),
             images: HashMap::new(),
@@ -287,6 +292,7 @@ impl Editor {
         self.project = None;
         self.loaded_project = None;
         self.selected_layer = 0;
+        self.selected_cue = None;
         self.moving_layer = None;
         self.product = Product::Movie;
         self.container = Container::Mp4;
@@ -445,7 +451,8 @@ impl Editor {
         }
         let mut area = r;
         let side = area.take_right((r.w * 0.30).clamp(284., 352.));
-        let line = area.take_bottom(196.0);
+        let extra=Role::ALL.iter().filter(|&&r|self.effects.cues.iter().any(|c|c.role==r)).count();
+        let line = area.take_bottom(196.0 + lanes::SOUND_HEIGHT*extra as f32);
         let tools = area.take_bottom(50.0);
         self.screen(ui, area, time, &problem, playing);
         self.tools(ui, s, tools, time, playing);
@@ -532,18 +539,10 @@ impl Editor {
             &format!("{} / {}  ·  {}", precise(time), precise(target), tr("Метки и разрезы — Page Up / Down", "Markers and cuts — Page Up / Down")),
         );
         let button = |ui: &mut Ui, line: &mut Rect, n: usize, glyph: char, tip: &str| ui.icon_button(id("tool", n), line.take_left(36.0), glyph, tip);
-        if button(ui, &mut line, 0, '\u{E8C6}', tr("Разрезать здесь · S", "Cut here · S")) {
-            self.split(time);
-        }
-        if button(ui, &mut line, 1, '\u{E892}', tr("Начать отсюда · I", "Begin here · I")) {
-            self.trim(time, true);
-        }
-        if button(ui, &mut line, 2, '\u{E893}', tr("Закончить здесь · O", "End here · O")) {
-            self.trim(time, false);
-        }
-        if button(ui, &mut line, 3, '\u{E74D}', tr("Убрать кусок · Delete", "Remove the part · Delete")) {
-            self.remove(time);
-        }
+        if button(ui, &mut line, 0, '\u{E8C6}', tr("Разрезать здесь · S", "Cut here · S")) && !self.edit_cue(CueEdit::Split,time){ self.split(time); }
+        if button(ui, &mut line, 1, '\u{E892}', tr("Начать отсюда · I", "Begin here · I")) && !self.edit_cue(CueEdit::Start,time){ self.trim(time, true); }
+        if button(ui, &mut line, 2, '\u{E893}', tr("Закончить здесь · O", "End here · O")) && !self.edit_cue(CueEdit::End,time){ self.trim(time, false); }
+        if button(ui, &mut line, 3, '\u{E74D}', tr("Убрать кусок · Delete", "Remove the part · Delete")) && !self.edit_cue(CueEdit::Remove,time){ self.remove(time); }
         line.take_left(8.0);
         if !self.past.is_empty() && button(ui, &mut line, 4, '\u{E7A7}', tr("Отменить · Ctrl+Z", "Undo · Ctrl+Z")) {
             self.undo(true, time);
@@ -748,7 +747,7 @@ impl Editor {
             if tl.hot || tr_.hot || tl.held || tr_.held {
                 ui.s.pointer = Pointer::Across;
             }
-            if (tl.pressed || tr_.pressed || body.pressed) && self.panel == Panel::Layers {
+            if (tl.pressed || tr_.pressed || body.pressed) && (self.panel == Panel::Layers || self.cue_index().is_some()) {
                 self.panel = Panel::Clip;
                 ui.s.again = true;
             }
@@ -1123,6 +1122,11 @@ impl Editor {
                         self.rebuild_layers();
                     }
                 }
+                VK_DELETE | VK_BACK if self.edit_cue(CueEdit::Remove,time)=>{}
+                VK_S if !ctrl && self.edit_cue(CueEdit::Split,time)=>{}
+                VK_D if ctrl && self.edit_cue(CueEdit::Duplicate,time)=>{}
+                VK_I if !ctrl && self.edit_cue(CueEdit::Start,time)=>{}
+                VK_O if !ctrl && self.edit_cue(CueEdit::End,time)=>{}
                 VK_DELETE | VK_BACK => self.remove(time),
                 VK_S if !ctrl => self.split(time),
                 VK_D if ctrl => self.duplicate(),

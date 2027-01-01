@@ -1076,3 +1076,103 @@ fn moving_mask_roundtrips_through_the_project_and_movie(){
         if time>3.{assert!(point(320,180).iter().any(|v|*v>90),"old mask left a trail");}
     }
 }
+
+#[path="../../av/tests/common/mod.rs"]
+mod synth_audio;
+
+#[test]
+fn narrate_trim_save_relink_and_export_without_reencoding_video(){
+    use replay_ui::window::App;
+    let p=clips("narration");
+    let input=p.folder.join("Запись экрана.mp4");
+    clip(&input,3,6,&[]);
+    let voice=p.folder.join("Пояснение.wav");
+    let background=p.folder.join("Фон.wav");
+    synth_audio::wave(&voice,880.);
+    synth_audio::wave(&background,499.);
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![input.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    for audio in [&voice,&background]{
+        m.open(vec!["--clip".into(),audio.display().to_string()]);
+        settle(&mut stage,&mut m);
+    }
+    keep(&stage,"editor-background");
+    stage.key(&mut m,VK_S,true);
+    let project=std::fs::read_dir(&p.folder).unwrap().flatten().map(|e|e.path()).find(|p|p.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let decisions=||{
+        let doc:serde_json::Value=serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+        doc["montage"]["cues"].as_array().expect("two audio clips").clone()
+    };
+    let first=decisions();
+    assert_eq!(first.len(),2);
+    assert_eq!(first[0]["role"],"Voice");
+    assert_eq!(first[0]["path"],"Пояснение.wav");
+    assert_eq!(first[1]["role"],"Background");
+    let drag=|stage:&mut Stage,m:&mut Main,x:f32,to:f32|{
+        stage.press(m,x,634.);
+        stage.point(m,(x+to)*0.5,634.);
+        stage.point(m,to,634.);
+        stage.release(m);
+        settle(stage,m);
+        stage.key(m,VK_S,true);
+    };
+    drag(&mut stage,&mut m,90.,210.);
+    let moved=decisions();
+    assert!((moved[0]["at"].as_f64().unwrap()-1.).abs()<0.01,"{moved:?}");
+    assert_eq!(moved[1],first[1]);
+    drag(&mut stage,&mut m,139.,199.);
+    let trimmed=decisions();
+    assert!((trimmed[0]["from"].as_f64().unwrap()-0.5).abs()<0.01,"{trimmed:?}");
+    assert!((trimmed[0]["at"].as_f64().unwrap()-1.5).abs()<0.01);
+    assert_eq!(trimmed[0]["to"],first[0]["to"]);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions(),moved);
+    stage.key(&mut m,VK_Y,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions(),trimmed);
+    stage.click(&mut m,317.,485.);
+    stage.key(&mut m,VK_S,false);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions().len(),3);
+    assert_eq!(m.editor.parts().len(),1);
+    stage.key(&mut m,VK_DELETE,false);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions().len(),2);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions(),trimmed);
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,318.,634.);
+    stage.point(&mut m,426.,379.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"editor-dub");
+    let moved_path=p.folder.join("Голос.wav");
+    replay_core::files::move_new(&voice,&moved_path).unwrap();
+    m.open(vec!["--clip".into(),project.display().to_string()]);
+    settle(&mut stage,&mut m);
+    assert!(matches!(m.s.dialog,Some(Dialog::Relink(_))));
+    m.open(vec!["--clip".into(),moved_path.display().to_string()]);
+    until(&mut stage,&mut m,"new voice path",|m|m.s.dialog.is_none());
+    ready(&mut stage,&mut m);
+    assert_eq!(decisions(),trimmed);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(decisions()[0]["path"],"Голос.wav");
+    let output=save(&mut stage,&mut m);
+    assert_eq!(output.sound.iter().map(|s|s.title.as_str()).collect::<Vec<_>>(),["Mix","System","Microphone","Voice-over","Background"]);
+    let pictures=|path:&std::path::Path|{
+        let mut reader=Reader::open(path).unwrap();
+        let stream=reader.video.unwrap();
+        let mut packets=Vec::new();
+        while let Some(p)=reader.read().unwrap(){
+            if p.stream==stream{packets.push(p.bytes().to_vec());}
+        }
+        packets
+    };
+    let before=pictures(&input);
+    assert_eq!(before.len(),180);
+    assert!(before==pictures(&output.path),"the editor re-encoded the picture");
+}

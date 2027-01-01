@@ -25,17 +25,17 @@ impl Relink {
     pub(super) fn ask(s: &mut Shared, file: &Path, doc: &Document) -> Result<bool, String> {
         let invalid = || tr("Неверные параметры проекта", "Invalid project settings").to_owned();
         let state = &doc.montage;
-        if state.parts.is_empty() || state.parts.len() > 4096 || state.graphics.len() > assets::MAX_LAYERS {
+        if state.parts.is_empty() || state.parts.len() > 4096 || state.graphics.len() > assets::MAX_LAYERS || !dub::valid(&state.cues) {
             return Err(invalid());
         }
         let mut seen = std::collections::HashSet::new();
         let mut missing = Vec::new();
-        for (path, video) in state.parts.iter().map(|p| (&p.path, true)).chain(state.graphics.iter().filter_map(|g| g.image.as_ref().map(|path| (path, false))))
+        for (path, video) in state.parts.iter().map(|p| (&p.path, true)).chain(state.graphics.iter().filter_map(|g| g.image.as_ref().map(|path| (path, false)))).chain(state.cues.iter().map(|c|(&c.path,false)))
         {
             if !seen.insert(path) {
                 continue;
             }
-            if (video && kind_of(path) != Some(File::Video)) || seen.len() > 256 + assets::PICTURES {
+            if (video && kind_of(path) != Some(File::Video)) || seen.len() > 256 + assets::PICTURES + dub::MAX_CUES {
                 return Err(invalid());
             }
             if !path.is_file() {
@@ -66,6 +66,13 @@ impl Relink {
 
     fn validate(&self, missing: &Missing, replacement: &Path) -> Result<(), String> {
         let state = &self.document.montage;
+        if dub::supported(&missing.path) {
+            let duration=dub::inspect(replacement).map_err(|e|e.to_string())?;
+            if state.cues.iter().any(|cue| cue.path==missing.path && cue.to>duration+1e-6){
+                return Err(cues::short().into());
+            }
+            return Ok(())
+        }
         if !missing.video {
             return assets::picture(replacement).map(drop);
         }
@@ -142,6 +149,8 @@ impl Relink {
         let t = ui.t;
         let heading = if need.video {
             tr("Не найден исходный клип", "Missing video clip")
+        } else if dub::supported(&need.path){
+            tr("Не найден аудиофайл","Missing audio clip")
         } else {
             tr("Не найдено изображение", "Missing image")
         };
@@ -162,11 +171,14 @@ impl Relink {
             let owner = s.waker;
             let folder = self.file.parent().unwrap_or(&s.c.output.folder).to_path_buf();
             let video = need.video;
+            let audio=dub::supported(&need.path);
             let (send, rx) = mpsc::channel();
             let result = s.try_aside(
                 move || {
                     let spec = if video {
                         (tr("Видео", "Video"), "*.mp4;*.mkv;*.mov;*.webm")
+                    } else if audio {
+                        cues::spec()
                     } else {
                         (tr("Изображения", "Images"), "*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.webp")
                     };

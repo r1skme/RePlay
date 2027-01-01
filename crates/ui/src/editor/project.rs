@@ -115,6 +115,8 @@ pub(super) struct Snapshot {
     grade: Grade,
     styles: HashMap<PathBuf, guide::Style>,
     pub(super) graphics: Vec<Graphic>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub(super) cues:Vec<Cue>,
     product: Product,
     container: Container,
     fps: u32,
@@ -201,6 +203,7 @@ impl Editor {
             grade: self.effects.grade,
             styles: self.effects.guides.iter().map(|(p, g)| (p.clone(), g.style.clone())).collect(),
             graphics: self.graphics.clone(),
+            cues:self.effects.cues.clone(),
             product: self.product,
             container: self.container,
             fps: self.fps,
@@ -262,6 +265,8 @@ impl Editor {
         for (path, style) in state.styles {
             self.effects.guides.entry(path).or_insert_with(|| Guide { track: Default::default(), style });
         }
+        self.effects.cues=state.cues;
+        self.selected_cue=self.selected_cue.filter(|&i|i<self.effects.cues.len());
         self.graphics = state.graphics;
         self.selected_layer = self.selected_layer.min(self.graphics.len().saturating_sub(1));
         self.moving_layer = None;
@@ -414,6 +419,7 @@ impl Snapshot {
         for part in &mut self.parts {
             part.path = map(&part.path);
         }
+        for cue in &mut self.cues{cue.path=map(&cue.path);}
         for g in &mut self.graphics {
             if let Some(path) = g.image.as_mut() {
                 *path = map(path);
@@ -423,7 +429,7 @@ impl Snapshot {
 
     pub(super) fn validate(&mut self,infos:&HashMap<PathBuf,Arc<Info>>) -> Result<(), String> {
         let invalid = || tr("Неверные параметры проекта", "Invalid project settings").to_string();
-        if self.parts.is_empty() || self.parts.len() > 4096 || self.graphics.len() > 128 || self.styles.len() > 256 {
+        if self.parts.is_empty() || self.parts.len() > 4096 || self.graphics.len() > 128 || self.styles.len() > 256 || !dub::valid(&self.cues) {
             return Err(invalid());
         }
         let mut sources=std::collections::HashSet::new();

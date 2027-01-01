@@ -80,6 +80,20 @@ impl Request {
         }
         if let Some(saved) = &mut out.saved {
             saved.document.montage.validate(&out.infos)?;
+            let mut durations=HashMap::new();
+            for cue in &mut saved.document.montage.cues{
+                if !progress(out.infos.len()){return Err(tr("Открытие отменено","Open cancelled").into());}
+                let duration=match durations.get(&cue.path){
+                    Some(&d)=>d,
+                    None=>{
+                        let d=dub::inspect_while(&cue.path,||progress(out.infos.len())).map_err(|e|e.to_string())?;
+                        durations.insert(cue.path.clone(),d);
+                        d
+                    }
+                };
+                cue.duration=duration;
+                if !cue.valid(){return Err(cues::short().into())}
+            }
             for g in &saved.document.montage.graphics {
                 if let Some(path) = &g.image
                     && !out.images.contains_key(path)
@@ -176,7 +190,7 @@ impl Editor {
         }
         let slow = total > 3
             || request.files.iter().any(|f| guide::sidecar(f).metadata().is_ok_and(|m| m.len() > 256 * 1024))
-            || request.saved.as_ref().is_some_and(|d| d.document.montage.graphics.iter().filter(|g| g.image.is_some()).count() > 2);
+            || request.saved.as_ref().is_some_and(|d| !d.document.montage.cues.is_empty() || d.document.montage.graphics.iter().filter(|g| g.image.is_some()).count() > 2);
         self.pause();
         if !slow {
             return self.commit_import(s, request.prepare(|_| true)?);

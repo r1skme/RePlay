@@ -1,6 +1,7 @@
 //! Keep the four editing tools visible. Export chooses stream copy, an
 //! audio remix or rendering by itself. File constraints live one click away.
 use super::*;
+mod sound;
 
 struct Column {
     x: f32,
@@ -136,6 +137,7 @@ impl Editor {
             let cell = rect(tabs.x + 10. + w * n as f32, tabs.y, w, tabs.h);
             let selected = self.panel == *panel;
             if ui.button_on(id("inspector", n), cell.pad(1., 2.), label, None, Kind::Ghost, true) {
+                if *panel==Panel::Audio{self.selected_cue=None;}
                 self.panel = *panel;
                 ui.s.again = true;
             }
@@ -150,7 +152,8 @@ impl Editor {
         bottom.take_top(8.);
         let save = bottom;
         let active = self.panel as usize;
-        let scroll = ui.begin_scroll(id("inspector scroll", active), r, self.heights[active]);
+        let scroll_id=if self.cue_index().is_some(){id("audio clip scroll",0)}else{id("inspector scroll",active)};
+        let scroll = ui.begin_scroll(scroll_id, r, self.heights[active]);
         let mut col = Column { x: r.x + 18., y: r.y + 13. - scroll, width: r.w - 36. };
         if ui.i.pressed && r.has(ui.i.mouse) {
             self.gesture = Some(self.snapshot());
@@ -159,7 +162,7 @@ impl Editor {
         let before = (keyboard || ui.i.released || ui.i.pressed || ui.i.down || ui.s.has_popup() || ui.s.has_choice()).then(|| self.snapshot());
         match self.panel {
             Panel::Clip => self.clip_panel(ui, &mut col),
-            Panel::Audio => self.audio_panel(ui, &mut col, time),
+            Panel::Audio => self.audio_panel(ui,s, &mut col, time),
             Panel::Zoom => self.zoom_panel(ui, &mut col, time),
             Panel::Layers => self.layer_panel(ui, s, &mut col, time),
             Panel::Output => self.output_panel(ui, &mut col),
@@ -303,7 +306,11 @@ impl Editor {
         );
     }
 
-    fn audio_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
+    fn audio_panel(&mut self, ui: &mut Ui,s:&Shared, c: &mut Column, time: f64) {
+        if let Some(i)=self.cue_index(){
+            self.cue_panel(ui,s,c,time,i);
+            return;
+        }
         let Some((n, _)) = locate(&self.parts, time) else { return };
         let part = &self.parts[n];
         let info = self.infos[&part.path].clone();
@@ -331,16 +338,17 @@ impl Editor {
             );
             return;
         }
+        let mut row=c.row(32.);
+        let add=row.take_right(32.);
+        self.add_sound_menu(ui,s,add,time);
         let levels=self.volumes.entry(part.path.clone()).or_insert_with(||default_mixer(&info).0);
         let routes=self.included.entry(part.path.clone()).or_insert_with(||default_mixer(&info).1);
-        let mut row = c.row(32.);
         if ui.icon_button(id("reset audio", 0), row.take_right(32.), '\u{E72C}', tr("Вернуть исходный звук", "Restore original sound")) {
             (*levels,*routes)=default_mixer(&info);
         }
         ui.text(row, tr("Дорожки источника", "Source tracks"), Style::Strong, ui.t.text);
         if levels.is_empty() {
             c.note(ui, tr("В этом видео нет звука.", "This video is silent."));
-            return;
         }
         if self.infos.len() > 1 {
             c.note(ui, &part.path.file_name().unwrap_or_default().to_string_lossy());
@@ -389,6 +397,7 @@ impl Editor {
             c.note(ui,tr("Система уже содержит звуки приложений. Чтобы оставить только игру, исключите систему из микса и включите игру.",
                 "System audio includes the apps. Exclude System from the mix and include Game to hear the game alone."));
         }
+        self.added_sounds(ui,s,c,time);
         c.gap(ui);
         c.seconds(ui, id("sound fade", 0), tr("Плавный вход и выход", "Audio fade in and out"), &mut self.fade, 3.);
         c.note(

@@ -9,6 +9,7 @@ pub(super) type Inbox = Arc<Mutex<Vec<Asset>>>;
 pub(super) enum Asset {
     Picture(PathBuf, Arc<Bitmap>, f64),
     Captions(Vec<Graphic>),
+    Audio(Cue),
 }
 
 pub(super) fn limit() -> String {
@@ -134,6 +135,12 @@ impl Editor {
         if self.parts.is_empty() {
             return false;
         }
+        if dub::supported(path){
+            let at=self.time();
+            let role=if self.effects.cues.iter().any(|c|c.role==Role::Voice && c.at<=at && at<c.end()){Role::Background}else{Role::Voice};
+            self.pick_sound(s,role,at,Some(path.to_owned()));
+            return true;
+        }
         let captions = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt"));
         if captions
             || (self.panel == Panel::Layers
@@ -153,6 +160,10 @@ impl Editor {
         for incoming in imports {
             let total = length(&self.parts);
             let additions = match incoming {
+                Asset::Audio(cue)=>{
+                    self.add_cue(cue,s);
+                    continue;
+                }
                 Asset::Picture(path, data, at) => {
                     if self.graphics.len() >= MAX_LAYERS || (self.images.len() >= PICTURES && !self.images.contains_key(&path)) {
                         s.complain(limit());
