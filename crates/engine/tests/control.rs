@@ -73,6 +73,7 @@ fn a_whole_evening() {
 
     let (handle, acts) = control::handle();
     let outside = Outside {
+        capture_exe:None,
         frame: |mode, _, shot, origin| {
             let mut pipe=Vec::new();
             replay_engine::shot::send(&mut pipe,shot,origin)?;

@@ -42,17 +42,32 @@ pub(super) fn selected(s: &Selection) -> Result<HMONITOR, String> {
     Ok(monitor)
 }
 
+type Busy<'a> = Option<(HMONITOR, &'a std::path::Path)>;
+
+fn snapshot(wanted: Wanted, cursor: bool, active: Busy<'_>) -> Result<Shot, String> {
+    if !matches!(wanted, Wanted::Window(_))
+        && let Some((monitor, exe)) = active
+        && monitor == wanted.monitor()
+    {
+        return super::separate::request(exe, wanted, cursor);
+    }
+    take(wanted, cursor).map_err(|e| e.message())
+}
+
 pub fn again(s: &Selection, cursor: bool) -> Result<Shot, String> {
+    again_on(s, cursor, None)
+}
+fn again_on(s: &Selection, cursor: bool, active: Busy<'_>) -> Result<Shot, String> {
     let _coordinates = gpu::physical_pixels();
     let monitor = selected(s)?;
-    let full = take(Wanted::Screen(monitor), cursor).map_err(|e| e.message())?;
+    let full = snapshot(Wanted::Screen(monitor), cursor, active)?;
     if (full.width, full.height) != s.size || selected(s)? != monitor {
         return Err(changed());
     }
     full.part(s.area).ok_or_else(changed)
 }
 
-fn all(cursor: bool) -> Result<(Shot, (i32, i32)), String> {
+fn all(cursor: bool, active: Busy<'_>) -> Result<(Shot, (i32, i32)), String> {
     let screens = gpu::monitors();
     let layout = screens.iter().map(|m| geometry(*m)).collect::<Result<Vec<_>, _>>()?;
     let (mut bounds, tail) = layout.split_first().map(|(r, t)| (*r, t)).ok_or_else(changed)?;
@@ -76,7 +91,7 @@ fn all(cursor: bool) -> Result<(Shot, (i32, i32)), String> {
     }
     let current = unsafe { MonitorFromPoint(pointer, MONITOR_DEFAULTTONULL) };
     for (monitor, r) in screens.into_iter().zip(layout) {
-        let s = take(Wanted::Screen(monitor), cursor && current == monitor).map_err(|e| e.message())?;
+        let s = snapshot(Wanted::Screen(monitor), cursor && current == monitor, active)?;
         if s.width != (r.right - r.left) as u32 || s.height != (r.bottom - r.top) as u32 || geometry(monitor)? != r {
             return Err(changed());
         }
@@ -94,13 +109,23 @@ pub fn is_region(mode: ShotMode) -> bool {
 }
 
 pub fn capture(mode: ShotMode, game: Option<Wanted>, previous: Option<Selection>, cursor: bool) -> Result<(Shot, (i32, i32)), String> {
+    capture_on(mode, game, previous, cursor, None)
+}
+
+pub(crate) fn capture_on(
+    mode: ShotMode,
+    game: Option<Wanted>,
+    previous: Option<Selection>,
+    cursor: bool,
+    active: Busy<'_>,
+) -> Result<(Shot, (i32, i32)), String> {
     let _coordinates = gpu::physical_pixels();
     if mode == ShotMode::All {
-        return all(cursor);
+        return all(cursor, active);
     }
     if mode == ShotMode::Again {
         let s = previous.ok_or_else(|| tr("Сначала выделите область", "Select a region first").to_owned())?;
-        return Ok((again(&s, cursor)?, s.origin));
+        return Ok((again_on(&s, cursor, active)?, s.origin));
     }
     let front = unsafe { GetForegroundWindow() };
     let wanted = if is_region(mode) {
@@ -120,7 +145,7 @@ pub fn capture(mode: ShotMode, game: Option<Wanted>, previous: Option<Selection>
         Wanted::Screen(if front.is_invalid() { gpu::main_monitor() } else { Wanted::Window(front).monitor() })
     };
     let r = geometry(wanted.monitor())?;
-    let s = take(wanted, cursor && !is_region(mode)).map_err(|e| e.message())?;
+    let s = snapshot(wanted, cursor && !is_region(mode), active)?;
     if matches!(wanted, Wanted::Screen(_))
         && (s.width != (r.right - r.left) as u32 || s.height != (r.bottom - r.top) as u32 || geometry(wanted.monitor())? != r)
     {
@@ -144,7 +169,7 @@ mod tests {
     #[ignore = "Brief, real display capture. Nothing written to disk."]
     fn virtual_desktop_and_repeat() {
         let _coordinates = gpu::physical_pixels();
-        let (output, origin) = all(false).unwrap();
+        let (output, origin) = all(false, None).unwrap();
         let monitors = gpu::monitors();
         println!("{} screens at {:?}: {} x {}", monitors.len(), origin, output.width, output.height);
         for m in monitors {

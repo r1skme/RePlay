@@ -70,6 +70,8 @@ pub type ShotWindow = fn(&str, &str, &shot::Shot, (i32,i32)) -> std::io::Result<
 
 /// What the program around the engine does for it.
 pub struct Outside {
+    /// When a DXGI session owns a monitor, use a separate one-shot process on that same display.
+    pub capture_exe: Option<PathBuf>,
     /// Opens the window, or another part of the program.
     pub open: fn(&[String]),
     pub frame: ShotWindow,
@@ -805,12 +807,14 @@ impl Control {
         }else{None};
         let (c,title,frame,handle)=(self.c.clone(),self.title(),self.outside.frame,self.handle.clone());
         let previous=self.last_region;
+        let active=self.session.as_ref().filter(|s|s.about.source=="DXGI")
+            .and_then(|s| self.outside.capture_exe.clone().map(|exe|(s.wanted,exe)));
         let guard=self.shot_workers.clone();
         std::thread::Builder::new().name("shot".into()).spawn(move||{
             let _limit=guard;
             crate::keep_com();
             let fail=|why:String| handle.tell(Act::Store(Event::Failed{what:tr("Скриншот не получился","No screenshot"),why}));
-            let (mut s,origin)=match shot::capture(mode,target,previous,c.shots.cursor){
+            let (mut s,origin)=match shot::capture_on(mode,target,previous,c.shots.cursor,active.as_ref().map(|(w,p)|(w.monitor(),p.as_path()))){
                 Ok(answer)=>answer,
                 Err(why)=>return fail(why),
             };

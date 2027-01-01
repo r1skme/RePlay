@@ -119,7 +119,9 @@ fn frame_pipe_and_window_handoff() {
         assert!(child.0.wait().unwrap().success());
     }
     if root.is_dir() {
-        assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|p| matches!(p.path().extension().and_then(|s| s.to_str()), Some("raw" | "png" | "jpg" | "gif"))));
+        assert!(
+            !std::fs::read_dir(&root).unwrap().flatten().any(|p| matches!(p.path().extension().and_then(|s| s.to_str()), Some("raw" | "png" | "jpg" | "gif")))
+        );
     }
 }
 
@@ -169,3 +171,63 @@ fn close_the_native_preview_via_the_caption_button() {
 }
 #[path = "../../engine/tests/cleanup/mod.rs"]
 mod cleanup;
+
+#[test]
+#[ignore = "Short real desktop capture in memory, current display only. Requires consent."]
+fn independent_native_shots_do_not_switch_the_live_capture_or_touch_disk() {
+    use replay_core::{
+        SECOND,
+        config::{Crop, Method},
+    };
+    use replay_engine::{
+        capture::{Got, Options, Signal, Source, Wanted},
+        gpu,
+    };
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+
+    replay_engine::keep_com();
+    let _physical = gpu::physical_pixels();
+    let monitor = unsafe {
+        let mut pos = POINT::default();
+        GetCursorPos(&mut pos).unwrap();
+        MonitorFromPoint(pos, MONITOR_DEFAULTTOPRIMARY)
+    };
+    let gpu = gpu::Gpu::open(monitor).unwrap();
+    let stop = Signal::new(true).unwrap();
+    let options = Options { method: Method::Auto, cursor: false, fps: 60., hdr: true };
+    let mut live = Source::open(&gpu, Wanted::Screen(monitor), &options).unwrap();
+    let original = live.name();
+    let (r, _, _) = gpu::info(monitor).unwrap();
+    let size = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+    let mask = Crop::select(size, (20, 30, 321, 181)).unwrap();
+    let mut first = false;
+    let deadline = gpu::now() + SECOND;
+    while gpu::now() < deadline {
+        if let Got::New(_) = live.wait(0, gpu::now() + SECOND / 60, &stop).unwrap() {
+            first = true;
+            break;
+        }
+    }
+    assert!(first);
+
+    for (wanted, expected, cursor) in
+        [(Wanted::Screen(monitor), size, false), (Wanted::Region(monitor, mask), (320, 180), false), (Wanted::Screen(monitor), size, true)]
+    {
+        let start = Instant::now();
+        let job = std::thread::spawn(move || shot::separate::request(std::path::Path::new(env!("CARGO_BIN_EXE_replay")), wanted, cursor));
+        while !job.is_finished() {
+            live.wait(0, gpu::now() + SECOND / 60, &stop).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
+        let frame = job.join().unwrap().unwrap();
+        println!("{}x{} cursor={cursor} {:.1} ms ({original} -> {})", frame.width, frame.height, start.elapsed().as_secs_f64() * 1000., live.name());
+        assert_eq!((frame.width, frame.height), expected);
+        assert_eq!(frame.pixels.len(), (expected.0 * expected.1 * 4) as usize);
+        let deadline = gpu::now() + SECOND / 4;
+        while gpu::now() < deadline {
+            live.wait(0, gpu::now() + SECOND / 60, &stop).unwrap();
+            assert!(live.pointer().is_none());
+        }
+        assert_eq!(live.name(), original);
+    }
+}

@@ -1,6 +1,8 @@
 //! Screenshots: one picture of a screen, in the right colours even when the screen is HDR.
 
 mod select;
+pub mod separate;
+pub(crate) use select::capture_on;
 pub mod movie;
 pub mod stitch;
 pub use select::{again, capture, is_region};

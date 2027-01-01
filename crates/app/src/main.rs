@@ -40,6 +40,7 @@ fn main() {
     let words: Vec<String> = std::env::args_os().skip(1).map(|w| w.to_string_lossy().into_owned()).collect();
     let word = |n: usize| words.get(n).cloned().unwrap_or_default();
     let done = match word(0).as_str() {
+        "--display-frame" => replay_engine::shot::separate::serve(),
         "--engine" => is_complete().and_then(|_| engine(word(1) == "--again")),
         "--region" | "--region-edit" | "--region-text" | "--region-pin" | "--region-scroll" | "--region-gif" | "--colour" | "--ruler" | "--markup" | "--pin" => {
             replay_engine::shot::receive(std::io::stdin().lock()).map_err(|e|e.to_string()).and_then(|(s,origin)| match word(0).as_str() {
@@ -176,6 +177,7 @@ fn engine(again: bool) -> Result<(), String> {
     let answering = handle.clone();
     let _ = std::thread::Builder::new().name("pipe".into()).stack_size(1 << 19).spawn(move || server.run(move |c| answering.ask(c)));
     let outside = Outside {
+        capture_exe: std::env::current_exe().ok(),
         frame: replay_engine::shot::forward,
         open,
         light: Box::new(move |l, text| shell.light(l, text)),
