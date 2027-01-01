@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 #[path = "lanes.rs"]
 mod lanes;
+pub(super) use lanes::gently;
 
 const MAX_STEMS: usize = 16;
 

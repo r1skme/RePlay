@@ -627,12 +627,15 @@ impl PictureSource {
         Self::open_device(path, from, None)
     }
 
-    fn open_device(path: &Path, from: f64, device: Option<*mut std::ffi::c_void>) -> Result<Self> {
+    fn open_device(path:&Path,from:f64,device:Option<*mut std::ffi::c_void>)->Result<Self>{
+        Self::open_threads(path,from,device,u32::from(device.is_some()))
+    }
+    fn open_threads(path:&Path,from:f64,device:Option<*mut std::ffi::c_void>,threads:u32)->Result<Self>{
         let mut reader = Reader::open(path)?;
         let video = reader.video.ok_or(Error::new("no video in this file"))?;
         reader.select(&[video]);
         reader.seek(from)?;
-        let decoder = VideoDecoder::open(&reader, device, u32::from(device.is_some())).map_err(|e| if device.is_some() { device_error(e) } else { e })?;
+        let decoder = VideoDecoder::open(&reader, device, threads).map_err(|e| if device.is_some() { device_error(e) } else { e })?;
         Ok(PictureSource { reader, decoder, now: None, next: None, ended: false })
     }
 
@@ -932,6 +935,8 @@ impl Drop for Tempo {
 unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) -> Result<(*mut AVFilterGraph, *mut AVFilterContext, *mut AVFilterContext)> {
     unsafe {
         let mut g = (f.avfilter_graph_alloc)();
+        if g.is_null(){return Err(Error::new("out of memory"));}
+        (*g).nb_threads=if source.0==c"buffer"{2}else{1};
         let (mut from, mut to) = (std::ptr::null_mut(), std::ptr::null_mut());
         let mut build = || -> Result<()> {
             check(
@@ -975,96 +980,16 @@ unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) ->
     }
 }
 
-/// An animated picture for chats. Keeps every frame in memory, so it is only for short pieces.
-pub fn gif(parts: &[Part], to: &Path, width: u32, fps: u32, progress: Progress) -> Result<u64> {
-    gif_edited(parts, to, (width, 0), fps, Shape::Bars, &effects::Effects::default(), progress)
+#[path="animated.rs"]
+mod animated;
+
+/// A compact animation for short clips.
+pub fn gif(parts:&[Part],to:&Path,width:u32,fps:u32,progress:Progress)->Result<u64>{
+    gif_edited(parts,to,(width,0),fps,Shape::Bars,&effects::Effects::default(),progress)
 }
 
-pub fn gif_edited(parts: &[Part], to: &Path, size: (u32, u32), fps: u32, shape: Shape, effects: &effects::Effects, progress: Progress) -> Result<u64> {
-    let f = filters()?;
-    let total: f64 = parts.iter().map(Part::seconds).sum();
-    if total > 60.0 {
-        return Err(Error::new(replay_core::tr("GIF бывает не длиннее минуты", "A GIF can be a minute long at most")));
-    }
-    let info = Reader::open(&parts.first().ok_or(Error::new("nothing to save"))?.path)?.info().clone();
-    let width = size.0.min(info.width) & !1;
-    let height = (if size.1 == 0 { (width as u64 * info.height as u64 / info.width.max(1) as u64) as u32 } else { size.1 }) & !1;
-    if width < 2 || height < 2 || fps == 0 || fps > 60 || width as f64 * height as f64 * fps as f64 * total > 210_000_000. {
-        return Err(Error::new(replay_core::tr("Для GIF сократите клип или уменьшите размер", "Shorten the GIF or reduce its dimensions")));
-    }
-    let output = Pending::new(to)?;
-    let to = output.path();
-    let about = format!("video_size={width}x{height}:pix_fmt=nv12:time_base=1/{fps}:pixel_aspect=1/1:colorspace=bt709:range=tv");
-    unsafe {
-        // Every moment shares one good palette, and only what moves is stored.
-        let chain = "format=rgb24,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle";
-        let (mut g, from, sink) = graph(f, (c"buffer", &about), c"buffersink", chain)?;
-        let mut work = || -> Result<u64> {
-            let mut slot = 0i64;
-            let mut done = 0.0;
-            let mut overlays=crate::inset::Frames::default();
-            for part in parts {
-                let mut source = PictureSource::open(&part.path, part.from)?;
-                let mut scaler = Scaler::new(f, (width, height), shape);
-                let (first, end) = (slot, ((done + part.seconds()) * fps as f64).round() as i64);
-                while slot < end {
-                    let t = part.from + (slot - first) as f64 / fps as f64 * part.speed;
-                    if let Some(p) = source.at((t + 0.0005).min(part.to - 0.00001))? {
-                        let mut small = Frame::picture(width as i32, height as i32, AV_PIX_FMT_NV12)?;
-                        let input = (p.get().width as u32, p.get().height as u32);
-                        let mut scene = effects.at(&part.path, input, t, slot as f64 / fps as f64, total, (width, height), shape);
-                        overlays.apply(&mut scene)?;
-                        scaler.draw(p, &mut small, &scene)?;
-                        scene.paint(&mut small);
-                        let s = small.get_mut();
-                        (s.pts, s.colorspace, s.color_range) = (slot, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG);
-                        check((f.av_buffersrc_add_frame_flags)(from, small.raw(), 0), "GIF")?;
-                    }
-                    slot += 1;
-                    if slot % 4 == 0 && !progress(slot as f64 / fps as f64 / total * 0.7) {
-                        return Err(stopped());
-                    }
-                }
-                done += part.seconds();
-            }
-            check((f.av_buffersrc_add_frame_flags)(from, std::ptr::null_mut(), 0), "GIF")?;
-            let codec = (a().avcodec_find_encoder_by_name)(c"gif".as_ptr());
-            let mut ctx = (a().avcodec_alloc_context3)(codec);
-            let mut muxer = Muxer::begin(to, "gif", 0)?;
-            let result = (|| -> Result<()> {
-                let x = &mut *ctx;
-                (x.width, x.height, x.pix_fmt, x.time_base) = (width as i32, height as i32, AV_PIX_FMT_PAL8, q(1, fps as i32));
-                check((a().avcodec_open2)(ctx, codec, std::ptr::null_mut()), "GIF")?;
-                muxer.encoder_stream(ctx, q(1, fps as i32))?;
-                muxer.start(&[("loop", "0")])?;
-                let (frame, packet) = (Frame::empty()?, Pack::new()?);
-                let mut ended = false;
-                let mut count = 0;
-                while !ended {
-                    ended = (f.av_buffersink_get_frame)(sink, frame.raw()) < 0;
-                    (a().avcodec_send_frame)(ctx, if ended { std::ptr::null() } else { frame.raw() });
-                    (a().av_frame_unref)(frame.raw());
-                    while (a().avcodec_receive_packet)(ctx, packet.0) >= 0 {
-                        muxer.copy_raw(&packet, 0, q(1, fps as i32))?;
-                    }
-                    count += 1;
-                    if !progress(0.7 + 0.3 * (count as f64 / slot.max(1) as f64).min(1.0)) {
-                        return Err(stopped());
-                    }
-                }
-                Ok(())
-            })();
-            (a().avcodec_free_context)(&mut ctx);
-            result?;
-            muxer.finish()?;
-            Ok(std::fs::metadata(to)?.len())
-        };
-        let result = work();
-        (f.avfilter_graph_free)(&mut g);
-        let size = result?;
-        output.publish()?;
-        Ok(size)
-    }
+pub fn gif_edited(parts:&[Part],to:&Path,size:(u32,u32),fps:u32,shape:Shape,effects:&effects::Effects,progress:Progress)->Result<u64>{
+    animated::render(parts,to,size,fps,shape,effects,progress)
 }
 
 /// The size for a limited file: as large as the bits allow.

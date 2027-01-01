@@ -293,21 +293,6 @@ impl Muxer {
         }
     }
 
-    /// A stream that an encoder fills.
-    pub(crate) unsafe fn encoder_stream(&mut self, encoder: *const AVCodecContext, tick: AVRational) -> Result<()> {
-        unsafe {
-            let st = (a().avformat_new_stream)(self.ctx, std::ptr::null());
-            if st.is_null() {
-                return Err(Error::new("out of memory"));
-            }
-            check((a().avcodec_parameters_from_context)((*st).codecpar, encoder), "stream")?;
-            ((*st).time_base, (*st).avg_frame_rate) = (tick, q(tick.den, tick.num));
-            self.ticks.push(tick);
-            self.last.push(i64::MIN);
-            Ok(())
-        }
-    }
-
     pub(crate) fn start(&mut self, options: &[(&str, &str)]) -> Result<()> {
         self.write_header(&options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>())
     }
@@ -335,15 +320,6 @@ impl Muxer {
             self.bytes += from.size as u64;
             (a().av_packet_rescale_ts)(self.packet.0, tick, (**(*self.ctx).streams.add(place)).time_base);
             check((a().av_interleaved_write_frame)(self.ctx, self.packet.0), "writing the file")?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn copy_raw(&mut self, p: &Pack, place: usize, tick: AVRational) -> Result<()> {
-        unsafe {
-            (*p.0).stream_index = place as i32;
-            (a().av_packet_rescale_ts)(p.0, tick, (**(*self.ctx).streams.add(place)).time_base);
-            check((a().av_interleaved_write_frame)(self.ctx, p.0), "writing the file")?;
         }
         Ok(())
     }

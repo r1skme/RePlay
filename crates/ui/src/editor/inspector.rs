@@ -94,7 +94,7 @@ impl Editor {
             size = (even(i.width as f64), even(i.height as f64));
         }
         if self.product == Product::Gif {
-            let width = self.gif_width.min(size.0);
+            let width = self.gif_width.min(size.0)&!1;
             return ((width, even(width as f64 / shape)), self.gif_fps as f64);
         }
         if self.bounded {
@@ -817,8 +817,8 @@ impl Editor {
                 ui,
                 tr("Анимация без звука до 60 секунд. Для длинного видео лучше подходит MP4.", "Silent animation up to 60 seconds. For longer clips use MP4."),
             );
-            c.pick(ui, "gif width", tr("Ширина", "Width"), &[(320, "320 px"), (480, "480 px"), (640, "640 px"), (800, "800 px")], &mut self.gif_width);
-            c.pick(ui, "gif fps", tr("Частота кадров", "Frame rate"), &[(10, "10 FPS"), (15, "15 FPS"), (24, "24 FPS"), (30, "30 FPS")], &mut self.gif_fps);
+            c.pick(ui, "gif width", tr("Ширина", "Width"), &[(320, "320 px"), (480, "480 px"), (640, "640 px"), (800, "800 px"),(960,"960 px")], &mut self.gif_width);
+            c.pick(ui, "gif fps", tr("Частота кадров", "Frame rate"), &[(5,"5 FPS"),(10, "10 FPS"), (12,"12 FPS"),(15, "15 FPS"),(20,"20 FPS"), (24, "24 FPS"), (30, "30 FPS")], &mut self.gif_fps);
             return;
         }
         c.toggle(ui, "limit size", tr("Ограничить размер", "Limit file size"), &mut self.bounded);
@@ -912,8 +912,8 @@ impl Editor {
         let (size, fps) = self.output();
         let shape = self.composition();
         let gif = self.product == Product::Gif;
-        if gif && (seconds > 60. || size.0 as f64 * size.1 as f64 * fps * seconds > 210_000_000.) {
-            s.complain(tr("Для GIF сократите фрагмент или уменьшите ширину и частоту кадров.", "Shorten the GIF or lower width and frame rate."));
+        if gif && (seconds > 60. || u64::from(size.0)*u64::from(size.1)>8_847_360) {
+            s.complain(tr("Для GIF оставьте до 60 секунд или уменьшите размер кадра.", "Trim the GIF to 60 seconds or reduce its dimensions."));
             return;
         }
         let (library, clips) = (s.library.clips.clone(), s.c.output.folder.clone());

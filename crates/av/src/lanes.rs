@@ -12,6 +12,10 @@ unsafe extern "system" {
     fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
 }
 
+pub(crate) fn gently(){
+    unsafe{SetThreadPriority(GetCurrentThread(),-1);}
+}
+
 pub(super) fn budget() -> usize {
     thread::available_parallelism().map_or(0, |count| if count.get() <= 2 { 0 } else { (count.get() / 2).min(5) })
 }
@@ -94,9 +98,7 @@ impl Worker {
         let (tx, output) = mpsc::channel();
         let handle = thread::Builder::new().name("RePlay AAC".into()).spawn(move || {
             // THREAD_PRIORITY_BELOW_NORMAL. The recording engine keeps its own priorities.
-            unsafe {
-                SetThreadPriority(GetCurrentThread(), -1);
-            }
+            gently();
             while let Ok(values) = rx.recv() {
                 let mut packets = Vec::with_capacity(2);
                 let keep = |p: Out<'_>| packets.push((p.pts, p.data.to_vec()));

@@ -229,3 +229,52 @@ fn two_moving_insets_reuse_frames_at_different_times_without_changing_the_backgr
     assert!(gif_edited(&[part],&failed,(320,180),12,Shape::Bars,&effects,&mut |_|true).is_err());
     assert!(!failed.exists());
 }
+
+#[test]
+fn long_gifs_coalesce_holds_keep_their_clock_and_cancel_cleanly(){
+    let dir=std::env::temp_dir().join(format!("replay-tutorial-{}-gif-{}",std::process::id(),replay_core::files::unix_ms()));
+    std::fs::create_dir(&dir).unwrap();
+    let fixture=Fixture(dir);
+    let (path,_)=scene(&fixture.0);
+    let parts=vec![Part{path:path.clone(),from:0.,to:3.,speed:1.};4];
+    let gif=fixture.0.join("twelve.gif");
+    let mut effects=Effects::default();
+    // Boundaries deliberately fall both inside and across palette batches.
+    effects.layers.push(Layer{
+        video:None,from:3.75,to:9.2,path:Default::default(),
+        stamp:Stamp::new(Bitmap::solid([0,0,255,255]),[0.1,0.2,0.22,0.5]),
+        fade:0.,animation:Animation::Still,
+    });
+    let mut last=0.;
+    let bytes=gif_edited(&parts,&gif,(400,224),24,Shape::Bars,&effects,&mut |p|{
+        assert!(p>=last && p<=1.);
+        last=p;
+        true
+    }).unwrap();
+    assert_eq!(last,1.);
+    assert!(bytes<100_000,"{bytes} bytes for a mostly stationary background");
+    let animation=inset::Video::open(gif.clone()).unwrap();
+    assert!((animation.duration-12.).abs()<0.01);
+    let mut frames=inset::Frames::default();
+    let mut sky=None;
+    for time in [0.,2.7,3.6,3.85,5.95,7.,9.1,9.3,11.7,13.]{
+        let request=inset::Request{time:animation.source_time(time),layer:0,stamp:0,video:animation.clone(),bounds:(400,224)};
+        let list=frames.decode(&[request],&mut ||true).unwrap().unwrap();
+        let bgra=|x:usize,y:usize|{let n=(400*y+x)*4;list[0].pixels[n..n+4].to_vec()};
+        let bg=bgra(330,126);
+        if let Some(ref old)=sky{assert_eq!(&bg,old,"background changed at {time}")}
+        sky=Some(bg);
+        let patch=bgra(76,110);
+        assert_eq!(patch[2]>180 && patch[0]<50,(3.75..9.2).contains(&time),"{patch:?} at {time}");
+    }
+    let files=||std::fs::read_dir(&fixture.0).unwrap().count();
+    let before=files();
+    for threshold in [0.15,0.78,0.9999]{
+        let file=fixture.0.join("aborted.gif");
+        assert!(gif_edited(&parts,&file,(320,180),15,Shape::Bars,&effects,&mut|p|p<threshold).is_err());
+        assert!(!file.exists());
+        assert_eq!(files(),before);
+    }
+    assert!(gif_edited(&parts,&gif,(160,90),12,Shape::Bars,&effects,&mut |_|true).is_err());
+    assert_eq!(gif.metadata().unwrap().len(),bytes);
+}

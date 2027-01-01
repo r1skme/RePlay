@@ -152,7 +152,6 @@ library! { Av:
         fn avcodec_send_packet(c: Ctx, p: *const AVPacket) -> c_int;
         fn avcodec_receive_frame(c: Ctx, f: *mut AVFrame) -> c_int;
         fn avcodec_flush_buffers(c: Ctx);
-        fn avcodec_parameters_from_context(p: *mut AVCodecParameters, c: *const AVCodecContext) -> c_int;
         fn avcodec_parameters_to_context(c: Ctx, p: *const AVCodecParameters) -> c_int;
         fn avcodec_parameters_copy(to: *mut AVCodecParameters, from: *const AVCodecParameters) -> c_int;
         fn avcodec_get_hw_config(c: *const AVCodec, index: c_int) -> *const AVCodecHWConfig;
