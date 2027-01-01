@@ -200,6 +200,8 @@ pub fn action_name(a: Action) -> &'static str {
         Action::ShotPin => tr("Закрепить область поверх окон", "Pin region on top"),
         Action::ShotText => tr("Текст с экрана", "Read text on screen"),
         Action::ShotScroll => tr("Снимок с прокруткой", "Scrolling capture"),
+        Action::ShotRuler => tr("Экранная линейка","Screen ruler"),
+        Action::ShotColour => tr("Палитра с экрана","Screen colour picker"),
         Action::ShotTimer => tr("Снимок экрана через 3 секунды", "Screen capture after 3 seconds"),
         Action::Mic => tr("Выключить микрофон", "Mute the microphone"),
         Action::Share => tr("Последний клип для Discord", "Last clip for Discord"),
@@ -897,7 +899,7 @@ impl Settings {
         if f.button(
             id("shot hotkeys", 0),
             tr("Комбинации клавиш", "Keyboard shortcuts"),
-            tr("Назначьте клавиши для снимка окна, всех экранов или последней области.", "Set shortcuts for a window, all monitors or the last region."),
+            tr("Назначьте клавиши для линейки, палитры, снимка окна или последней области.", "Set shortcuts for the ruler, colour picker, a window or the last region."),
             tr("Настроить", "Configure"),
         ) {
             s.go = Some(Go::Settings(Section::Keys));

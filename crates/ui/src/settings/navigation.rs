@@ -75,6 +75,7 @@ fn matches(query: &str) -> Vec<Hit> {
     entry(Sound, "gate", false, "Шум микрофона", "Microphone noise", "фильтр шумоподавление mic noise gate");
     entry(Sound, "sound codec", true, "Аудиокодек и качество", "Audio codec and quality", "звук аудио битрейт aac wav lossless flac pcm кбит");
     entry(Shots, "shot action", false, "Действие после снимка", "After capture", "скриншот editor редактор сохранить папка буфер обмена clipboard copy sharex");
+    entry(Shots, "shot hotkeys",false,"Линейка, палитра и снимки","Ruler, colour and screenshot tools","hex контраст пипетка цвет rgb ruler contrast picker scrolling прокрутка qr ocr горячие клавиши снимок");
     entry(Shots, "shot format", false, "Формат скриншота и курсор", "Screenshot format and cursor", "jpeg jpg png снимок картинка указатель");
     entry(Files, "folder", false, "Папка записей и скриншотов", "Save location", "сохранить путь файлы папка клипы каталог видео записи folder path clips");
     entry(Files, "container", false, "Формат видео", "Video file format", "контейнер mp4 mkv mov");

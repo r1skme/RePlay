@@ -270,6 +270,8 @@ impl Control {
                     Action::ShotMarkup=>Command::Capture{mode:ShotMode::Markup,delay_ms:0},
                     Action::ShotPin=>Command::Capture{mode:ShotMode::Pin,delay_ms:0},
                     Action::ShotText=>Command::Capture{mode:ShotMode::Text,delay_ms:0},
+                    Action::ShotRuler=>Command::Capture{mode:ShotMode::Ruler,delay_ms:0},
+                    Action::ShotColour=>Command::Capture{mode:ShotMode::Colour,delay_ms:0},
                     Action::ShotScroll=>Command::Capture{mode:ShotMode::Scroll,delay_ms:0},
                     Action::ShotTimer=>if self.shot_timer.is_some(){Command::CancelCapture}else{Command::Capture{mode:ShotMode::Default,delay_ms:3000}},
                     Action::Mic => Command::Mic,
@@ -817,6 +819,8 @@ impl Control {
                 ShotMode::Pin=>Some("--region-pin"),
                 ShotMode::Text=>Some("--region-text"),
                 ShotMode::Scroll=>Some("--region-scroll"),
+                ShotMode::Ruler=>Some("--ruler"),
+                ShotMode::Colour=>Some("--colour"),
                 _ if c.shots.annotate=>Some("--markup"),
                 _=>None
             };

@@ -7,6 +7,7 @@ pub mod clips;
 pub mod editor;
 pub mod home;
 pub mod images;
+pub mod inspect;
 pub mod library;
 pub mod link;
 pub mod player;

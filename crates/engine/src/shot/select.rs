@@ -90,7 +90,7 @@ fn all(cursor: bool) -> Result<(Shot, (i32, i32)), String> {
 }
 
 pub fn is_region(mode: ShotMode) -> bool {
-    matches!(mode, ShotMode::Area | ShotMode::Markup | ShotMode::Text | ShotMode::Pin | ShotMode::Scroll)
+    matches!(mode, ShotMode::Area | ShotMode::Markup | ShotMode::Text | ShotMode::Pin | ShotMode::Scroll | ShotMode::Ruler | ShotMode::Colour)
 }
 
 pub fn capture(mode: ShotMode, game: Option<Wanted>, previous: Option<Selection>, cursor: bool) -> Result<(Shot, (i32, i32)), String> {

@@ -73,6 +73,8 @@ fn frame_pipe_and_window_handoff() {
         ("--region", "RePlayRegion", None, ""),
         ("--markup", "RePlayAnnotate", None, ""),
         ("--pin", "RePlayPinned", None, ""),
+        ("--colour", "RePlayInspector", None, ""),
+        ("--ruler", "RePlayInspector", None, ""),
     ] {
         let mut child = Task(
             Command::new(env!("CARGO_BIN_EXE_replay"))

@@ -272,6 +272,8 @@ impl Home {
                 tr("Все мониторы", "All monitors"),
                 tr("Закрепить поверх окон", "Pin on top"),
                 tr("Снимок с прокруткой", "Scrolling capture"),
+                tr("Экранная линейка","Screen ruler"),
+                tr("Палитра с экрана","Screen colour picker"),
                 "-",
                 tr("Открыть изображение…", "Open image…"),
                 tr("Создать QR-код", "Create QR code"),
@@ -280,11 +282,11 @@ impl Home {
             ui.open_menu(menu, more, labels.iter().map(|t| t.to_string()).collect(), usize::MAX);
         }
         match ui.chosen(menu) {
-            Some(n @ 0..=3) => self.capture(s, [ShotMode::Again, ShotMode::All, ShotMode::Pin, ShotMode::Scroll][n]),
-            Some(5) => {
+            Some(n @ 0..=5) => self.capture(s, [ShotMode::Again, ShotMode::All, ShotMode::Pin, ShotMode::Scroll,ShotMode::Ruler,ShotMode::Colour][n]),
+            Some(7) => {
                 let (waker, path) = (s.waker, s.c.output.folder.clone());
                 s.aside(
-                    move || settings::pick_path(waker.handle(), &path, false, &[(tr("Изображения", "Images"), "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff")]),
+                    move || settings::pick_path(waker.handle(), &path, false, &[(tr("Изображения", "Images"), "*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.webp")]),
                     |_, choice| {
                         if let Some(path) = choice {
                             crate::annotate::launch(&path);
@@ -292,8 +294,8 @@ impl Home {
                     },
                 );
             }
-            Some(6) => (s.launch)(&["--qr".into()]),
-            Some(7) => s.go = Some(Go::Settings(Section::Shots)),
+            Some(8) => (s.launch)(&["--qr".into()]),
+            Some(9) => s.go = Some(Go::Settings(Section::Shots)),
             _ => {}
         }
     }
