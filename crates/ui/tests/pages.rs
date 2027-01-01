@@ -756,3 +756,46 @@ fn large_library_costs(){
         stage.frame(&mut m);
     }));
 }
+
+#[test]
+fn multi_file_import_is_cancellable_and_transactional(){
+    let p=clips("batch");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let files:Vec<_>=m.s.library.list().iter().map(|c|c.path.clone()).collect();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![files[0].clone()]));
+    ready(&mut stage,&mut m);
+    stage.key(&mut m,VK_D,true);
+    let before=m.editor.parts().to_vec();
+    assert_eq!(before.len(),2);
+    for cancelled in [true,false]{
+        let mut paths=files.clone();
+        if !cancelled{
+            let invalid=p.root.join("broken.mp4");
+            std::fs::write(&invalid,b"invalid").unwrap();
+            paths.push(invalid);
+        }
+        m.s.go=Some(replay_ui::app::Go::Edit(paths));
+        stage.frame(&mut m);
+        assert!(matches!(m.s.dialog,Some(Dialog::Loading(_))));
+        if cancelled{stage.key(&mut m,VK_ESCAPE,false);}
+        until(&mut stage,&mut m,"finished checking clips",|m|m.s.dialog.is_none());
+        assert_eq!(m.editor.parts(),before);
+    }
+    stage.key(&mut m,VK_Z,true);
+    assert_eq!(m.editor.parts().len(),1);
+    m.s.go=Some(replay_ui::app::Go::Edit(files.clone()));
+    stage.frame(&mut m);
+    assert!(matches!(m.s.dialog,Some(Dialog::Loading(_))));
+    until(&mut stage,&mut m,"load clips",|m|m.s.dialog.is_none());
+    ready(&mut stage,&mut m);
+    assert_eq!(m.editor.parts().iter().map(|p|p.path.clone()).collect::<Vec<_>>(),files);
+    stage.key(&mut m,VK_S,true);
+    let path=std::fs::read_dir(files[0].parent().unwrap()).unwrap().flatten().map(|v|v.path()).find(|v|v.to_string_lossy().ends_with(".replay.json")).unwrap();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![files[1].clone()]));
+    ready(&mut stage,&mut m);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![path]));
+    stage.frame(&mut m);
+    assert!(matches!(m.s.dialog,Some(Dialog::Loading(_))));
+    until(&mut stage,&mut m,"load project",|m|m.s.dialog.is_none());
+    assert_eq!(m.editor.parts().iter().map(|p|p.path.clone()).collect::<Vec<_>>(),files);
+}

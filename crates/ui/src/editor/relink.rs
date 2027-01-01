@@ -105,12 +105,10 @@ impl Relink {
         }
         let mut doc = self.document.clone();
         doc.montage.map_sources(|p| self.choices.get(p).cloned().unwrap_or_else(|| p.into()));
-        if let Err(e) = editor.open_document(s, &self.file, doc) {
+        if let Err(e) = editor.open_document(s, &self.file, doc,true) {
             self.choices.remove(&key);
             return Err(e);
         }
-        editor.draft.new_assembly();
-        s.say(tr("Файлы найдены. Ctrl+S сохранит новые пути.", "Files linked. Press Ctrl+S to save the new paths."));
         Ok(true)
     }
 

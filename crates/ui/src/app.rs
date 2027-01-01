@@ -48,6 +48,7 @@ pub enum Dialog {
     Welcome,
     CloseJobs,
     Relink(Box<crate::editor::Relink>),
+    Loading(Box<crate::editor::Loading>),
     Source{next:config::Target, saving:Option<i64>, error:Option<String>},
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
@@ -389,6 +390,12 @@ impl Main {
         let Some(mut d) = self.s.dialog.take() else { return };
         ui.enabled = free;
         let area = ui.c.area();
+        if let Dialog::Loading(task)=&mut d && task.early(){
+            if task.panel(ui,&mut self.s,&mut self.editor,area,area){
+                self.s.dialog=Some(d);
+            }
+            return;
+        }
         ui.c.fill(rect(0.0, 0.0, area.w, area.h), 0.0, hex(0x000000).fade(if ui.t.dark { 0.55 } else { 0.35 }));
         let t = ui.t;
         let (w, h) = match &d {
@@ -396,6 +403,7 @@ impl Main {
             Dialog::Rename { .. } => (440.0, 172.0),
             Dialog::Notes{..}=>(540.,310.),
             Dialog::Welcome => (540.0, 372.0),
+            Dialog::Loading(_)=>(454.,164.),
             Dialog::Relink(_)=>(558.,252.),
             Dialog::CloseJobs => (584., 201.),
             Dialog::Source{..}=>(592.,218.),
@@ -410,6 +418,7 @@ impl Main {
         let mut keep = !(ui.i.key(VK_ESCAPE) && free);
         let line = rect(inner.x, r.bottom() - 58.0, inner.w, 34.0);
         match &mut d {
+            Dialog::Loading(task)=>keep=task.panel(ui,&mut self.s,&mut self.editor,inner,line),
             Dialog::Relink(relink)=>keep=relink.panel(ui,&mut self.s,&mut self.editor,inner,line),
             Dialog::Ask { title, text, button, danger, act } => {
                 ui.c.text(rect(inner.x, inner.y, inner.w, 24.0), title, Style::Heading, t.text, Align::Left);

@@ -163,7 +163,7 @@ pub(super) fn default_mixer(info:&Info)->(Vec<f32>,Vec<bool>){
     }
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
+pub(super) fn modified(path: &Path) -> Option<SystemTime> {
     path.metadata().ok()?.modified().ok()
 }
 
@@ -222,7 +222,7 @@ impl Editor {
         }
     }
 
-    fn restore(&mut self, state: Snapshot, t: f64) {
+    pub(super) fn restore(&mut self, state: Snapshot, t: f64) {
         self.lane_drag = None;
         self.drag = None;
         self.frozen = None;
@@ -374,34 +374,7 @@ impl Editor {
             s.library.catalog.resolve(&path)
         });
         if Relink::ask(s,path,&doc)?{self.pause();return Ok(());}
-        self.open_document(s,path,doc)
-    }
-
-    fn open_document(&mut self,s:&mut Shared,path:&Path,mut doc:Document)->Result<(),String>{
-        let problem = || tr("Не удалось прочитать проект RePlay", "Unable to read RePlay project").to_string();
-        let sources = doc.montage.validate()?;
-        let mut images = HashMap::new();
-        for g in &doc.montage.graphics {
-            if let Some(path) = &g.image
-                && !images.contains_key(path)
-            {
-                if images.len() >= assets::PICTURES {
-                    return Err(assets::limit());
-                }
-                images.insert(path.clone(), assets::picture(path)?);
-            }
-        }
-        self.open_sources(s, sources, false);
-        self.images = images;
-        if doc.montage.parts.iter().any(|part| !self.infos.contains_key(&part.path)) {
-            return Err(problem());
-        }
-        let position = doc.position.clamp(0., length(&doc.montage.parts));
-        self.restore(doc.montage, position);
-        self.loaded_project = modified(path);
-        self.project = Some(path.to_owned());
-        self.begin_draft(Some(path));
-        Ok(())
+        self.open_document(s,path,doc,false)
     }
 }
 
@@ -431,33 +404,21 @@ impl Snapshot {
         }
     }
 
-    fn validate(&mut self) -> Result<Vec<PathBuf>, String> {
+    pub(super) fn validate(&mut self,infos:&HashMap<PathBuf,Arc<Info>>) -> Result<(), String> {
         let invalid = || tr("Неверные параметры проекта", "Invalid project settings").to_string();
         if self.parts.is_empty() || self.parts.len() > 4096 || self.graphics.len() > 128 || self.styles.len() > 256 {
             return Err(invalid());
         }
-        let mut sources = Vec::new();
-        let mut infos = HashMap::new();
+        let mut sources=std::collections::HashSet::new();
         for part in &mut self.parts {
             let path = &part.path;
             if crate::library::kind_of(path) != Some(crate::library::Kind::Video) || !(0.25..=8.).contains(&part.speed) {
                 return Err(invalid());
             }
-            if !infos.contains_key(path) {
-                if sources.len() > 255 {
-                    return Err(invalid());
-                }
-                let info = replay_av::Reader::open(path)
-                    .map_err(|_| {
-                        format!("{} · {}", tr("Не найден исходный клип", "Source unavailable"), path.file_name().unwrap_or_default().to_string_lossy())
-                    })?
-                    .info()
-                    .clone();
-                if info.width < 2 || info.height < 2 || info.seconds <= 0. {
-                    return Err(invalid());
-                }
-                sources.push(path.clone());
-                let (initial,routing)=default_mixer(&info);
+            if sources.insert(path.clone()){
+                if sources.len()>256{return Err(invalid());}
+                let info=infos.get(path).ok_or_else(invalid)?;
+                let (initial,routing)=default_mixer(info);
                 let known=self.volumes.contains_key(path);
                 let levels = self.volumes.entry(path.clone()).or_insert_with(|| initial.clone());
                 if levels.len() != initial.len() {
@@ -473,7 +434,6 @@ impl Snapshot {
                 for v in levels {
                     *v = v.clamp(0., 2.);
                 }
-                infos.insert(path.clone(), info);
             }
             part.to = part.to.min(infos[path].seconds);
             if part.from < 0. || part.to <= part.from {
@@ -529,6 +489,6 @@ impl Snapshot {
         self.limit = self.limit.clamp(1, 4096);
         self.gif_width = self.gif_width.clamp(160, 960);
         self.gif_fps = self.gif_fps.clamp(5, 30);
-        Ok(sources)
+        Ok(())
     }
 }

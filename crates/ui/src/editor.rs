@@ -8,6 +8,8 @@ use crate::player::{Cmd, Mix, Player, length, locate};
 mod assets;
 mod inspector;
 mod lanes;
+mod loading;
+pub use loading::Loading;
 mod placement;
 mod preview;
 mod project;
@@ -247,15 +249,10 @@ impl Editor {
             }
             return;
         }
-        self.open_sources(s, files, best);
-        self.send(0.0);
-        self.begin_draft(None);
-        if best || self.parts.len() > 1 {
-            self.draft.new_assembly();
-        }
+        if let Err(e)=self.open_media(s,files,best){s.complain(e);}
     }
 
-    fn open_sources(&mut self, s: &mut Shared, files: Vec<PathBuf>, best: bool) {
+    fn open_sources(&mut self,s:&mut Shared,out:loading::Prepared){
         self.pause();
         self.parts.clear();
         self.peaks.clear();
@@ -295,15 +292,16 @@ impl Editor {
         self.blur = false;
         self.place = 0.5;
         self.limit = s.c.share.limit_mb;
-        let mut list = Vec::new();
-        for f in files {
-            match self.look(&f) {
-                Ok(i) if best => list.extend(around_markers(&i)),
-                Ok(i) => list.push(whole(&i)),
-                Err(e) => s.complain(format!("{}: {e}", f.file_name().unwrap_or_default().to_string_lossy())),
-            }
+        self.suggestions.clear();
+        self.parts=out.parts;
+        self.infos=out.infos;
+        self.images=out.images;
+        self.effects.guides=out.guides;
+        for (path,info) in &self.infos{
+            let (levels,routing)=default_mixer(info);
+            self.volumes.insert(path.clone(),levels);
+            self.included.insert(path.clone(),routing);
         }
-        self.parts = list;
         if let Some(part) = self.parts.first() {
             self.container = project::container_of(&part.path);
             if self.infos.get(&part.path).is_some_and(|info| mixed(info)) {
@@ -313,26 +311,6 @@ impl Editor {
                 self.panel = Panel::Zoom;
             }
         }
-    }
-
-    fn look(&mut self, path: &Path) -> Result<Arc<Info>, String> {
-        if let Some(i) = self.infos.get(path) {
-            return Ok(i.clone());
-        }
-        let info = Arc::new(replay_av::Reader::open(path).map_err(|e| e.to_string())?.info().clone());
-        if info.width == 0 || info.seconds <= 0.0 {
-            return Err(tr("В этом файле нет видео", "There is no video in this file").into());
-        }
-        let (volumes,routing)=default_mixer(&info);
-        self.volumes.insert(path.into(),volumes);
-        self.included.insert(path.into(),routing);
-        if guide::sidecar(path).is_file()
-            && let Ok(track) = guide::Track::read(path)
-        {
-            self.effects.guides.insert(path.into(), Guide { track: Arc::new(track), style: Default::default() });
-        }
-        self.infos.insert(path.into(), info.clone());
-        Ok(info)
     }
 
     fn mix(&self) -> Arc<Mix> {
