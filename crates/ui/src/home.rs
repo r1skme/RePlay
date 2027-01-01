@@ -334,7 +334,10 @@ fn studio(ui: &mut Ui, s: &mut Shared, status: Option<&Status>, mut area: Rect) 
             "GPU"
         };
         let bitrate = if st.mbps > 0. { format!("  ·  {:.0} {}", st.mbps, tr("Мбит/с", "Mbit/s")) } else { String::new() };
-        format!("{} × {}  ·  {} FPS  ·  {codec} {device}{bitrate}", st.width, st.height, st.fps)
+        let rate=if st.requested_fps>st.fps {
+            format!("{} → {} FPS",st.requested_fps,st.fps)
+        }else{format!("{} FPS",st.fps)};
+        format!("{} × {}  ·  {rate}  ·  {codec} {device}{bitrate}", st.width, st.height)
     } else if !st.unavailable.is_empty() {
         tr("Подключите его или выберите другой источник в настройках видео", "Reconnect it or select another source in Video").into()
     } else if st.waiting {

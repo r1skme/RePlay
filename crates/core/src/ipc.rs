@@ -94,6 +94,10 @@ pub struct Status {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    /// The configured frame rate before any live overload protection.
+    pub requested_fps: u32,
+    /// Repeated slots are normal for a static screen or a slower display.
+    pub repeated: u64,
     /// New pictures in the last second.
     pub fresh: f32,
     /// Since the start: pictures that were lost because the PC was too slow.

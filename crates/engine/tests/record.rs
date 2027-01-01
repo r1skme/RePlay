@@ -169,3 +169,55 @@ fn a_crash_leaves_the_replay_on_the_drive() {
     drop((store, events));
     drop(_cleanup);
 }
+
+#[test]
+#[ignore = "requires explicit desktop capture permission and a local interactive session"]
+fn overload_preserves_the_take_and_its_audio_clock() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let _alone=ALONE.lock().unwrap_or_else(|e|e.into_inner());
+    let home=home("overload");
+    let _cleanup=cleanup::Owned(home.clone());
+    let mut c=config(&home);
+    c.video.fps=60;
+    c.video.constant=true;
+    let (tx,rx)=channel();
+    let mut store=Store::start(move|e| drop(tx.send(e)));
+    store.send.send(Msg::Ring(Some(plan(&c,5_000_000)))).unwrap();
+    store.send.send(Msg::Record(Record{title:"Load".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
+    let mut s=Session::start(&c,Wanted::Screen(main_monitor()),"",0,store.send.clone(),Default::default()).unwrap();
+    // Inject only the pressure signal. Do not artificially saturate the GPU
+    // or require a particular encoder model to exercise the rate switch.
+    std::thread::sleep(Duration::from_millis(550));
+    s.stats.lost.fetch_add(16,Relaxed);
+    std::thread::sleep(Duration::from_millis(1100));
+    let reduced=s.stats.sampling.load(Relaxed);
+    assert!((5..60).contains(&reduced));
+    store.send.send(Msg::Marker("After".into())).unwrap();
+    std::thread::sleep(Duration::from_millis(1750));
+    s.stop();
+    store.send.send(Msg::StopRecord).unwrap();
+    store.stop();
+    let Event::Recorded{path,seconds,..}=wait(&rx) else {panic!("recording missing")};
+    assert!(rx.try_recv().is_err(),"a rate adjustment must not create a second file");
+    let pts=pictures(&path);
+    assert!(pts.windows(2).all(|t| t[1]>t[0]));
+    assert!(pts.iter().filter(|&&t|t<0.85).count()>=45);
+    let late=pts.iter().filter(|&&t|(1.75..2.75).contains(&t)).count() as i64;
+    assert!((late-reduced as i64).abs()<=2,"{late} frames vs target {reduced}");
+    let mut reader=Reader::open(&path).unwrap();
+    let (when,caption)=reader.info().chapters.last().unwrap();
+    assert_eq!(caption,"After");
+    assert!((1.40..1.9).contains(when),"{when}");
+    let audio=reader.info().sound.first().unwrap().stream;
+    let mut last=0.;
+    let mut keys=vec![];
+    while let Some(p)=reader.read().unwrap(){
+        if p.stream==audio {last=p.time;}
+        if p.stream==0 && p.key {keys.push(p.time);}
+    }
+    let video=*pts.last().unwrap();
+    println!("60 -> {reduced} FPS: {seconds:.3} s, video ends {video:.3}, audio {last:.3}, IDRs {keys:?}");
+    assert!((3.1..3.7).contains(&seconds));
+    assert!((video-last).abs()<0.08);
+    assert!(keys.len()>=3 && keys.windows(2).all(|ts|ts[1]-ts[0]<1.12));
+}

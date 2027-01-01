@@ -197,7 +197,11 @@ pub fn programs() -> Vec<(u32, u32, String)> {
 
 /// The first process of a program, above all its helpers. 0 when it does not run.
 pub fn find_process(names: &[&str]) -> u32 {
-    let all = programs();
+    root_process(&programs(),names)
+}
+
+/// Share one process snapshot between simultaneous track refreshes.
+pub(crate) fn root_process(all:&[(u32,u32,String)],names:&[&str])->u32 {
     for name in names.iter().filter(|n| !n.is_empty()) {
         let own: Vec<_> = all.iter().filter(|p| p.2 == *name).collect();
         if let Some(root) = own.iter().find(|p| !own.iter().any(|o| o.0 == p.1)) {

@@ -454,11 +454,11 @@ impl Settings {
             );
         }
         let methods =
-            named(&[(Method::Auto, tr("Автоматически", "Automatic")), (Method::Wgc, "Windows Graphics Capture"), (Method::Duplication, "Desktop Duplication")]);
+            named(&[(Method::Auto, tr("Автоматически", "Automatic")), (Method::Wgc, "Windows Capture · WGC"), (Method::Duplication, "Desktop Duplication · DXGI")]);
         f.pick(
             id("method", 0),
             tr("Способ захвата", "Capture method"),
-            tr("Меняйте, только если картинка чёрная или замирает.", "Only change it when the picture is black or stands still."),
+            tr("Если курсор дёргается при записи экрана, выберите DXGI. Для окон используется WGC.", "If the desktop pointer stutters, try DXGI. Window capture uses WGC."),
             &methods,
             &mut v.method,
         );
@@ -1195,6 +1195,10 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
         );
         fact(f, tr("Захват", "Filming"), &format!("{} · {}×{}", st.source, st.width, st.height));
         fact(f, tr("Новых кадров в секунду", "New pictures per second"), &format!("{:.0} {} {}", st.fresh, tr("из", "of"), st.fps));
+        if st.requested_fps>st.fps{
+            fact(f,tr("Защита от перегрузки","Overload protection"),&format!("{} → {} FPS",st.requested_fps,st.fps));
+        }
+        fact(f,tr("Повторённых кадров","Repeated frames"),&st.repeated.to_string());
         fact(f, tr("Потеряно кадров", "Frames lost"), &format!("{} {} {}", st.lost, tr("из", "of"), st.total));
     }
     if let Some(d) = devices {

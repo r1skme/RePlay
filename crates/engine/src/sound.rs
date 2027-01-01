@@ -136,6 +136,12 @@ impl Timeline {
         }
     }
 
+    /// No more samples can arrive for this interval. At shutdown one silent
+    /// endpoint must not discard the last 100–200 ms of every other track.
+    fn through(&mut self,now:i64,out:&mut Vec<f32>){
+        self.silence(self.at(now)-self.written,out);
+    }
+
     /// Real sound is here within 200 ms. What is missing after that is silence.
     pub fn idle(&mut self, now: i64, out: &mut Vec<f32>) {
         let behind = self.at(now) - self.written;
@@ -270,11 +276,15 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
     let mut ear = Ear::default();
     let mut wait = Vec::with_capacity(inputs.len()+1);
     wait.push(stop.0);
+    // Open sources on the first pass. Waiting for the first 100 ms timeout
+    // loses the beginning of a short recording.
+    let mut first=true;
     loop {
         wait.truncate(1);
         wait.extend(inputs.iter().filter_map(|i| i.device.as_ref()?.event.as_ref().map(|e| e.0)));
         // Ordinary devices keep a second of sound, so ten looks a second are plenty.
-        let stopped = unsafe { WaitForMultipleObjects(&wait, false, 100) }.0 == 0;
+        let timeout=if std::mem::take(&mut first){0}else{100};
+        let stopped = unsafe { WaitForMultipleObjects(&wait, false, timeout) }.0 == 0;
         let t = now();
         let gate = {
             // Never hold a lock while talking to a device or a codec.
@@ -289,16 +299,17 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
             }
             selected.mic_gate
         };
+        let processes=std::cell::OnceCell::new();
         for (n,i) in inputs.iter_mut().enumerate() {
             if levels[n].is_some() {
-                i.listen(t, live);
+                i.listen(t, live,&processes,stopped);
             } else {
                 // Release muted endpoints too. No queued speech may reappear
                 // after unmuting or be written into the isolated track.
                 i.device=None;
                 i.next_look=0;
                 i.ready.fill(0.);
-                i.timeline.idle(t,&mut i.ready);
+                i.timeline.through(t,&mut i.ready);
             }
         }
         let common = inputs.iter().map(|i| i.ready.len()).min().unwrap_or(0);
@@ -366,12 +377,13 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
     }
 }
 
+type Processes=std::cell::OnceCell<Vec<(u32,u32,String)>>;
 impl Input {
-    fn listen(&mut self, t: i64, live: &Live) {
-        if t >= self.next_look {
+    fn listen(&mut self, t: i64, live: &Live, processes:&Processes,stopped:bool) {
+        if !stopped && t >= self.next_look {
             // Follows the user to another headset, and a program to its next start.
             self.next_look = t + 2 * SECOND;
-            if let Err(e) = self.find(live) {
+            if let Err(e) = self.find(live,processes) {
                 self.device = None;
                 let text = if e.message().is_empty() { format!("{:#010x}", e.code().0) } else { e.message() };
                 if text != self.last_error {
@@ -387,18 +399,22 @@ impl Input {
             self.device = None;
             self.next_look = t + SECOND / 2;
         }
-        self.timeline.idle(t, &mut self.ready);
+        if stopped || self.device.is_none() {
+            self.timeline.through(t,&mut self.ready);
+        } else {
+            self.timeline.idle(t, &mut self.ready);
+        }
     }
 
-    fn find(&mut self, live: &Live) -> Result<()> {
+    fn find(&mut self, live: &Live,processes:&Processes) -> Result<()> {
         if std::env::var_os("REPLAY_TEST_SILENT").is_some() {
             // Feed silence using the regular timeline. Do not activate a capture endpoint.
             return Ok(());
         }
         let process = match self.track.source {
             Source::Game => Some(live.game.load(Ordering::Relaxed)),
-            Source::Chat => Some(game::find_process(game::CHATS)),
-            Source::App => Some(game::find_process(&[self.track.app.to_lowercase().as_str()])),
+            Source::Chat => Some(game::root_process(processes.get_or_init(game::programs),game::CHATS)),
+            Source::App => Some(game::root_process(processes.get_or_init(game::programs),&[self.track.app.to_lowercase().as_str()])),
             _ => None,
         };
         if let Some(process) = process {
@@ -559,6 +575,23 @@ impl Drop for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_input_cannot_truncate_the_end_of_another_track() {
+        let mut silent=Timeline::new(0);
+        let mut voice=Timeline::new(0);
+        let (mut a,mut b)=(Vec::new(),Vec::new());
+        for n in 0..97{
+            let t=(n+1)*SECOND/100;
+            silent.idle(t,&mut a);
+            voice.push(n*SECOND/100,t,&[0.375;960],&mut b);
+        }
+        assert!(b.len()>a.len());
+        for _ in 0..2 {silent.through(97*SECOND/100,&mut a);}
+        assert_eq!(a.len(),b.len());
+        assert_eq!(b.last(),Some(&0.375));
+        assert!(a.iter().all(|&s|s==0.));
+    }
 
     const MS: i64 = SECOND / 1000;
 

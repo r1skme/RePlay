@@ -1,5 +1,6 @@
 //! Films: one thread takes pictures, one feeds the encoder, one listens.
 
+mod rate;
 use crate::capture::{Got, Options, Signal, Source, Wanted};
 use crate::gpu::{Converter, Gpu, now};
 use crate::sound::{self, Live};
@@ -17,6 +18,8 @@ use std::thread::JoinHandle;
 #[derive(Default, Debug)]
 pub struct Stats {
     force_keyframe: AtomicBool,
+    pub sampling: AtomicU32,
+    pub saturated: AtomicBool,
     pub fresh: AtomicU64,
     pub repeated: AtomicU64,
     pub lost: AtomicU64,
@@ -180,6 +183,8 @@ impl Session {
         let _ = store.send(Msg::Start);
         let stop = Arc::new(Signal::new(true).map_err(text("event"))?);
         let stats = Arc::new(Stats::default());
+        stats.sampling.store(v.fps,Ordering::Relaxed);
+        let hz=crate::gpu::info(wanted.monitor()).map_or(0,|(_,name,_)|crate::gpu::refresh_of(&name));
         let end = Arc::new(Mutex::new(None));
         let start = now();
         let began = files::unix_ms();
@@ -195,7 +200,7 @@ impl Session {
             }
         };
         let guide = v.guide.then(|| crate::cursor::Guide::new(wanted,size,v.fit == Fit::Stretch));
-        let film = Film { live:live.clone(),guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
+        let film = Film { rate:rate::Rate::new(start,v.fps,hz), live:live.clone(),guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
         let (s, done) = (stop.clone(), finish(&end, &stop));
         threads.push(spawn("film", move || {
             let _coordinates=crate::gpu::physical_pixels();
@@ -254,6 +259,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<JoinHandle<
 }
 
 struct Film {
+    rate:rate::Rate,
     live: Arc<Live>,
     guide: Option<crate::cursor::Guide>,
     source: Source,
@@ -274,14 +280,13 @@ struct Film {
 impl Film {
     fn run(mut self, stop: &Signal) -> Option<End> {
         // A tutorial needs samples even while the desktop is still.
-        let patience = patience(self.constant,self.guide.is_some(),self.options.fps);
+        let mut grace = patience(self.constant,self.guide.is_some(),self.options.fps);
         let (mut second, mut fresh, mut bytes) = (now() + SECOND, 0u64, 0u64);
-        let (mut window, mut lost, mut total) = (now() + 5 * SECOND, 0u64, 0u64);
         loop {
             if stop.is_set() {
                 return None;
             }
-            let until = self.pacer.deadline(patience);
+            let until = self.pacer.deadline(grace);
             let result = match self.source.wait(self.pacer.earliest(), until, stop) {
                 Ok(Got::New(t)) => match self.pacer.offer(t) {
                     Take::Early if self.source.keeps() => {
@@ -301,7 +306,7 @@ impl Film {
                 Ok(Got::Nothing) => {
                     let t = now();
                     if self.pacer.gap(t) { return Some(End::Changed); }
-                    let mut slots = self.pacer.fill(t, patience);
+                    let mut slots = self.pacer.fill(t, grace);
                     if !self.constant && !slots.is_empty() {
                         slots = slots.end - 1..slots.end;
                     }
@@ -334,14 +339,16 @@ impl Film {
                 self.stats.rate.store(((f - fresh) as f64 * 10.0 / passed) as u32, Ordering::Relaxed);
                 self.stats.mbits.store(((b - bytes) as f64 * 8e-5 / passed) as u32, Ordering::Relaxed);
                 (second, fresh, bytes) = (t + SECOND, f, b);
-            }
-            if t >= window {
                 let (l, n) = (self.stats.lost.load(Ordering::Relaxed), self.stats.total.load(Ordering::Relaxed));
-                if (l - lost) * 10 > n - total && n - total > 50 {
-                    log!("{} of {} pictures were lost in five seconds.", l - lost, n - total);
-                    return Some(End::Slow);
+                if let Some(rate)=self.rate.observe(&mut self.pacer,n,l,passed){
+                    if rate==0 {
+                        self.stats.saturated.store(true,Ordering::Relaxed);
+                    }else{
+                        log!("Encoder saturation ({l} of {n} dropped), adjusting capture to {rate} FPS in the existing time base.");
+                        grace=patience(self.constant,self.guide.is_some(),rate as f64);
+                        self.stats.sampling.store(rate,Ordering::Relaxed);
+                    }
                 }
-                (window, lost, total) = (t + 5 * SECOND, l, n);
             }
         }
     }
@@ -396,6 +403,7 @@ impl Film {
     }
 
     fn send(&self, picture: Frame, slot: i64) {
+        let slot=self.rate.pts(&self.pacer,slot);
         self.stats.total.fetch_add(1, Ordering::Relaxed);
         // Waiting here would only make the next pictures late too.
         let pointer = self.guide.as_ref().map(|g| {
@@ -414,6 +422,8 @@ impl Film {
 fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, start: i64, store: &Sender<Msg>, stats: &Stats) -> replay_av::Result<()> {
     let mut format = Some(format);
     let mut first = true;
+    let mut previous_key=0;
+    let max_distance=(encoder.wish.fps.0 as f64/encoder.wish.fps.1.max(1) as f64*encoder.wish.gop as f64).round().max(1.) as i64;
     type Points = std::collections::VecDeque<(i64,replay_core::guide::Point)>;
     let mut pointers = Points::new();
     let mut packets = Vec::with_capacity(4);
@@ -434,7 +444,9 @@ fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, sta
         Ok::<(), replay_av::Error>(())
     };
     for job in receive {
-        let key = stats.force_keyframe.swap(false, Ordering::AcqRel) || first;
+        // Sparse or rate-limited frames keep seeking intervals short as well.
+        let key = stats.force_keyframe.swap(false, Ordering::AcqRel) || first || job.slot-previous_key>=max_distance;
+        if key {previous_key=job.slot;}
         match encoder.send(&job.picture, job.slot, key) {
             Ok(()) => {}
             Err(e) if e.is_again() => {

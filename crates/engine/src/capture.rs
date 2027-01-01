@@ -152,6 +152,14 @@ pub struct Source {
 /// A way to film that shows nothing for this long after its start never will.
 const SILENT: i64 = SECOND * 3 / 2;
 
+// WGC may switch a high-refresh desktop to a composited pointer even if
+// cursor capture has been excluded. A monitor with the pointer included
+// can use Desktop Duplication directly. WGC is still the first choice for
+// isolated windows and cursor-free footage (including editable guides).
+fn prefer_duplication(wanted:Wanted, options:&Options)->bool{
+    matches!(wanted,Wanted::Screen(_)) && (options.method==Method::Duplication || options.method==Method::Auto && options.cursor)
+}
+
 impl Source {
     pub fn open(gpu: &Gpu, wanted: Wanted, options: &Options) -> Result<Self> {
         let kind = Self::choose(gpu, wanted, options)?;
@@ -167,7 +175,7 @@ impl Source {
 
     fn choose(gpu: &Gpu, wanted: Wanted, options: &Options) -> Result<Kind> {
         let duplicate = |why: &str| Self::duplicate(gpu, wanted, options, why);
-        if options.method == Method::Duplication
+        if prefer_duplication(wanted,options)
             && let Ok(s) = duplicate("")
         {
             return Ok(s);
@@ -255,7 +263,7 @@ impl Source {
         (p.2, p.3)
     }
 }
-/// Windows.Graphics.Capture. Keep the system pointer on its hardware plane.
+/// Windows.Graphics.Capture with an optional independent GPU pointer overlay.
 pub struct Graphics {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -303,8 +311,8 @@ impl Graphics {
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format, 3, size)?;
             let session = pool.CreateCaptureSession(&item)?;
             let border = session.SetIsBorderRequired(false).is_err();
-            // WGC cursor inclusion can switch the desktop to a software cursor,
-            // especially noticeable on high-refresh monitors. Draw it on our GPU pass.
+            // Request a clean frame. Draw the pointer on our GPU pass so it
+            // can keep moving over an otherwise completely static desktop.
             let overlay = match session.SetIsCursorCaptureEnabled(false) {
                 Ok(()) if options.cursor => Some(Box::new(crate::cursor::Overlay::new(gpu, wanted, options.fps))),
                 Err(e) if !options.cursor => return Err(e),
@@ -632,6 +640,23 @@ impl Drop for Duplicate {
 mod tests {
     use super::*;
     use crate::gpu::main_monitor;
+
+    #[test]
+    fn auto_keeps_the_desktop_pointer_independent(){
+        let screen=Wanted::Screen(HMONITOR::default());
+        let window=Wanted::Window(HWND::default());
+        for method in [Method::Auto,Method::Wgc,Method::Duplication]{
+            for cursor in [false,true]{
+                let options=Options{method,cursor,fps:60.,hdr:true};
+                assert!(!prefer_duplication(window,&options));
+                assert_eq!(prefer_duplication(screen,&options), match method{
+                    Method::Auto=>cursor,
+                    Method::Wgc=>false,
+                    Method::Duplication=>true,
+                });
+            }
+        }
+    }
 
     #[test]
     fn capture_clock_accounts_for_refresh_quantization() {

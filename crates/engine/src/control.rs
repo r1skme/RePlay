@@ -420,8 +420,21 @@ impl Control {
 
     fn check_session(&mut self, t: i64) {
         let Some(s) = &self.session else { return };
-        match s.ended() {
+        // A manual take must stay in one file. Its sampler has already
+        // slowed down in-place. A more invasive size change may wait.
+        let saturated=s.stats.saturated.load(Relaxed);
+        match s.ended().or_else(||(saturated && !self.recording && self.easier<5).then_some(End::Slow)) {
             None => {
+                let actual=s.stats.sampling.load(Relaxed);
+                if actual<s.about.fps && !self.slow_told{
+                    self.slow_told=true;
+                    let text=if i18n::is_russian(){
+                        format!("Захват снижен до {actual} кадр/с. Настройки сохранены без изменений.")
+                    }else{
+                        format!("Capturing at {actual} FPS. Your saved settings are unchanged.")
+                    };
+                    self.notice(Mark::Info,tr("Кодировщик перегружен","Encoder overloaded"),&text,None);
+                }
                 if s.stats.fresh.load(Relaxed) > 300 && self.failures > 0 {
                     self.failures = 0;
                 }
@@ -500,6 +513,7 @@ impl Control {
     fn end_session(&mut self) {
         if let Some(mut s) = self.session.take() {
             s.stop();
+            if self.easier==0 { self.slow_told=false; }
             crate::full_speed(false);
         }
     }
@@ -906,7 +920,9 @@ impl Control {
         if let Some(x) = &self.session {
             let a = &x.about;
             (s.source, s.encoder, s.hardware) = (a.source.clone(), a.encoder.clone(), a.hardware);
-            (s.width, s.height, s.fps) = (a.width, a.height, a.fps);
+            (s.width, s.height, s.fps) = (a.width, a.height, x.stats.sampling.load(Relaxed));
+            s.requested_fps=self.c.video.fps;
+            s.repeated=x.stats.repeated.load(Relaxed);
             s.fresh = x.stats.rate.load(Relaxed) as f32 / 10.0;
             s.mbps = x.stats.mbits.load(Relaxed) as f32 / 10.0;
             s.lost = x.stats.lost.load(Relaxed);
