@@ -157,6 +157,7 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
             "размер измерить пиксель линейка замер расстояние ширина высота ruler measure pixels",
         ),
         (ShotMode::Colour, Action::ShotColour, '\u{ef3c}', "Палитра с экрана", "Screen colour picker", "пипетка цвет контраст hex rgb hsl color palette"),
+        (ShotMode::Gif, Action::ShotGif, '\u{e714}', "Записать GIF с экрана", "Record screen GIF", "гиф анимация запись области gif animated capture"),
         (ShotMode::Scroll, Action::ShotScroll, '\u{e74b}', "Снимок с прокруткой", "Scrolling capture", "длинный скриншот страница прокрутка scroll"),
         (ShotMode::Pin, Action::ShotPin, '\u{e718}', "Закрепить область поверх окон", "Pin a region on top", "поверх окон картинка pin always top"),
         (ShotMode::Window, Action::ShotWindow, '\u{e737}', "Снимок активного окна", "Capture active window", "скриншот окно приложение"),
@@ -164,7 +165,7 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
         (ShotMode::Screen, Action::Shot, '\u{e7f4}', "Снимок экрана", "Capture screen", "скриншот screenshot"),
         (ShotMode::Again, Action::ShotRepeat, '\u{e777}', "Повторить последнюю область", "Repeat last region", "снова фрагмент область скриншот"),
     ] {
-        let group = if matches!(mode, ShotMode::Colour | ShotMode::Ruler) { tool } else { shot };
+        let group = if matches!(mode, ShotMode::Colour | ShotMode::Ruler | ShotMode::Gif) { tool } else { shot };
         add(Task::Capture(mode), g, ru, en, tags, &key(a, group));
     }
     add(Task::Qr, '\u{ed14}', "Создать QR-код", "Create QR code", "код генератор ссылка qr barcode", tool);

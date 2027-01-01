@@ -153,9 +153,10 @@ impl App for Region {
             (ShotMode::Markup, VK_E, tr("E  Редактор", "E  Edit")),
             (ShotMode::Pin, VK_P, tr("P  Закрепить", "P  Pin")),
             (ShotMode::Text, VK_T, tr("T  Текст", "T  Text")),
+            (ShotMode::Gif, VK_G, "G  GIF"),
             (ShotMode::Scroll, VK_W, tr("W  Прокрутка", "W  Scroll")),
         ];
-        let w = 682.0f32.min(all.w - 12.);
+        let w = 754.0f32.min(all.w - 12.);
         let b = rect((all.w - w) / 2., if self.above { 20. } else { all.h - 100. }, w, 78.);
         let toolbar = self.from.is_none() && all.h > 150. && all.w > 480.;
         let f = (w - 16.) / actions.len() as f32;
@@ -324,6 +325,7 @@ pub fn run(s: Shot, origin: (i32, i32), title: String, mode: ShotMode) -> Result
         None => Ok(()),
         Some(Chosen { mode: ShotMode::Pin, shot, .. }) => crate::annotate::pin(shot),
         Some(Chosen { mode: ShotMode::Text, shot, .. }) => crate::annotate::recognize(shot, title),
+        Some(Chosen { mode: ShotMode::Gif, selection, .. }) => crate::movie::run(selection, title),
         Some(Chosen { mode: ShotMode::Scroll, shot, selection }) => crate::scroll::run(shot, selection, title),
         Some(Chosen { shot, .. }) => crate::annotate::run(shot, title),
     }

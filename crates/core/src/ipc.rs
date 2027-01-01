@@ -22,7 +22,7 @@ pub fn pipe_name() -> String {
 /// Only explicit screenshot commands can capture other displays or the focused window.
 #[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
 #[serde(rename_all = "snake_case")]
-pub enum ShotMode { Default, Screen, Window, All, Area, Again, Markup, Pin, Text, Scroll, Ruler, Colour }
+pub enum ShotMode { Default, Screen, Window, All, Area, Again, Markup, Pin, Text, Scroll, Gif, Ruler, Colour }
 
 #[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
 pub struct Selection {

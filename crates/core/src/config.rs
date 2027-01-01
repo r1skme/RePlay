@@ -401,6 +401,7 @@ choices!(Action {
     ShotPin,
     ShotText,
     ShotScroll,
+    ShotGif,
     ShotRuler,
     ShotColour,
     ShotTimer,
@@ -434,7 +435,7 @@ impl Action {
             Action::Marker => (CTRL, 11),
             Action::Shot => (CTRL, 12),
             Action::ShotRegion => (CTRL | SHIFT, 12),
-            Action::Open|Action::ShotWindow|Action::ShotAll|Action::ShotRepeat|Action::ShotMarkup|Action::ShotPin|Action::ShotText|Action::ShotScroll|Action::ShotRuler|Action::ShotColour|Action::ShotTimer => return None,
+            Action::Open|Action::ShotWindow|Action::ShotAll|Action::ShotRepeat|Action::ShotMarkup|Action::ShotPin|Action::ShotText|Action::ShotScroll|Action::ShotGif|Action::ShotRuler|Action::ShotColour|Action::ShotTimer => return None,
         };
         Some(Key { mods, code: 0x6F + f })
     }

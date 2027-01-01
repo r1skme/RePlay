@@ -1,6 +1,7 @@
 //! Screenshots: one picture of a screen, in the right colours even when the screen is HDR.
 
 mod select;
+pub mod movie;
 pub mod stitch;
 pub use select::{again, capture, is_region};
 
@@ -97,10 +98,14 @@ pub fn keep_art(s:&mut Shot,c:&Config,title:&str)->std::io::Result<Option<PathBu
     store(s,c,title,true)
 }
 
+pub fn folder(c:&Config,title:&str)->PathBuf{
+    if c.shots.subfolder {c.output.folder.join("Screenshots")} else if c.output.by_game { c.output.folder.join(files::clean(title)) } else { c.output.folder.clone() }
+}
+
 fn store(s:&mut Shot,c:&Config,title:&str,alpha:bool)->std::io::Result<Option<PathBuf>>{
     let mut path = None;
     if c.shots.save || !c.shots.clipboard {
-        let folder = if c.shots.subfolder {c.output.folder.join("Screenshots")} else if c.output.by_game { c.output.folder.join(files::clean(title)) } else { c.output.folder.clone() };
+        let folder = folder(c,title);
         let extension = if c.shots.format == ShotFormat::Jpg { "jpg" } else { "png" };
         let p = files::new_path(&folder, title, extension)?;
         let pending = files::Pending::new(&p)?;

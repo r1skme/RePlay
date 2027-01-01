@@ -982,6 +982,7 @@ unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) ->
 
 #[path="animated.rs"]
 mod animated;
+pub use animated::GifWriter;
 
 /// A compact animation for short clips.
 pub fn gif(parts:&[Part],to:&Path,width:u32,fps:u32,progress:Progress)->Result<u64>{

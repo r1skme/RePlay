@@ -29,6 +29,8 @@ const ALPHA_PIN: u32 = WM_APP + 26;
 pub trait App {
     fn frame(&mut self, ui: &mut Ui);
     fn theme(&self) -> Theme;
+    /// A selection in physical desktop coordinates has become stale.
+    fn desktop_lost(&mut self) {}
     /// False keeps the window open.
     fn closing(&mut self) -> bool {
         true
@@ -729,6 +731,13 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
                 return LRESULT(0);
+            }
+            WM_DISPLAYCHANGE | WM_WTSSESSION_CHANGE | WM_POWERBROADCAST
+                if message==WM_DISPLAYCHANGE
+                    || (message==WM_POWERBROADCAST && w.0 as u32==PBT_APMSUSPEND)
+                    || (message==WM_WTSSESSION_CHANGE && matches!(w.0 as u32,WTS_SESSION_LOCK|WTS_CONSOLE_DISCONNECT|WTS_REMOTE_DISCONNECT))=>{
+                with(|win|{win.dirty=true;win.app.desktop_lost();});
+                return DefWindowProcW(h,message,w,l);
             }
             WM_CLOSE => {
                 // Reentrant close while a native dialog owns the UI must

@@ -30,7 +30,7 @@ fn changed() -> String {
     tr("Мониторы изменились. Выделите область заново.", "Display layout changed. Select the region again.").into()
 }
 
-fn selected(s: &Selection) -> Result<HMONITOR, String> {
+pub(super) fn selected(s: &Selection) -> Result<HMONITOR, String> {
     if !s.valid() {
         return Err(changed());
     }
@@ -90,7 +90,7 @@ fn all(cursor: bool) -> Result<(Shot, (i32, i32)), String> {
 }
 
 pub fn is_region(mode: ShotMode) -> bool {
-    matches!(mode, ShotMode::Area | ShotMode::Markup | ShotMode::Text | ShotMode::Pin | ShotMode::Scroll | ShotMode::Ruler | ShotMode::Colour)
+    matches!(mode, ShotMode::Area | ShotMode::Markup | ShotMode::Text | ShotMode::Pin | ShotMode::Scroll | ShotMode::Gif | ShotMode::Ruler | ShotMode::Colour)
 }
 
 pub fn capture(mode: ShotMode, game: Option<Wanted>, previous: Option<Selection>, cursor: bool) -> Result<(Shot, (i32, i32)), String> {

@@ -11,6 +11,8 @@ use std::thread::{self,JoinHandle};
 
 const PIXELS:usize=7_500_000;
 type Cells=Vec<Cell<'static>>;
+/// Each raw sample carries its final duration in centiseconds.
+type Samples=Vec<(Frame,u16)>;
 
 fn fail(e:impl std::fmt::Display)->Error{Error::new(format!("GIF · {e}"))}
 fn delay(n:u64,fps:u32)->u16{
@@ -29,9 +31,11 @@ impl Drop for Session{
     fn drop(&mut self){unsafe{(self.filters.avfilter_graph_free)(&mut self.graph)}}
 }
 impl Session{
-    fn open(w:u32,h:u32,fps:u32)->Result<Self>{
+    fn open(w:u32,h:u32,fps:u32,packed:bool)->Result<Self>{
         let filters=filters()?;
-        let about=format!("video_size={w}x{h}:pix_fmt=nv12:time_base=1/{fps}:pixel_aspect=1/1:colorspace=bt709:range=tv");
+        let format=if packed{"bgra"}else{"nv12"};
+        let range=if packed{"pc"}else{"tv"};
+        let about=format!("video_size={w}x{h}:pix_fmt={format}:time_base=1/{fps}:pixel_aspect=1/1:colorspace=bt709:range={range}");
         let chain="format=rgb24,split[a][b];[a]palettegen=stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle";
         let (graph,from,to)=unsafe{graph(filters,(c"buffer",&about),c"buffersink",chain)}?;
         Ok(Self{filters,graph,from,to})
@@ -121,13 +125,23 @@ impl Indexed{
 }
 
 /// Across palettes an unchanged background may quantize to a different
-/// colour. Compare composed NV12 pixels at the boundary and carry exact
+/// colour. Compare composed pixels at the boundary and carry exact
 /// old colours using GIF transparency. Moving content must always refresh.
 fn unchanged(before:&Frame,after:&Frame,size:(u32,u32))->Vec<u8>{
     let (w,h)=(size.0 as usize,size.1 as usize);
     let mut keep=vec![0;w*h];
     let (a,b)=(before.get(),after.get());
-    // Both frames are our own NV12 allocations with even visible dimensions.
+    // Both formats come from Frame::picture allocations of the same size.
+    if a.format==AV_PIX_FMT_BGRA {
+        for y in 0..h{
+            let row=|pic:&AVFrame|unsafe{std::slice::from_raw_parts(pic.data[0].add(y*pic.linesize[0]as usize),w*4)};
+            for (x,(old,new)) in row(a).chunks_exact(4).zip(row(b).chunks_exact(4)).enumerate(){
+                keep[y*w+x]=u8::from(old[..3]==new[..3]);
+            }
+        }
+        return keep;
+    }
+    // Both frames are now our own NV12 allocations with even visible dimensions.
     for y in 0..h{
         let (a_y,b_y,a_uv,b_uv)=unsafe{
             (std::slice::from_raw_parts(a.data[0].add(y*a.linesize[0]as usize),w),
@@ -146,11 +160,14 @@ fn unchanged(before:&Frame,after:&Frame,size:(u32,u32))->Vec<u8>{
     keep
 }
 
-fn compress(frames:Vec<Frame>,before:Option<Frame>,size:(u32,u32),start:u64,fps:u32,stop:&AtomicBool)->Result<Cells>{
-    let mut session=Session::open(size.0,size.1,fps)?;
+fn compress(frames:Samples,before:Option<Frame>,size:(u32,u32),fps:u32,stop:&AtomicBool)->Result<Cells>{
+    let first=&frames[0].0;
+    let mut session=Session::open(size.0,size.1,fps,first.get().format==AV_PIX_FMT_BGRA)?;
     let expected=frames.len();
-    let keep=before.map(|a|unchanged(&a,&frames[0],size));
-    for (n,mut frame) in frames.into_iter().enumerate(){
+    let keep=before.map(|a|unchanged(&a,first,size));
+    let mut times=Vec::with_capacity(expected);
+    for (n,(mut frame,ticks)) in frames.into_iter().enumerate(){
+        times.push(ticks);
         if stop.load(Ordering::Relaxed){return Err(stopped())}
         frame.get_mut().pts=n as i64;
         session.feed(Some(&frame))?;
@@ -161,7 +178,7 @@ fn compress(frames:Vec<Frame>,before:Option<Frame>,size:(u32,u32),start:u64,fps:
     let mut count=0;
     while let Some(picture)=session.read(size)?{
         if stop.load(Ordering::Relaxed){return Err(stopped())}
-        let ticks=delay(start+count as u64,fps);
+        let ticks=*times.get(count).ok_or_else(||Error::new("extra GIF frame"))?;
         if count==0 && let Some(mask)=&keep{
             let indices=picture.indices.iter().zip(mask).map(|(&index,&preserve)|if preserve==0{index^1}else{index}).collect();
             previous=Some(Indexed{colors:picture.colors.clone(),indices,transparent:picture.transparent});
@@ -196,12 +213,12 @@ impl Drop for Task{
 }
 
 impl Task{
-    fn start(frames:Vec<Frame>,before:Option<Frame>,size:(u32,u32),start:u64,fps:u32)->Result<Self>{
+    fn start(frames:Samples,before:Option<Frame>,size:(u32,u32),fps:u32)->Result<Self>{
         let stop:Arc<AtomicBool>=Default::default();
         let flag=stop.clone();
         let job=thread::Builder::new().name("GIF encoder".into()).spawn(move||{
             soundtrack::gently();
-            compress(frames,before,size,start,fps,&flag)
+            compress(frames,before,size,fps,&flag)
         })?;
         Ok(Self{stop,job:Some(job)})
     }
@@ -235,6 +252,85 @@ impl Output{
         let mut out=writer.into_inner().map_err(fail)?;
         out.flush()?;
         Ok(out.get_ref().metadata()?.len())
+    }
+}
+
+/// A short, silent screen capture. Only the scaled rectangle is passed
+/// here. Gaps in the clock hold the previous image, so a slow readback
+/// never speeds up the result. Dropping the writer cancels the file.
+pub struct GifWriter{
+    size:(u32,u32),
+    fps:u32,
+    last:Option<(u32,Frame)>,
+    batch:Samples,
+    edge:Option<Frame>,
+    task:Option<Task>,
+    output:Output,
+    // Close the encoder first, even when a worker is cancelled.
+    pending:Pending,
+}
+
+impl GifWriter{
+    pub fn new(to:&Path,size:(u32,u32),fps:u32)->Result<Self>{
+        if !(2..=1280).contains(&size.0) || !(2..=1280).contains(&size.1) || !(1..=30).contains(&fps){
+            return Err(Error::new("invalid GIF capture settings"))
+        }
+        filters()?;
+        Ok(Self{
+            size,fps,last:None,batch:vec![],edge:None,task:None,
+            output:Output{writer:None,colors:vec![]},pending:Pending::new(to)?,
+        })
+    }
+    fn flush(&mut self)->Result<()>{
+        if let Some(job)=self.task.take(){
+            self.output.write(self.pending.path(),self.size,job)?;
+        }
+        if let Some((pic,_))=self.batch.last(){
+            let boundary=self.edge.replace(pic.clone());
+            self.task=Some(Task::start(std::mem::take(&mut self.batch),boundary,self.size,self.fps)?);
+        }
+        Ok(())
+    }
+    fn hold(&mut self,until:u32)->Result<()>{
+        if until>60*self.fps || self.last.as_ref().is_some_and(|(from,_)|*from>=until){
+            return Err(Error::new("invalid GIF capture time"));
+        }
+        if let Some((start,frame))=self.last.take(){
+            let time=|n:u32|(100*n+self.fps/2)/self.fps;
+            self.batch.push((frame,(time(until)-time(start))as u16));
+            if self.batch.len()>=(PIXELS/(self.size.0*self.size.1)as usize).clamp(1,self.fps as usize*2){
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+    /// A top-down, tightly packed BGRA frame, numbered from the first
+    /// visible frame. Alpha is ignored for all screen captures.
+    pub fn push(&mut self,slot:u32,bgra:&[u8])->Result<()>{
+        let (w,h)=self.size;
+        let row=w as usize*4;
+        if bgra.len()!=row*h as usize || slot>=60*self.fps || (self.last.is_none() && slot!=0){
+            return Err(Error::new("invalid GIF capture sample"))
+        }
+        self.hold(slot)?;
+        let mut picture=Frame::picture(w as i32,h as i32,AV_PIX_FMT_BGRA)?;
+        let f=picture.get_mut();
+        (f.colorspace,f.color_range)=(AVCOL_SPC_BT709,AVCOL_RANGE_JPEG);
+        for (y,line) in bgra.chunks_exact(row).enumerate(){
+            unsafe{std::ptr::copy_nonoverlapping(line.as_ptr(),f.data[0].add(y*f.linesize[0]as usize),row);}
+        }
+        self.last=Some((slot,picture));
+        Ok(())
+    }
+    pub fn finish(mut self,slots:u32)->Result<u64>{
+        self.hold(slots)?;
+        self.flush()?;
+        if let Some(job)=self.task.take(){
+            self.output.write(self.pending.path(),self.size,job)?;
+        }
+        let bytes=self.output.finish()?;
+        self.pending.publish()?;
+        Ok(bytes)
     }
 }
 
@@ -282,16 +378,15 @@ pub(super) fn render(parts:&[Part],to:&Path,size:(u32,u32),fps:u32,shape:Shape,e
             scene.paint(&mut small);
             let s=small.get_mut();
             (s.colorspace,s.color_range)=(AVCOL_SPC_BT709,AVCOL_RANGE_MPEG);
-            frames.push(small);
+            frames.push((small,delay(slot,fps)));
             slot+=1;
             if frames.len()as u64==chunk || slot==count{
                 if tasks.len()>=workers && let Some((job,until))=tasks.pop_front(){
                     output.write(pending.path(),size,job)?;
                     written=until;
                 }
-                let start=slot-frames.len()as u64;
-                let next=frames.last().cloned();
-                let task=Task::start(std::mem::take(&mut frames),boundary,size,start,fps)?;
+                let next=frames.last().map(|(pic,_)|pic.clone());
+                let task=Task::start(std::mem::take(&mut frames),boundary,size,fps)?;
                 boundary=next;
                 tasks.push_back((task,slot));
             }
@@ -315,6 +410,48 @@ pub(super) fn render(parts:&[Part],to:&Path,size:(u32,u32),fps:u32,shape:Shape,e
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn screen_samples_keep_exact_time_and_only_publish_after_stop(){
+        let folder=std::env::temp_dir().join(format!("gif-live-{}-{}",std::process::id(),replay_core::files::unix_ms()));
+        std::fs::create_dir(&folder).unwrap();
+        let path=folder.join("показ.gif");
+        let (w,h)=(129,71);
+        let red=[0u8,0,252,255].repeat((w*h)as usize);
+        let blue=[251u8,0,0,0].repeat((w*h)as usize);
+        let open=||GifWriter::new(&path,(w,h),12).unwrap();
+        {
+            let mut cancelled=open();
+            assert!(cancelled.push(0,&red[..24]).is_err());
+            assert!(cancelled.push(5,&red).is_err());
+            for n in 0..54{cancelled.push(n,&red).unwrap();}
+            assert!(!path.exists());
+        }
+        assert_eq!(folder.read_dir().unwrap().count(),0);
+        let mut gif=open();
+        gif.push(0,&red).unwrap();
+        assert!(gif.push(0,&blue).is_err());
+        for n in 17..73{
+            gif.push(n,if n<64{&blue}else{&red}).unwrap();
+        }
+        gif.finish(79).unwrap();
+        let mut opt=::gif::DecodeOptions::new();
+        opt.set_color_output(::gif::ColorOutput::RGBA);
+        let mut reader=opt.read_info(File::open(&path).unwrap()).unwrap();
+        let mut t=0u16;
+        let mut seen=vec![];
+        while let Some(frame)=reader.read_next_frame().unwrap(){
+            if frame.buffer[3]!=0{
+                seen.push((t,frame.buffer[0]>frame.buffer[2]));
+            }
+            t+=frame.delay;
+        }
+        assert_eq!(seen,vec![(0,true),(142,false),(533,true)]);
+        assert_eq!(t,658);
+        drop(reader);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir(folder).unwrap();
+    }
     #[test]
     fn rounding_never_accumulates_over_a_minute(){
         for rate in [5,10,12,15,20,24,25,30,60]{

@@ -123,13 +123,30 @@ fn a_whole_evening() {
     let staged=status();
     assert!(staged.pending_settings && staged.recording && staged.total>=before);
     assert_eq!(staged.fps,30);
+    // A separate GIF must not restart the encoder or change the ring.
+    let gif_path=home.join("alongside.gif");
+    let selection={
+        let _pixels=replay_engine::gpu::physical_pixels();
+        let (r,_,_)=replay_engine::gpu::info(replay_engine::gpu::main_monitor()).unwrap();
+        Selection{origin:(r.left,r.top),size:(monitor.width,monitor.height),area:(13,11,641,361)}
+    };
+    let mut gif=replay_engine::shot::movie::Capture::start(
+        replay_engine::shot::movie::Settings{selection,longest:480,fps:12,seconds:1,cursor:true},
+        gif_path.clone(),||{}).unwrap();
     std::thread::sleep(Duration::from_millis(1500));
+    let other=status();
+    assert!(other.recording && other.replay && other.total>before && other.pending_settings && other.fps==30);
+    println!("GIF concurrent · primary {} frames, {} lost · GIF {} slots",other.total-before,other.lost,gif.slots());
     assert_eq!(ask(&Command::Pause).unwrap(), Answer::Done);
     assert!(status().paused);
     assert_eq!(ask(&Command::Pause).unwrap(), Answer::Done);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
     let done=until("the recording", 5, |s| s.clips == 3);
+    let saved=gif.poll().expect("GIF stopped automatically").unwrap().unwrap();
+    assert_eq!(saved.slots,12);
+    assert_eq!(saved.path,gif_path);
+    std::fs::remove_file(&gif_path).unwrap();
     assert_eq!(done.fps,24);
     assert!(!done.pending_settings);
 

@@ -492,16 +492,20 @@ pub fn launch(path: &Path) {
     unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(path), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
 }
 
-pub fn reveal(s: &mut Shared, path: &Path) {
-    let path = path.to_path_buf();
-    s.aside(
-        move || unsafe {
-            let list = ILCreateFromPathW(&HSTRING::from(path.as_path()));
+pub(crate) fn show_in_folder(path:&Path){
+    unsafe{
+            let list = ILCreateFromPathW(&HSTRING::from(path));
             if !list.is_null() {
                 let _ = SHOpenFolderAndSelectItems(list, None, 0);
                 ILFree(Some(list));
             }
-        },
+    }
+}
+
+pub fn reveal(s: &mut Shared, path: &Path) {
+    let path = path.to_path_buf();
+    s.aside(
+        move || show_in_folder(&path),
         |_, _| {},
     );
 }

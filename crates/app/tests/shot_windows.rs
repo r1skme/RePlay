@@ -69,6 +69,7 @@ fn frame_pipe_and_window_handoff() {
         ("--region", "RePlayRegion", Some(VK_E), "RePlayAnnotate"),
         ("--region", "RePlayRegion", Some(VK_P), "RePlayPinned"),
         ("--region", "RePlayRegion", Some(VK_W), "RePlayScroll"),
+        ("--region", "RePlayRegion", Some(VK_G), "RePlayGif"),
         ("--region", "RePlayRegion", Some(VK_T), "RePlayAnnotate"),
         ("--region", "RePlayRegion", None, ""),
         ("--markup", "RePlayAnnotate", None, ""),
@@ -118,7 +119,7 @@ fn frame_pipe_and_window_handoff() {
         assert!(child.0.wait().unwrap().success());
     }
     if root.is_dir() {
-        assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|p| matches!(p.path().extension().and_then(|s| s.to_str()), Some("raw" | "png" | "jpg"))));
+        assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|p| matches!(p.path().extension().and_then(|s| s.to_str()), Some("raw" | "png" | "jpg" | "gif"))));
     }
 }
 

@@ -274,6 +274,7 @@ impl Home {
                 tr("Снимок с прокруткой", "Scrolling capture"),
                 tr("Экранная линейка","Screen ruler"),
                 tr("Палитра с экрана","Screen colour picker"),
+                tr("Записать GIF с экрана","Record screen GIF"),
                 "-",
                 tr("Открыть изображение…", "Open image…"),
                 tr("Коллаж, сравнение и размер…","Combine, compare, resize…"),
@@ -283,11 +284,11 @@ impl Home {
             ui.open_menu(menu, more, labels.iter().map(|t| t.to_string()).collect(), usize::MAX);
         }
         match ui.chosen(menu) {
-            Some(n @ 0..=5) => self.capture(s, [ShotMode::Again, ShotMode::All, ShotMode::Pin, ShotMode::Scroll,ShotMode::Ruler,ShotMode::Colour][n]),
-            Some(7) => open_image(s),
-            Some(8) => crate::app::find::choose_files(s,true),
-            Some(9) => (s.launch)(&["--qr".into()]),
-            Some(10) => s.go = Some(Go::Settings(Section::Shots)),
+            Some(n @ 0..=6) => self.capture(s, [ShotMode::Again, ShotMode::All, ShotMode::Pin, ShotMode::Scroll,ShotMode::Ruler,ShotMode::Colour,ShotMode::Gif][n]),
+            Some(8) => open_image(s),
+            Some(9) => crate::app::find::choose_files(s,true),
+            Some(10) => (s.launch)(&["--qr".into()]),
+            Some(11) => s.go = Some(Go::Settings(Section::Shots)),
             _ => {}
         }
     }

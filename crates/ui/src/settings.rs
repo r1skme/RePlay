@@ -200,6 +200,7 @@ pub fn action_name(a: Action) -> &'static str {
         Action::ShotMarkup => tr("Область с разметкой", "Capture and annotate"),
         Action::ShotPin => tr("Закрепить область поверх окон", "Pin region on top"),
         Action::ShotText => tr("Текст с экрана", "Read text on screen"),
+        Action::ShotGif => tr("Запись области в GIF", "Record a GIF region"),
         Action::ShotScroll => tr("Снимок с прокруткой", "Scrolling capture"),
         Action::ShotRuler => tr("Экранная линейка","Screen ruler"),
         Action::ShotColour => tr("Палитра с экрана","Screen colour picker"),
