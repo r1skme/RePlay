@@ -21,7 +21,7 @@ pub(super) fn apply<'a>(s: &'a Shot, marks: &[Mark]) -> Cow<'a, [u8]> {
         }
         let pixels = out.to_mut();
         let stride = s.width as usize;
-        let tile = 3 + m.weight.round() as usize * 3;
+        let tile = 3 + m.weight.round().clamp(1.,12.) as usize * 3;
         match m.tool {
             Tool::Cover => {
                 for v in y..y + h {
@@ -55,15 +55,7 @@ pub(super) fn apply<'a>(s: &'a Shot, marks: &[Mark]) -> Cow<'a, [u8]> {
             Tool::Blur => {
                 // Two separable box passes approximate a Gaussian. No read beyond the selected area.
                 let base = (y * stride + x) * 4;
-                let mut scratch = vec![[0u8; 4]; w.max(h)];
-                for radius in [tile / 2 + 1, tile / 2] {
-                    for j in 0..h {
-                        blur_line(&mut pixels[base + j * stride * 4..], 4, &mut scratch[..w], radius);
-                    }
-                    for i in 0..w {
-                        blur_line(&mut pixels[base + i * 4..], stride * 4, &mut scratch[..h], radius);
-                    }
-                }
+                blur(&mut pixels[base..],stride*4,w,h,tile);
             }
             _ => unreachable!(),
         }
@@ -71,26 +63,120 @@ pub(super) fn apply<'a>(s: &'a Shot, marks: &[Mark]) -> Cow<'a, [u8]> {
     out
 }
 
-fn blur_line(pixels: &mut [u8], step: usize, scratch: &mut [[u8; 4]], radius: usize) {
-    for (i, s) in scratch.iter_mut().enumerate() {
-        s.copy_from_slice(&pixels[i * step..i * step + 4]);
+// Keep a rolling sum over packed 8-bit channels. The largest supported
+// radius is 20, so every channel is bounded by 41 * 255.
+type Sum = [u32;4];
+#[inline]
+fn add(s:&mut Sum,p:&[u8]){
+    for k in 0..4 {s[k]+=p[k] as u32;}
+}
+#[inline]
+fn subtract(s:&mut Sum,p:&[u8]){
+    for k in 0..4 {s[k]-=p[k] as u32;}
+}
+
+#[derive(Clone,Copy)]
+struct Mean {half:u32, factor:u32}
+impl Mean {
+    fn new(count:usize)->Self{
+        let count = count as u32;
+        debug_assert!((1..=41).contains(&count));
+        Self{half:count/2,factor:(1u32<<23).div_ceil(count)}
     }
-    let mut sum = [0i32; 4];
-    let (mut left, mut right) = (0, 0);
-    for i in 0..scratch.len() {
-        while right < (i + radius + 1).min(scratch.len()) {
-            for (s, p) in sum.iter_mut().zip(scratch[right]) {
-                *s += p as i32;
+    #[inline]
+    fn write(self,p:&mut[u8],sum:Sum){
+        // For this range the reciprocal adds <1/41 to the quotient and
+        // the intermediate always fits in u32. Equal to rounded division.
+        for k in 0..4 { p[k]=(((sum[k]+self.half)*self.factor)>>23) as u8; }
+    }
+}
+
+fn blur(pixels:&mut[u8], stride:usize, w:usize, h:usize, tile:usize){
+    let len=w*4;
+    let mut row=vec![0;len];
+    let mut previous=vec![0;len*(tile/2+2)];
+    let mut sums=vec![[0u32;4];w];
+    for r in [tile/2+1,tile/2] {
+        let full=Mean::new(r*2+1);
+        for p in pixels.chunks_mut(stride).take(h) {
+            row.copy_from_slice(&p[..len]);
+            let mut sum=[0u32;4];
+            for px in row.chunks_exact(4).take(r) {add(&mut sum,px);}
+            for (x,result) in p[..len].chunks_exact_mut(4).enumerate() {
+                if x>r {subtract(&mut sum, &row[(x-r-1)*4..]);}
+                if x+r<w {add(&mut sum,&row[(x+r)*4..]);}
+                let norm=if x>=r && x+r<w{full}else{Mean::new((x+r+1).min(w)-x.saturating_sub(r))};
+                norm.write(result,sum);
             }
-            right += 1;
         }
-        while left + radius < i {
-            for (s, p) in sum.iter_mut().zip(scratch[left]) {
-                *s -= p as i32;
+
+        // Vertical pass visits contiguous rows. A small ring holds pixels
+        // overwritten by this pass until they have left the kernel.
+        sums.fill([0;4]);
+        for p in pixels.chunks(stride).take(r.min(h)) {
+            for (s,t) in sums.iter_mut().zip(p.chunks_exact(4)){add(s,t);}
+        }
+        for y in 0..h {
+            let slot=(y%(r+1))*len;
+            let old=&mut previous[slot..slot+len];
+            if y>r {
+                for (s,t) in sums.iter_mut().zip(old.chunks_exact(4)){subtract(s,t);}
             }
-            left += 1;
+            if y+r<h {
+                let next=&pixels[(y+r)*stride..][..len];
+                for (s,t) in sums.iter_mut().zip(next.chunks_exact(4)){add(s,t);}
+            }
+            let p=&mut pixels[y*stride..][..len];
+            old.copy_from_slice(p);
+            let norm=Mean::new((y+r+1).min(h)-y.saturating_sub(r));
+            for (&s,t) in sums.iter().zip(p.chunks_exact_mut(4)){
+                norm.write(t,s);
+            }
         }
-        let n = (right - left) as i32;
-        pixels[i * step..i * step + 4].copy_from_slice(&sum.map(|s| ((s + n / 2) / n) as u8));
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+
+    #[test]
+    fn averages_are_integer_exact(){
+        for n in 1..=41 {
+            let factor=Mean::new(n);
+            for v in 0..=n*255{
+                let mut pixel=[0;4];
+                factor.write(&mut pixel,[v as u32;4]);
+                assert_eq!(pixel,[((v+n/2)/n) as u8;4]);
+            }
+        }
+    }
+    #[test]
+    fn matches_a_reference_blur_in_tiny_and_padded_subregions(){
+        for (w,h) in [(1,2),(7,1),(3,7),(27,31),(47,44)]{
+            for weight in 1..=12 {
+                let tile=3+weight*3;
+                let stride=(w+5)*4;
+                let mut actual:Vec<_>=(0..h*stride).map(|n|((n*n+n*1347)%251)as u8).collect();
+                let mut expected=actual.clone();
+                blur(&mut actual[12..],stride,w,h,tile);
+                for radius in [tile/2+1,tile/2]{
+                    for (step,len,lines,other) in [(4,w,h,stride),(stride,h,w,4)]{
+                        let source=expected.clone();
+                        for i in 0..len {
+                            let (a,b)=(i.saturating_sub(radius),len.min(i+radius+1));
+                            for line in 0..lines {
+                                for k in 0..4{
+                                    let off=12+line*other+k;
+                                    let sum=(a..b).map(|p|source[off+p*step] as usize).sum::<usize>();
+                                    expected[off+i*step]=((sum+(b-a)/2)/(b-a))as u8;
+                                }
+                            }
+                        }
+                    }
+                }
+                assert_eq!(expected,actual);
+            }
+        }
     }
 }
