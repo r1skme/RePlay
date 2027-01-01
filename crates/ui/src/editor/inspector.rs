@@ -116,7 +116,7 @@ impl Editor {
         {
             self.pick_project(s);
         }
-        self.drafts_menu(ui,s,top.take_right(32.),true);
+        self.drafts_menu(ui, s, top.take_right(32.), true);
         let name = self.project.as_ref().unwrap_or(&first.path).file_stem().unwrap_or_default().to_string_lossy();
         ui.text(top.pad(4., 0.), crate::library::without_date(name.trim_end_matches(".replay")), Style::Strong, theme.text);
         let tabs = r.take_top(38.);
@@ -157,7 +157,7 @@ impl Editor {
             Panel::Clip => self.clip_panel(ui, &mut col),
             Panel::Audio => self.audio_panel(ui, &mut col, time),
             Panel::Zoom => self.zoom_panel(ui, &mut col, time),
-            Panel::Layers => self.layer_panel(ui, &mut col, time),
+            Panel::Layers => self.layer_panel(ui, s, &mut col, time),
             Panel::Output => self.output_panel(ui, &mut col),
         }
         self.heights[active] = col.y + 12. + scroll - r.y;
@@ -434,7 +434,15 @@ impl Editor {
         self.player.tell(Cmd::Seek(seconds));
     }
 
-    fn layer_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
+    pub(super) fn duplicate_layer(&mut self) {
+        let i = self.selected_layer;
+        let mut copy = self.graphics[i].clone();
+        copy.centre[1] = if copy.centre[1] > 0.5 { copy.centre[1] - 0.14 } else { copy.centre[1] + 0.14 };
+        self.graphics.insert(i + 1, copy);
+        self.selected_layer = i + 1;
+    }
+
+    fn layer_panel(&mut self, ui: &mut Ui, s: &mut Shared, c: &mut Column, time: f64) {
         use GraphicKind::*;
         let total = length(&self.parts);
         c.label(ui, tr("Добавить на видео", "Add to video"));
@@ -452,14 +460,7 @@ impl Editor {
                 let (kind, name, icon) = choices[n];
                 if ui.button_on(id("insert graphic", n), row.take_left(w), name, Some(icon), Kind::Plain, self.graphics.len() < 128) {
                     let from = time.min((total - 0.3).max(0.));
-                    let text = if kind == Title { tr("Ваш текст", "Your title").into() } else { String::new() };
-                    let (centre, size, colour) = match kind {
-                        Title => ([0.5, 0.82], [0.5, 0.12], 1),
-                        Mask => ([0.5, 0.5], [0.38, 0.14], 0),
-                        Box => ([0.5, 0.5], [0.33, 0.25], 2),
-                        Arrow => ([0.5, 0.5], [0.22, 0.2], 2),
-                    };
-                    self.graphics.push(Graphic { kind, text, colour, centre, size, from, to: if kind == Mask { total } else { (from + 3.).min(total) } });
+                    self.graphics.push(Graphic::new(kind, from, total));
                     self.selected_layer = self.graphics.len() - 1;
                     self.pause_at(from + (total - from).min(0.2));
                 }
@@ -467,26 +468,47 @@ impl Editor {
             }
             c.y += 7.;
         }
+        let mut add = c.row(34.);
+        let width = (add.w - 7.) / 2.;
+        if ui.button_on(
+            id("add picture", 0),
+            add.take_left(width),
+            tr("Картинка", "Image"),
+            Some('\u{EB9F}'),
+            Kind::Plain,
+            self.graphics.len() < assets::MAX_LAYERS,
+        ) {
+            self.pick_asset(s, false, time, None);
+        }
+        add.take_left(7.);
+        if ui.button(id("subtitles", 0), add, tr("Субтитры", "Captions"), Some('\u{E7F0}'), Kind::Plain) {
+            ui.open_menu(
+                id("subtitle options", 0),
+                add,
+                vec![tr("Открыть SRT…", "Import SRT…").into(), tr("Сохранить текст в SRT", "Save titles as SRT").into()],
+                usize::MAX,
+            );
+        }
+        if let Some(n) = ui.chosen(id("subtitle options", 0)) {
+            if n == 0 {
+                self.pick_asset(s, true, time, None);
+            } else {
+                self.save_captions(s);
+            }
+        }
         if self.graphics.is_empty() {
+            c.y += 9.;
             c.note(
                 ui,
                 tr(
-                    "Выберите инструмент, затем перетащите слой на кадре. Оригинал останется без изменений.",
-                    "Choose a tool, then drag the layer on the preview. The source file stays intact.",
+                    "Перетащите на кадр картинку или файл SRT. Перемещайте слои на видео и меняйте длительность на шкале.",
+                    "Drop an image or SRT file onto the preview. Move layers on the picture and trim them on the timeline.",
                 ),
             );
             return;
         }
         c.gap(ui);
-        let names: Vec<_> = self
-            .graphics
-            .iter()
-            .enumerate()
-            .map(|(n, g)| {
-                let label = if g.kind == Title { &g.text } else { choices.iter().find(|a| a.0 == g.kind).unwrap().1 };
-                format!("{}  ·  {label}", n + 1)
-            })
-            .collect();
+        let names: Vec<_> = self.graphics.iter().enumerate().map(|(n, g)| format!("{}  ·  {}", n + 1, g.label())).collect();
         let mut row = c.row(34.);
         if ui.icon_button(id("remove graphic", 0), row.take_right(34.), '\u{E74D}', tr("Удалить слой", "Delete layer")) {
             self.graphics.remove(self.selected_layer);
@@ -500,30 +522,53 @@ impl Editor {
             self.pause_at(g.from + (g.to - g.from).min(0.35));
         }
         let i = self.selected_layer;
+        let last = self.graphics.len() - 1;
+        let mut tools = c.row(34.);
+        if ui.icon_button(id("duplicate layer", 0), tools.take_right(32.), '\u{E8C8}', tr("Дублировать слой", "Duplicate layer")) {
+            if self.graphics.len() >= assets::MAX_LAYERS {
+                s.complain(assets::limit());
+            } else {
+                self.duplicate_layer();
+            }
+            return;
+        }
+        if i < last && ui.icon_button(id("raise layer", 0), tools.take_right(32.), '\u{E74A}', tr("Переместить выше", "Bring forward")) {
+            self.graphics.swap(i, i + 1);
+            self.selected_layer += 1;
+            return;
+        }
+        if i > 0 && ui.icon_button(id("lower layer", 0), tools.take_right(32.), '\u{E74B}', tr("Переместить ниже", "Send backward")) {
+            self.graphics.swap(i, i - 1);
+            self.selected_layer -= 1;
+            return;
+        }
         let g = &mut self.graphics[i];
+        ui.text(tools, &format!("{}  –  {}", fine(g.from), fine(g.to)), Style::Small, ui.t.muted);
         c.y += 9.;
         if g.kind == Title {
-            if ui.field(id("layer text", i), c.row(36.), &mut g.text, tr("Текст заголовка", "Title")) && g.text.chars().count() > 80 {
-                g.text = g.text.chars().take(80).collect();
+            if ui.field(id("layer text", i), c.row(36.), &mut g.text, tr("Текст заголовка", "Title")) && g.text.chars().count() > 120 {
+                g.text = g.text.chars().take(120).collect();
             }
             c.y += 6.;
         }
-        let palette = c.row(35.);
-        for (n, hex_code) in preview::COLOURS.into_iter().enumerate() {
-            let x = palette.x + 14. + n as f32 * (palette.w - 28.) / 5.;
-            let circle = (x, palette.y + 17.);
-            let hit = ui.touch(id("ink", n), rect(x - 14., palette.y, 28., 34.));
-            if hit.clicked {
-                g.colour = n as u8;
+        if g.kind != Picture {
+            let palette = c.row(35.);
+            for (n, hex_code) in preview::COLOURS.into_iter().enumerate() {
+                let x = palette.x + 14. + n as f32 * (palette.w - 28.) / 5.;
+                let circle = (x, palette.y + 17.);
+                let hit = ui.touch(id("ink", n), rect(x - 14., palette.y, 28., 34.));
+                if hit.clicked {
+                    g.colour = n as u8;
+                }
+                if g.colour == n as u8 || hit.hot {
+                    ui.c.disc(circle, 13., ui.t.accent);
+                }
+                ui.c.disc(circle, 11., ui.t.raised);
+                ui.c.disc(circle, 9., hex(hex_code));
             }
-            if g.colour == n as u8 || hit.hot {
-                ui.c.disc(circle, 13., ui.t.accent);
-            }
-            ui.c.disc(circle, 11., ui.t.raised);
-            ui.c.disc(circle, 9., hex(hex_code));
+            c.y += 7.;
         }
-        c.y += 7.;
-        if g.kind != Title {
+        if !matches!(g.kind, Title | Picture) {
             c.percent(ui, "layer w", tr("Ширина", "Width"), &mut g.size[0], 0.02, 1.);
         }
         c.percent(
@@ -534,6 +579,43 @@ impl Editor {
             0.02,
             if g.kind == Title { 0.36 } else { 1. },
         );
+        if g.kind == Title {
+            c.pick(
+                ui,
+                "lettering",
+                tr("Оформление", "Text style"),
+                &[(Lettering::Card, tr("Подложка", "Card")), (Lettering::Outline, tr("Обводка", "Outline")), (Lettering::Plain, tr("Без фона", "Plain"))],
+                &mut g.lettering,
+            );
+        }
+        if g.kind != Mask {
+            c.percent(ui, "opacity", tr("Непрозрачность", "Opacity"), &mut g.opacity, 0.02, 1.);
+            let mut animation = g.motion();
+            c.pick(
+                ui,
+                "intro",
+                tr("Появление и уход", "Entrance and exit"),
+                &[
+                    (Animation::Still, tr("Без анимации", "None")),
+                    (Animation::Fade, tr("Плавно", "Fade")),
+                    (Animation::Rise, tr("Подъём", "Rise")),
+                    (Animation::Pop, tr("Масштаб", "Pop")),
+                ],
+                &mut animation,
+            );
+            if animation != g.motion() {
+                g.animation = Some(animation);
+            }
+        }
+        if g.kind == Picture {
+            c.note(
+                ui,
+                tr(
+                    "Картинка хранится рядом с исходниками. При переносе проекта перенесите и её.",
+                    "The project links to the original picture. Keep it with your project when moving files.",
+                ),
+            );
+        }
         let mut row = c.row(33.);
         let half = (row.w - 7.) / 2.;
         if ui.button(id("layer in", 0), row.take_left(half), &format!("{} {}", tr("С", "In"), fine(g.from)), None, Kind::Plain) {
@@ -546,8 +628,8 @@ impl Editor {
         c.note(
             ui,
             tr(
-                "Перетащите слой на видео. Кнопки времени задают начало и конец по позиции на шкале.",
-                "Drag the layer in the preview. Use the time buttons to set the in and out points at the playhead.",
+                "Передвигайте слой на кадре. Потяните за край полосы на шкале, чтобы изменить длительность.",
+                "Move the layer on the preview. Drag the edges of the bar on the timeline to change its length.",
             ),
         );
         if ui.button(id("layer full", 0), c.row(32.), tr("На весь ролик", "Show for entire video"), None, Kind::Ghost) {

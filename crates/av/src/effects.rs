@@ -85,12 +85,51 @@ impl Stamp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Animation {
+    #[default]
+    Still,
+    Fade,
+    Rise,
+    Pop,
+}
+
 #[derive(Debug, Clone)]
 pub struct Layer {
     pub from: f64,
     pub to: f64,
     pub stamp: Stamp,
     pub fade: f64,
+    pub animation: Animation,
+}
+
+impl Layer {
+    /// Evaluate once in output time for the preview, GPU and CPU renderers.
+    /// Short captions always reach full opacity at their midpoint.
+    fn sample(&self, time: f64) -> Option<Stamp> {
+        if !(self.from..self.to).contains(&time) {
+            return None;
+        }
+        let mut stamp = self.stamp.clone();
+        let duration = self.fade.min((self.to - self.from) / 2.);
+        if self.animation != Animation::Still && duration > 0. {
+            let f = ((time - self.from).min(self.to - time) / duration).clamp(0., 1.) as f32;
+            let amount = f * f * (3. - 2. * f);
+            stamp.opacity *= amount;
+            match self.animation {
+                Animation::Rise => stamp.rect[1] += stamp.rect[3].min(0.25) * 0.40 * (1. - amount),
+                Animation::Pop => {
+                    let scale = 0.76 + 0.24 * amount;
+                    for axis in 0..2 {
+                        stamp.rect[axis] += stamp.rect[axis + 2] * (1. - scale) / 2.;
+                        stamp.rect[axis + 2] *= scale;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Some(stamp)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -176,15 +215,7 @@ impl Effects {
                 scene.stamps.push(Stamp { bitmap: arrow(), rect, opacity: 1., clip: scene.area });
             }
         }
-        for layer in &self.layers {
-            if t >= layer.from && t < layer.to {
-                let mut stamp = layer.stamp.clone();
-                if layer.fade > 0. {
-                    stamp.opacity *= ((t - layer.from).min(layer.to - t) / layer.fade).clamp(0., 1.) as f32;
-                }
-                scene.stamps.push(stamp);
-            }
-        }
+        scene.stamps.extend(self.layers.iter().filter_map(|layer| layer.sample(t)));
         scene
     }
 }
@@ -342,6 +373,21 @@ mod tests {
         assert!(at(1., Shape::Blur).area[3] < 0.33);
         assert!(at(1., Shape::Fill(0.5)).crop[2] < 0.16);
         assert_eq!(at(1., Shape::Fill(0.5)).area, WHOLE);
+    }
+
+    #[test]
+    fn short_overlay_reaches_its_requested_opacity_and_keeps_centre() {
+        let mut stamp = Stamp::new(Bitmap::solid([10, 20, 30, 255]), [0.3, 0.4, 0.4, 0.2]);
+        stamp.opacity = 0.6;
+        let mut layer = Layer { from: 1., to: 1.25, stamp, fade: 0.3, animation: Animation::Pop };
+        assert!(layer.sample(0.).is_none());
+        assert!(layer.sample(1.25).is_none());
+        assert_eq!(layer.sample(1.125).unwrap().opacity, 0.6);
+        let intro = layer.sample(1.0625).unwrap();
+        assert_eq!(intro.opacity, 0.3);
+        assert!((intro.rect[0] + intro.rect[2] * 0.5 - 0.5).abs() < 0.00001);
+        layer.animation = Animation::Still;
+        assert_eq!(layer.sample(1.).unwrap().opacity, 0.6);
     }
 
     #[test]

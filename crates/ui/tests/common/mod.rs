@@ -48,7 +48,8 @@ fn paint(f: &mut Frame, n: i64, mood: usize) {
             };
             *p = l as u8;
         }
-    }    for y in 0..h / 2 {
+    }
+    for y in 0..h / 2 {
         for c in unsafe { std::slice::from_raw_parts_mut(g.data[1].add(y * g.linesize[1] as usize), w) }.chunks_exact_mut(2) {
             (c[0], c[1]) = (cb, cr);
         }
@@ -72,8 +73,8 @@ pub fn clip(path: &Path, mood: usize, seconds: i64, markers: &[f64]) {
             e.push(&tone, |o| packets.push((k as u8 + 1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
         }
     }
-    for (n,encoder) in sound.iter_mut().enumerate() {
-        encoder.finish(|o| packets.push((n as u8+1,true,o.pts,o.dts,o.data.to_vec()))).unwrap();
+    for (n, encoder) in sound.iter_mut().enumerate() {
+        encoder.finish(|o| packets.push((n as u8 + 1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
     }
     video.finish().unwrap();
     video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
@@ -81,7 +82,8 @@ pub fn clip(path: &Path, mood: usize, seconds: i64, markers: &[f64]) {
     let titles = ["Mix", "System", "Microphone"];
     let streams = std::iter::once(video.stream(Some(&keyframe))).chain(sound.iter().zip(titles).map(|(e, t)| e.stream(t))).collect();
     let format = Format { streams, began: 0, game: "Test".into() };
-    let mut m = Muxer::create(path, &format, &FileOptions { container: config::Container::Mp4, survives: false, title: "Test".into(), streams: vec![] }, 0).unwrap();
+    let mut m =
+        Muxer::create(path, &format, &FileOptions { container: config::Container::Mp4, survives: false, title: "Test".into(), streams: vec![] }, 0).unwrap();
     for t in markers {
         m.chapter((t * 1e6) as i64, "Ace");
     }
@@ -126,7 +128,10 @@ pub fn status() -> Status {
 pub fn devices() -> Devices {
     let encoder = |name: &str, codec, ten_bit, max_width| Encoder { name: name.into(), codec, hardware: true, ten_bit, max_width };
     Devices {
-        screens: vec![Screen { id: "a".into(), name: "XG27AQ".into(), width: 2560, height: 1440, hz: 165, main: true, hdr: false }, Screen { id: "b".into(), name: "VG248".into(), width: 1920, height: 1080, hz: 144, main: false, hdr: true }],
+        screens: vec![
+            Screen { id: "a".into(), name: "XG27AQ".into(), width: 2560, height: 1440, hz: 165, main: true, hdr: false },
+            Screen { id: "b".into(), name: "VG248".into(), width: 1920, height: 1080, hz: 144, main: false, hdr: true },
+        ],
         microphones: vec![("m".into(), "HyperX QuadCast".into()), ("n".into(), "Arctis 7".into())],
         outputs: vec![("o".into(), "Arctis 7".into())],
         encoders: vec![encoder("hevc_nvenc", Codec::Hevc, true, 8192), encoder("h264_nvenc", Codec::H264, false, 4096)],

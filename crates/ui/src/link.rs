@@ -96,6 +96,7 @@ impl Link {
 }
 
 /// Something that takes a while, such as an export. They run one after the other, below everything else on the PC.
+#[derive(Clone)]
 pub struct Job {
     pub id: u32,
     pub title: String,
@@ -117,7 +118,7 @@ type Work = Box<dyn FnOnce(Progress) -> Result<Outcome, String> + Send>;
 
 enum Task {
     Run(u32, Work),
-    After(Box<dyn FnOnce()+Send>),
+    After(Box<dyn FnOnce() + Send>),
 }
 
 #[derive(Clone)]
@@ -134,30 +135,38 @@ impl Jobs {
         let _ = std::thread::Builder::new().name("jobs".into()).spawn(move || {
             crate::gently();
             for task in receive {
-                let (id,work)=match task {
-                    Task::After(done)=>{done();continue;},
-                    Task::Run(id,work)=>(id,work)
+                let (id, work) = match task {
+                    Task::After(done) => {
+                        done();
+                        continue;
+                    }
+                    Task::Run(id, work) => (id, work),
                 };
                 let mut told = Instant::now();
-                if let Some(item)=shared.lock().unwrap().iter_mut().find(|j|j.id==id){
-                    item.started=Some(told);
+                if let Some(item) = shared.lock().unwrap().iter_mut().find(|j| j.id == id) {
+                    item.started = Some(told);
                 }
                 let stop = |list: &Mutex<Vec<Job>>| list.lock().unwrap().iter().any(|j| j.id == id && j.stop);
                 let result = if stop(&shared) {
                     Err(String::new())
                 } else {
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(||work(&mut |part| {
-                        let mut l = shared.lock().unwrap();
-                        let Some(j) = l.iter_mut().find(|j| j.id == id) else { return false };
-                        if part.is_finite(){j.part = part.clamp(0.,1.);}
-                        let go = !j.stop;
-                        drop(l);
-                        if told.elapsed() > Duration::from_millis(100) {
-                            told = Instant::now();
-                            waker.wake();
-                        }
-                        go
-                    }))).unwrap_or_else(|_|Err(replay_core::tr("Задача прервана из-за ошибки", "The task stopped unexpectedly").into()))
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        work(&mut |part| {
+                            let mut l = shared.lock().unwrap();
+                            let Some(j) = l.iter_mut().find(|j| j.id == id) else { return false };
+                            if part.is_finite() {
+                                j.part = part.clamp(0., 1.);
+                            }
+                            let go = !j.stop;
+                            drop(l);
+                            if told.elapsed() > Duration::from_millis(100) {
+                                told = Instant::now();
+                                waker.wake();
+                            }
+                            go
+                        })
+                    }))
+                    .unwrap_or_else(|_| Err(replay_core::tr("Задача прервана из-за ошибки", "The task stopped unexpectedly").into()))
                 };
                 if let Err(e) = &result
                     && !e.is_empty()
@@ -183,24 +192,28 @@ impl Jobs {
     pub fn add(&self, title: impl Into<String>, work: impl FnOnce(Progress) -> Result<Outcome, String> + Send + 'static) {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.list.lock().unwrap().push(Job { id, title: title.into(), part: 0.0, stop: false, result: None, started:None, ended: None });
-        if self.send.send(Task::Run(id,Box::new(work))).is_err() {
-            self.list.lock().unwrap().iter_mut().filter(|j|j.result.is_none()).for_each(|j|{
-                j.result=Some(Err(replay_core::tr("Не удалось запустить задачу","Task worker is unavailable").into()));
-                j.ended=Some(Instant::now());
+        self.list.lock().unwrap().push(Job { id, title: title.into(), part: 0.0, stop: false, result: None, started: None, ended: None });
+        if self.send.send(Task::Run(id, Box::new(work))).is_err() {
+            self.list.lock().unwrap().iter_mut().filter(|j| j.result.is_none()).for_each(|j| {
+                j.result = Some(Err(replay_core::tr("Не удалось запустить задачу", "Task worker is unavailable").into()));
+                j.ended = Some(Instant::now());
             });
         }
     }
 
     /// The completion callback sits behind the current queue. It only runs
     /// after the encoders and their temporary file guards have returned.
-    pub fn end_after_queue(&self,cancel:bool,done:impl FnOnce()+Send+'static){
+    pub fn end_after_queue(&self, cancel: bool, done: impl FnOnce() + Send + 'static) {
         if cancel {
-            for j in self.list.lock().unwrap().iter_mut().filter(|j|j.result.is_none()){
-                j.stop=true;
+            for j in self.list.lock().unwrap().iter_mut().filter(|j| j.result.is_none()) {
+                j.stop = true;
             }
         }
-        if let Err(mpsc_err)=self.send.send(Task::After(Box::new(done))) && let Task::After(done)=mpsc_err.0 {done();}
+        if let Err(mpsc_err) = self.send.send(Task::After(Box::new(done)))
+            && let Task::After(done) = mpsc_err.0
+        {
+            done();
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -211,32 +224,32 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool,Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
-    fn completion_only_runs_after_cleanup_and_skips_cancelled_work(){
-        let jobs=Jobs::start(Waker::NONE);
-        let (started,ready)=channel();
-        let (release,gate)=channel();
-        let (done,wait)=channel();
-        let cleaned=Arc::new(AtomicBool::new(false));
-        let mark=cleaned.clone();
-        jobs.add("active",move|keep|{
+    fn completion_only_runs_after_cleanup_and_skips_cancelled_work() {
+        let jobs = Jobs::start(Waker::NONE);
+        let (started, ready) = channel();
+        let (release, gate) = channel();
+        let (done, wait) = channel();
+        let cleaned = Arc::new(AtomicBool::new(false));
+        let mark = cleaned.clone();
+        jobs.add("active", move |keep| {
             started.send(()).unwrap();
             gate.recv_timeout(Duration::from_secs(5)).unwrap();
             assert!(!keep(0.75));
-            mark.store(true,Ordering::Release);
+            mark.store(true, Ordering::Release);
             Err(String::new())
         });
         ready.recv_timeout(Duration::from_secs(3)).unwrap();
-        let skipped=Arc::new(AtomicBool::new(true));
-        let flag=skipped.clone();
-        jobs.add("queued", move|_| {
-            flag.store(false,Ordering::Release);
+        let skipped = Arc::new(AtomicBool::new(true));
+        let flag = skipped.clone();
+        jobs.add("queued", move |_| {
+            flag.store(false, Ordering::Release);
             Ok(Outcome::default())
         });
-        let after=cleaned.clone();
-        jobs.end_after_queue(true,move||done.send(after.load(Ordering::Acquire)).unwrap());
+        let after = cleaned.clone();
+        jobs.end_after_queue(true, move || done.send(after.load(Ordering::Acquire)).unwrap());
         assert!(wait.try_recv().is_err() && jobs.busy());
         release.send(()).unwrap();
         assert!(wait.recv_timeout(Duration::from_secs(3)).unwrap());

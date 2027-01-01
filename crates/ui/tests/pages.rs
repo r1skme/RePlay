@@ -151,9 +151,10 @@ fn settings_and_a_new_hotkey() {
         t.on = matches!(t.source, Source::System | Source::Mic | Source::Game);
     }
     m.page = Page::Settings;
-    for (n, section) in [Section::Video, Section::Replay, Section::Sound, Section::Keys, Section::Files, Section::Games, Section::General, Section::Help, Section::Shots]
-        .into_iter()
-        .enumerate()
+    for (n, section) in
+        [Section::Video, Section::Replay, Section::Sound, Section::Keys, Section::Files, Section::Games, Section::General, Section::Help, Section::Shots]
+            .into_iter()
+            .enumerate()
     {
         m.settings.section = section;
         settle(&mut stage, &mut m);
@@ -162,7 +163,7 @@ fn settings_and_a_new_hotkey() {
     assert!(!m.s.c.integrations.api.token.is_empty());
     m.settings.section = Section::Keys;
     settle(&mut stage, &mut m);
-    stage.click(&mut m, 865.,136.);
+    stage.click(&mut m, 865., 136.);
     assert!(m.wants_a_key());
     stage.key(&mut m, VK_F7, false);
     assert!(!m.wants_a_key());
@@ -201,15 +202,15 @@ fn tutorial_editor_can_reopen_and_export_the_same_decisions() {
     stage.point(&mut m, 204., 668.);
     stage.point(&mut m, 234., 668.);
     stage.release(&mut m);
-    until(&mut stage,&mut m,"moved title",|m| (m.editor.time()-4.).abs()<0.1);
-    stage.key(&mut m,VK_Z,true);
+    until(&mut stage, &mut m, "moved title", |m| (m.editor.time() - 4.).abs() < 0.1);
+    stage.key(&mut m, VK_Z, true);
     stage.press(&mut m, 264., 650.);
     stage.point(&mut m, 234., 650.);
     stage.release(&mut m);
-    until(&mut stage,&mut m,"resized camera",|m| (m.editor.time()-2.4).abs()<0.1);
-    stage.key(&mut m,VK_Z,true);
+    until(&mut stage, &mut m, "resized camera", |m| (m.editor.time() - 2.4).abs() < 0.1);
+    stage.key(&mut m, VK_Z, true);
     stage.click(&mut m, 164., 668.);
-    until(&mut stage,&mut m,"original title",|m| (m.editor.time()-3.).abs()<0.1);
+    until(&mut stage, &mut m, "original title", |m| (m.editor.time() - 3.).abs() < 0.1);
     stage.click(&mut m, 987., 192.);
     settle(&mut stage, &mut m);
     keep(&stage, "editor-mask");
@@ -233,9 +234,9 @@ fn tutorial_editor_can_reopen_and_export_the_same_decisions() {
     let state = &doc["montage"];
     assert_eq!(state["graphics"].as_array().unwrap().len(), 1);
     assert_eq!(state["graphics"][0]["kind"], "Title");
-    assert!((state["graphics"][0]["from"].as_f64().unwrap()-1.5).abs()<0.06);
-    let camera=&state["styles"].as_object().unwrap().values().next().unwrap()["zooms"][0];
-    assert!((camera["to"].as_f64().unwrap()-4.217).abs()<0.03);
+    assert!((state["graphics"][0]["from"].as_f64().unwrap() - 1.5).abs() < 0.06);
+    let camera = &state["styles"].as_object().unwrap().values().next().unwrap()["zooms"][0];
+    assert!((camera["to"].as_f64().unwrap() - 4.217).abs() < 0.03);
     assert_eq!(state["styles"].as_object().unwrap().values().next().unwrap()["zooms"].as_array().unwrap().len(), 3);
     assert!(!String::from_utf8_lossy(&bytes).contains(&p.root.to_string_lossy().to_string()));
     stage.key(&mut m, VK_D, true);
@@ -253,73 +254,75 @@ fn tutorial_editor_can_reopen_and_export_the_same_decisions() {
 
 #[test]
 fn find_settings_choose_profile_and_restore_without_changing_privacy() {
-    let p=clips("profiles");
-    let (mut stage,mut m,_)=window(&p,Lang::Ru);
-    stage.key(&mut m,VK_4,true);
-    settle(&mut stage,&mut m);
-    assert_eq!(m.page,Page::Settings);
-    let before=m.s.c.clone();
-    stage.click(&mut m,650.,147.);
+    let p = clips("profiles");
+    let (mut stage, mut m, _) = window(&p, Lang::Ru);
+    stage.key(&mut m, VK_4, true);
+    settle(&mut stage, &mut m);
+    assert_eq!(m.page, Page::Settings);
+    let before = m.s.c.clone();
+    stage.click(&mut m, 650., 147.);
     assert!(m.s.c.video.guide);
-    assert_eq!((&m.s.c.audio,&m.s.c.shots,&m.s.c.video.target),(&before.audio,&before.shots,&before.video.target));
-    settle(&mut stage,&mut m);
-    keep(&stage,"settings-guide");
-    stage.click(&mut m,988.,84.);
-    assert_eq!(m.s.c,before);
-    stage.click(&mut m,925.,145.);
-    assert_eq!((m.s.c.video.fps,m.s.c.video.size),(30,config::Size::Height(1080)));
-    stage.click(&mut m,90.,250.);
-    assert_eq!(m.settings.section,Section::Shots);
-    stage.key(&mut m,VK_F,true);
-    stage.input.text="NVENC".into();
+    assert_eq!((&m.s.c.audio, &m.s.c.shots, &m.s.c.video.target), (&before.audio, &before.shots, &before.video.target));
+    settle(&mut stage, &mut m);
+    keep(&stage, "settings-guide");
+    stage.click(&mut m, 988., 84.);
+    assert_eq!(m.s.c, before);
+    stage.click(&mut m, 925., 145.);
+    assert_eq!((m.s.c.video.fps, m.s.c.video.size), (30, config::Size::Height(1080)));
+    stage.click(&mut m, 90., 250.);
+    assert_eq!(m.settings.section, Section::Shots);
+    stage.key(&mut m, VK_F, true);
+    stage.input.text = "NVENC".into();
     stage.frame(&mut m);
-    settle(&mut stage,&mut m);
-    keep(&stage,"settings-find");
-    stage.key(&mut m,VK_RETURN,false);
-    settle(&mut stage,&mut m);
-    assert_eq!(m.settings.section,Section::Video);
-    keep(&stage,"settings-found");
-    stage.key(&mut m,VK_1,true);
-    assert_eq!(m.page,Page::Home);
-    let mut compact=Stage::new((900.,600.),1.5).unwrap();
-    stage.key(&mut m,VK_4,true);
-    m.s.c.theme=config::Theme::Light;
-    settle(&mut compact,&mut m);
-    keep(&compact,"settings-compact");
+    settle(&mut stage, &mut m);
+    keep(&stage, "settings-find");
+    stage.key(&mut m, VK_RETURN, false);
+    settle(&mut stage, &mut m);
+    assert_eq!(m.settings.section, Section::Video);
+    keep(&stage, "settings-found");
+    stage.key(&mut m, VK_1, true);
+    assert_eq!(m.page, Page::Home);
+    let mut compact = Stage::new((900., 600.), 1.5).unwrap();
+    stage.key(&mut m, VK_4, true);
+    m.s.c.theme = config::Theme::Light;
+    settle(&mut compact, &mut m);
+    keep(&compact, "settings-compact");
 }
 
 #[test]
-fn repeated_close_never_abandons_an_export(){
-    use replay_ui::window::App;
+fn repeated_close_never_abandons_an_export() {
     use replay_ui::link::Outcome;
+    use replay_ui::window::App;
     use std::sync::mpsc::channel;
     use std::time::Duration;
-    let p=clips("closing");
-    let (mut stage,mut m,_)=window(&p,Lang::Ru);
-    let (started,ready)=channel();
-    let (release,gate)=channel();
-    m.s.jobs.add("Тестовый экспорт",move|progress|{
+    let p = clips("closing");
+    let (mut stage, mut m, _) = window(&p, Lang::Ru);
+    let (started, ready) = channel();
+    let (release, gate) = channel();
+    m.s.jobs.add("Тестовый экспорт", move |progress| {
         progress(0.35);
         started.send(()).unwrap();
         gate.recv_timeout(Duration::from_secs(15)).unwrap();
-        if !progress(0.8) {return Err("cancelled".into());}
+        if !progress(0.8) {
+            return Err("cancelled".into());
+        }
         Ok(Outcome::default())
     });
     ready.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(!m.closing());
     assert!(!m.closing());
-    assert!(matches!(m.s.dialog,Some(Dialog::CloseJobs)));
-    settle(&mut stage,&mut m);
-    keep(&stage,"close-export");
-    stage.key(&mut m,VK_ESCAPE,false);
+    assert!(matches!(m.s.dialog, Some(Dialog::CloseJobs)));
+    settle(&mut stage, &mut m);
+    keep(&stage, "close-export");
+    stage.key(&mut m, VK_ESCAPE, false);
     assert!(m.s.dialog.is_none() && m.s.jobs.busy());
     assert!(!m.closing());
-    settle(&mut stage,&mut m);
-    stage.click(&mut m,721.,421.);
+    settle(&mut stage, &mut m);
+    stage.click(&mut m, 721., 421.);
     assert!(m.s.dialog.is_none() && m.s.jobs.busy());
     release.send(()).unwrap();
-    let (finished,queued)=channel();
-    m.s.jobs.end_after_queue(false,move||finished.send(()).unwrap());
+    let (finished, queued) = channel();
+    m.s.jobs.end_after_queue(false, move || finished.send(()).unwrap());
     queued.recv_timeout(Duration::from_secs(3)).unwrap();
     assert!(m.work_completed(true));
     assert!(m.s.jobs.list.lock().unwrap()[0].result.as_ref().unwrap().is_ok());
@@ -327,54 +330,142 @@ fn repeated_close_never_abandons_an_export(){
 }
 
 #[test]
-fn recovery_survives_switching_videos_and_never_overwrites_the_source(){
-    use replay_ui::window::App;
+fn recovery_survives_switching_videos_and_never_overwrites_the_source() {
     use replay_ui::app::Go;
-    let p=clips("recover");
-    let (mut stage,mut m,_)=window(&p,Lang::Ru);
-    let files=m.s.library.list();
-    let source=files[0].path.clone();
-    let another=files[1].path.clone();
-    let original=std::fs::read(&source).unwrap();
-    m.s.go=Some(Go::Edit(vec![source.clone()]));
+    use replay_ui::window::App;
+    let p = clips("recover");
+    let (mut stage, mut m, _) = window(&p, Lang::Ru);
+    let files = m.s.library.list();
+    let source = files[0].path.clone();
+    let another = files[1].path.clone();
+    let original = std::fs::read(&source).unwrap();
+    m.s.go = Some(Go::Edit(vec![source.clone()]));
     stage.frame(&mut m);
-    ready(&mut stage,&mut m);
+    ready(&mut stage, &mut m);
     assert!(m.editor.recovery_path().is_none());
-    stage.key(&mut m,VK_D,true);
-    assert_eq!(m.editor.parts().len(),2);
-    until(&mut stage,&mut m,"autosave",|m|m.editor.recovery_path().is_some());
-    let recovery=m.editor.recovery_path().unwrap().to_owned();
-    assert!(recovery.is_file() && recovery.metadata().unwrap().len()<64*1024);
-    stage.key(&mut m,VK_D,true);
-    assert_eq!(m.editor.parts().len(),3);
-    m.s.go=Some(Go::Edit(vec![another.clone()]));
+    stage.key(&mut m, VK_D, true);
+    assert_eq!(m.editor.parts().len(), 2);
+    until(&mut stage, &mut m, "autosave", |m| m.editor.recovery_path().is_some());
+    let recovery = m.editor.recovery_path().unwrap().to_owned();
+    assert!(recovery.is_file() && recovery.metadata().unwrap().len() < 64 * 1024);
+    stage.key(&mut m, VK_D, true);
+    assert_eq!(m.editor.parts().len(), 3);
+    m.s.go = Some(Go::Edit(vec![another.clone()]));
     stage.frame(&mut m);
-    ready(&mut stage,&mut m);
-    assert_eq!(m.editor.parts()[0].path,another);
+    ready(&mut stage, &mut m);
+    assert_eq!(m.editor.parts()[0].path, another);
     assert!(recovery.is_file());
-    m.open(vec!["--clip".into(),recovery.display().to_string()]);
+    m.open(vec!["--clip".into(), recovery.display().to_string()]);
     stage.frame(&mut m);
-    ready(&mut stage,&mut m);
-    assert_eq!(m.editor.parts().len(),3);
-    assert!(m.editor.parts().iter().all(|p|p.path==source));
-    stage.key(&mut m,VK_S,true);
+    ready(&mut stage, &mut m);
+    assert_eq!(m.editor.parts().len(), 3);
+    assert!(m.editor.parts().iter().all(|p| p.path == source));
+    stage.key(&mut m, VK_S, true);
     assert!(m.editor.recovery_path().is_none());
     assert!(!recovery.exists());
-    m.s.c.remember_edits=false;
-    stage.key(&mut m,VK_D,true);
-    assert_eq!(m.editor.parts().len(),4);
+    m.s.c.remember_edits = false;
+    stage.key(&mut m, VK_D, true);
+    assert_eq!(m.editor.parts().len(), 4);
     assert!(!m.closing());
     assert!(!m.closing());
-    assert!(matches!(m.s.dialog,Some(Dialog::Project{..})));
-    stage.key(&mut m,VK_ESCAPE,false);
+    assert!(matches!(m.s.dialog, Some(Dialog::Project { .. })));
+    stage.key(&mut m, VK_ESCAPE, false);
     assert!(m.s.dialog.is_none());
-    assert_eq!(m.editor.parts().len(),4);
-    m.s.go=Some(Go::Edit(vec![another.clone()]));
+    assert_eq!(m.editor.parts().len(), 4);
+    m.s.go = Some(Go::Edit(vec![another.clone()]));
     stage.frame(&mut m);
-    settle(&mut stage,&mut m);
-    keep(&stage,"leave-project");
-    assert!(matches!(m.s.dialog,Some(Dialog::Project{..})));
-    stage.click(&mut m,708.,433.);
-    assert_eq!(m.editor.parts()[0].path,another);
-    assert_eq!(std::fs::read(&source).unwrap(),original);
+    settle(&mut stage, &mut m);
+    keep(&stage, "leave-project");
+    assert!(matches!(m.s.dialog, Some(Dialog::Project { .. })));
+    stage.click(&mut m, 708., 433.);
+    assert_eq!(m.editor.parts()[0].path, another);
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+}
+
+#[test]
+fn import_local_caption_and_picture_then_reopen_and_verify_the_encoded_frame() {
+    use replay_ui::window::App;
+    let p = clips("subtitles");
+    let (mut stage, mut m, _) = window(&p, Lang::Ru);
+    let clip = m.s.library.list()[0].path.clone();
+    let dir = clip.parent().unwrap();
+    let sub = dir.join("Подсказки.srt");
+    let logo = dir.join("Мой логотип.png");
+    std::fs::write(
+        &sub,
+        "1\r\n00:00:02,000 --> 00:00:05,300\r\nНажмите на камеру, чтобы настроить приближение.\r\n\r\n2\r\n00:00:05,700 --> 00:00:07,900\r\nГотово!\r\n",
+    )
+    .unwrap();
+    let mut pixels = Vec::new();
+    for y in 0..72 {
+        for x in 0..72 {
+            let (a, b) = (x - 36_i32, y - 36_i32);
+            let inside = (a * a + b * b < 28 * 28 && a * a + b * b > 21 * 21) || ((-8..=13).contains(&a) && b.abs() * 2 <= 13 - a);
+            pixels.extend(if inside { [24u8, 138, 255, 255] } else { [28u8, 18, 14, 255] });
+        }
+    }
+    replay_engine::picture::save(&logo, 72, 72, &mut pixels).unwrap();
+    m.s.go = Some(replay_ui::app::Go::Edit(vec![clip.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage, &mut m);
+    stage.click(&mut m, 1031., 116.);
+    m.open(vec!["--clip".into(), logo.to_string_lossy().into()]);
+    until(&mut stage, &mut m, "logo preview", |m| m.editor.time() > 0.45);
+    m.open(vec!["--clip".into(), sub.to_string_lossy().into()]);
+    until(&mut stage, &mut m, "subtitle preview", |m| m.editor.time() > 2.3);
+    settle(&mut stage, &mut m);
+    stage.point(&mut m, 400., 490.);
+    keep(&stage, "editor-captions");
+    stage.press(&mut m, 180., 382.);
+    stage.point(&mut m, 150., 375.);
+    stage.release(&mut m);
+    stage.press(&mut m, 348., 396.);
+    stage.point(&mut m, 380., 265.);
+    stage.release(&mut m);
+    settle(&mut stage, &mut m);
+    keep(&stage, "editor-placed");
+    stage.key(&mut m, VK_Z, true);
+    stage.key(&mut m, VK_Z, true);
+    stage.key(&mut m, VK_D, true);
+    stage.key(&mut m, VK_DELETE, false);
+    assert_eq!(m.editor.parts().len(), 1);
+    stage.key(&mut m, VK_S, true);
+    let project = std::fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let data = std::fs::read(&project).unwrap();
+    assert!(!String::from_utf8_lossy(&data).contains(&p.root.to_string_lossy().to_string()));
+    let doc: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    let graphics = doc["montage"]["graphics"].as_array().unwrap();
+    assert_eq!(graphics.len(), 3);
+    assert_eq!(graphics[0]["image"], "Мой логотип.png");
+    assert!((graphics[1]["centre"][1].as_f64().unwrap() - 0.85).abs() < 0.001);
+    assert!((graphics[1]["size"][1].as_f64().unwrap() - 0.095).abs() < 0.001);
+    assert_eq!(graphics[1]["from"], 2.);
+    assert_eq!(graphics[1]["to"], 5.3);
+    m.s.go = Some(replay_ui::app::Go::Edit(vec![project]));
+    stage.frame(&mut m);
+    ready(&mut stage, &mut m);
+    let info = save(&mut stage, &mut m);
+    stage.key(&mut m, VK_J, true);
+    assert!(matches!(m.s.dialog, Some(Dialog::Queue { .. })));
+    settle(&mut stage, &mut m);
+    keep(&stage, "tasks");
+    stage.key(&mut m, VK_ESCAPE, false);
+    assert!(m.s.dialog.is_none());
+    let mut decoder = replay_av::Preview::open(&info.path, None, (640, 360)).unwrap();
+    let frame = decoder.at(3., &mut || true).unwrap().unwrap();
+    let middle = ((frame.height as f32 * 0.16) as usize * frame.width as usize + (frame.width as f32 * 0.82) as usize) * 4;
+    let px = &frame.pixels[middle..middle + 4];
+    assert!(px[2] > 195 && px[0] < 82, "expected the orange logo, got {px:?}");
+    assert!(
+        frame
+            .pixels
+            .chunks_exact(frame.width as usize * 4)
+            .skip(276)
+            .take(55)
+            .flat_map(|r| r.chunks_exact(4))
+            .filter(|p| p[0] > 200 && p[1] > 200 && p[2] > 200)
+            .count()
+            > 400,
+        "no white subtitle pixels"
+    );
 }

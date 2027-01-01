@@ -110,6 +110,9 @@ pub enum Pointer {
     Hand,
     Text,
     Across,
+    Move,
+    Diagonal,
+    Opposite,
     Cross,
 }
 
@@ -169,7 +172,9 @@ impl State {
         self.popup.is_some()
     }
 
-    pub fn has_choice(&self) -> bool {self.chosen.is_some()}
+    pub fn has_choice(&self) -> bool {
+        self.chosen.is_some()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -778,9 +783,9 @@ impl<'a> Ui<'a> {
 
     pub fn focus_text(&mut self, id: Id, text: &str) {
         self.s.focus = id;
-        self.s.by_keyboard=false;
-        self.s.edit = Edit {id, caret:text.encode_utf16().count(), anchor:0, shift:0.0};
-        self.s.again=true;
+        self.s.by_keyboard = false;
+        self.s.edit = Edit { id, caret: text.encode_utf16().count(), anchor: 0, shift: 0.0 };
+        self.s.again = true;
     }
 
     pub fn is_editing(&self) -> bool {

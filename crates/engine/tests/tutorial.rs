@@ -55,7 +55,13 @@ fn scene(folder: &Path) -> (PathBuf, Effects) {
     assert_eq!(style.zooms.len(), 1);
     let mut effects = Effects::default();
     effects.guides.insert(path.clone(), Guide { track, style });
-    effects.layers.push(Layer { from: 0.65, to: 1.8, stamp: Stamp::new(Bitmap::solid([0, 0, 255, 255]), [0.05, 0.1, 0.2, 0.2]), fade: 0. });
+    effects.layers.push(Layer {
+        from: 0.65,
+        to: 1.8,
+        stamp: Stamp::new(Bitmap::solid([0, 0, 255, 255]), [0.05, 0.1, 0.2, 0.2]),
+        fade: 0.,
+        animation: Default::default(),
+    });
     (path, effects)
 }
 

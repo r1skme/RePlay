@@ -10,6 +10,19 @@ pub(super) enum GraphicKind {
     Mask,
     Box,
     Arrow,
+    Picture,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub(super) enum Lettering {
+    #[default]
+    Card,
+    Outline,
+    Plain,
+}
+
+fn opaque() -> f32 {
+    1.
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,15 +34,44 @@ pub(super) struct Graphic {
     pub size: [f32; 2],
     pub from: f64,
     pub to: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<PathBuf>,
+    #[serde(default)]
+    pub lettering: Lettering,
+    #[serde(default = "opaque")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub animation: Option<Animation>,
 }
 
-impl Graphic{
-    pub fn label(&self)->&str{
+impl Graphic {
+    pub fn new(kind: GraphicKind, from: f64, total: f64) -> Self {
+        use GraphicKind::*;
+        let text = if kind == Title { tr("Ваш текст", "Your title").into() } else { String::new() };
+        let (centre, size, colour) = match kind {
+            Title => ([0.5, 0.82], [0.5, 0.12], 1),
+            Mask => ([0.5, 0.5], [0.38, 0.14], 0),
+            Box => ([0.5, 0.5], [0.33, 0.25], 2),
+            Arrow => ([0.5, 0.5], [0.22, 0.2], 2),
+            Picture => ([0.82, 0.16], [0.26, 0.20], 1),
+        };
+        let to = if matches!(kind, Mask | Picture) { total } else { (from + 3.).min(total) };
+        Self { kind, text, colour, centre, size, from, to, image: None, lettering: Default::default(), opacity: 1., animation: None }
+    }
+    pub fn motion(&self) -> Animation {
+        if self.kind == GraphicKind::Mask {
+            return Animation::Still;
+        }
+        self.animation.unwrap_or(if self.kind == GraphicKind::Title { Animation::Fade } else { Animation::Still })
+    }
+
+    pub fn label(&self) -> &str {
         match self.kind {
-            GraphicKind::Title=>&self.text,
-            GraphicKind::Mask=>tr("Скрыто","Cover"),
-            GraphicKind::Box=>tr("Рамка","Outline"),
-            GraphicKind::Arrow=>tr("Стрелка","Arrow"),
+            GraphicKind::Title => &self.text,
+            GraphicKind::Mask => tr("Скрыто", "Cover"),
+            GraphicKind::Box => tr("Рамка", "Outline"),
+            GraphicKind::Arrow => tr("Стрелка", "Arrow"),
+            GraphicKind::Picture => self.image.as_ref().and_then(|p| p.file_stem()).and_then(|n| n.to_str()).unwrap_or(tr("Картинка", "Image")),
         }
     }
 }
@@ -156,9 +198,9 @@ impl Editor {
     }
 
     fn restore(&mut self, state: Snapshot, t: f64) {
-        self.lane_drag=None;
-        self.drag=None;
-        self.frozen=None;
+        self.lane_drag = None;
+        self.drag = None;
+        self.frozen = None;
         self.parts = state.parts;
         self.chosen = state.chosen.min(self.parts.len().saturating_sub(1));
         self.volumes = state.volumes;
@@ -232,7 +274,7 @@ impl Editor {
         let mut state = self.snapshot();
         state.map_sources(|path| if path.parent() == dest.parent() { PathBuf::from(path.file_name().unwrap_or_default()) } else { path.to_owned() });
         let store = || -> std::io::Result<()> {
-            let bytes = serde_json::to_vec_pretty(&Document { version: 1, montage: state,position:self.time() })?;
+            let bytes = serde_json::to_vec_pretty(&Document { version: 1, montage: state, position: self.time() })?;
             if bytes.len() > 8 * 1024 * 1024 {
                 return Err(std::io::Error::other(tr("Слишком большой проект", "Project too large")));
             }
@@ -260,7 +302,10 @@ impl Editor {
                 self.saved_document();
                 true
             }
-            Err(e) => {s.complain(e.to_string());false},
+            Err(e) => {
+                s.complain(e.to_string());
+                false
+            }
         }
     }
 
@@ -276,12 +321,24 @@ impl Editor {
         let parent = path.parent().unwrap_or(Path::new("."));
         doc.montage.map_sources(|source| if source.is_absolute() { source.to_owned() } else { parent.join(source) });
         let sources = doc.montage.validate()?;
+        let mut images = HashMap::new();
+        for g in &doc.montage.graphics {
+            if let Some(path) = &g.image
+                && !images.contains_key(path)
+            {
+                if images.len() >= assets::PICTURES {
+                    return Err(assets::limit());
+                }
+                images.insert(path.clone(), assets::picture(path)?);
+            }
+        }
         self.open_sources(s, sources, false);
+        self.images = images;
         if doc.montage.parts.iter().any(|part| !self.infos.contains_key(&part.path)) {
             return Err(problem());
         }
-        let position=doc.position.clamp(0.,length(&doc.montage.parts));
-        self.restore(doc.montage,position);
+        let position = doc.position.clamp(0., length(&doc.montage.parts));
+        self.restore(doc.montage, position);
         self.loaded_project = modified(path);
         self.project = Some(path.to_owned());
         self.begin_draft(Some(path));
@@ -290,11 +347,13 @@ impl Editor {
 }
 
 impl Snapshot {
-    pub(super) fn same_edits(&self,other:&Snapshot)->bool{
-        if self.chosen==other.chosen{return self==other;}
-        let mut comparable=self.clone();
-        comparable.chosen=other.chosen;
-        &comparable==other
+    pub(super) fn same_edits(&self, other: &Snapshot) -> bool {
+        if self.chosen == other.chosen {
+            return self == other;
+        }
+        let mut comparable = self.clone();
+        comparable.chosen = other.chosen;
+        &comparable == other
     }
     fn map_sources(&mut self, map: impl Fn(&Path) -> PathBuf) {
         self.volumes.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
@@ -303,6 +362,11 @@ impl Snapshot {
         self.styles = std::mem::take(&mut self.styles).into_iter().map(|(p, v)| (map(&p), v)).collect();
         for part in &mut self.parts {
             part.path = map(&part.path);
+        }
+        for g in &mut self.graphics {
+            if let Some(path) = g.image.as_mut() {
+                *path = map(path);
+            }
         }
     }
 
@@ -351,7 +415,15 @@ impl Snapshot {
             if g.from < 0. || g.to <= g.from || g.text.len() > 512 {
                 return Err(invalid());
             }
+            if g.image.is_some() != (g.kind == GraphicKind::Picture) {
+                return Err(invalid());
+            }
             g.colour = g.colour.min(5);
+            g.opacity = g.opacity.clamp(0.02, 1.);
+            if g.kind == GraphicKind::Mask {
+                g.opacity = 1.;
+                g.animation = None;
+            }
             for i in 0..2 {
                 g.centre[i] = g.centre[i].clamp(0., 1.);
                 g.size[i] = g.size[i].clamp(0.01, 1.);

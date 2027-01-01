@@ -5,16 +5,18 @@ use crate::canvas::*;
 use crate::clips::{rate, vendor};
 use crate::link::Outcome;
 use crate::player::{Cmd, Mix, Player, length, locate};
+mod assets;
 mod inspector;
 mod lanes;
+mod placement;
 mod preview;
 mod project;
 mod recovery;
 mod waves;
 use crate::ui::*;
 use crate::window::Waker;
-use project::{Graphic, GraphicKind, Snapshot, default_levels, mixed};
-use replay_av::effects::{Bitmap, Effects, Grade, Guide};
+use project::{Graphic, GraphicKind, Lettering, Snapshot, default_levels, mixed};
+use replay_av::effects::{Animation, Bitmap, Effects, Grade, Guide};
 use replay_av::{Info, Part, Render, Shape};
 use replay_core::config::{CodecWish, Container, Quality};
 use replay_core::guide::{self, Zoom};
@@ -60,7 +62,7 @@ type Part3 = (f64, f64, f64);
 const SHORTEST: f64 = 0.1;
 
 pub struct Editor {
-    draft:recovery::Draft,
+    draft: recovery::Draft,
     player: Player,
     waker: Waker,
     parts: Vec<Part>,
@@ -76,8 +78,10 @@ pub struct Editor {
     effects: Effects,
     graphics: Vec<Graphic>,
     selected_layer: usize,
-    moving_layer: Option<(usize, [f32; 2])>,
-    assets: HashMap<(GraphicKind, u8, String), Arc<Bitmap>>,
+    moving_layer: Option<placement::Placement>,
+    assets: HashMap<(GraphicKind, u8, String, Lettering), Arc<Bitmap>>,
+    images: HashMap<PathBuf, Arc<Bitmap>>,
+    import: assets::Inbox,
     textures: Vec<(Arc<Bitmap>, Image)>,
     letters: Option<Canvas>,
     frame_pixels: Vec<u8>,
@@ -98,7 +102,7 @@ pub struct Editor {
     quality: Quality,
     limit: u32,
     drag: Option<Drag>,
-    lane_drag:Option<lanes::Motion>,
+    lane_drag: Option<lanes::Motion>,
     scrubbing: bool,
     /// Pixels per second, and how far the timeline is moved.
     zoom: f32,
@@ -114,7 +118,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(waker: Waker) -> Self {
         Editor {
-            draft:Default::default(),
+            draft: Default::default(),
             player: Player::start(waker),
             waker,
             parts: Vec::new(),
@@ -132,6 +136,8 @@ impl Editor {
             selected_layer: 0,
             moving_layer: None,
             assets: HashMap::new(),
+            images: HashMap::new(),
+            import: Default::default(),
             textures: vec![],
             letters: None,
             frame_pixels: vec![],
@@ -152,7 +158,7 @@ impl Editor {
             quality: Quality::High,
             limit: 10,
             drag: None,
-            lane_drag:None,
+            lane_drag: None,
             scrubbing: false,
             zoom: 1.0,
             left: 0.0,
@@ -177,7 +183,7 @@ impl Editor {
         self.picture.is_some()
     }
 
-    pub fn leave(&mut self){
+    pub fn leave(&mut self) {
         self.peaks.clear();
         self.pause();
     }
@@ -188,13 +194,17 @@ impl Editor {
 
     /// Opens clips. With `best` only what lies around their markers stays.
     pub fn load(&mut self, s: &mut Shared, files: Vec<PathBuf>, best: bool) {
-        if !self.protect(s,Some((files.clone(),best))){return;}
-        self.replace_media(s,files,best);
+        if !self.protect(s, Some((files.clone(), best))) {
+            return;
+        }
+        self.replace_media(s, files, best);
     }
 
-    pub(crate) fn is_document(path:&Path)->bool{project::is_project(path)}
+    pub(crate) fn is_document(path: &Path) -> bool {
+        project::is_project(path)
+    }
 
-    pub(crate) fn replace_media(&mut self,s:&mut Shared,files:Vec<PathBuf>,best:bool){
+    pub(crate) fn replace_media(&mut self, s: &mut Shared, files: Vec<PathBuf>, best: bool) {
         if let [path] = files.as_slice()
             && project::is_project(path)
         {
@@ -203,15 +213,15 @@ impl Editor {
             }
             return;
         }
-        self.open_sources(s,files,best);
+        self.open_sources(s, files, best);
         self.send(0.0);
         self.begin_draft(None);
-        if best || self.parts.len()>1 {
+        if best || self.parts.len() > 1 {
             self.draft.new_assembly();
         }
     }
 
-    fn open_sources(&mut self,s:&mut Shared,files:Vec<PathBuf>,best:bool){
+    fn open_sources(&mut self, s: &mut Shared, files: Vec<PathBuf>, best: bool) {
         self.pause();
         self.parts.clear();
         self.peaks.clear();
@@ -223,13 +233,15 @@ impl Editor {
         self.frame = Frame::Same;
         self.panel = Panel::Clip;
         self.gesture = None;
-        self.lane_drag=None;
-        self.drag=None;
-        self.frozen=None;
+        self.lane_drag = None;
+        self.drag = None;
+        self.frozen = None;
         self.fade = 0.;
         self.effects = Effects::default();
         self.graphics.clear();
         self.assets.clear();
+        self.images.clear();
+        self.import = Default::default();
         self.textures.clear();
         self.frame_pixels.clear();
         self.project = None;
@@ -300,7 +312,7 @@ impl Editor {
 
     fn send(&self, t: f64) {
         self.player.tell(Cmd::Gains(self.mix()));
-        self.player.set_parts(self.parts.clone(),t);
+        self.player.set_parts(self.parts.clone(), t);
     }
 
     fn split(&mut self, t: f64) {
@@ -376,6 +388,7 @@ impl Editor {
                 self.player.tell(Cmd::Seek(time));
             }
         }
+        self.receive_asset(s);
         self.prepare_preview(ui, time, picture);
         let mut area = r;
         let side = area.take_right((r.w * 0.30).clamp(284., 352.));
@@ -422,7 +435,7 @@ impl Editor {
         ) {
             self.pick_project(s);
         }
-        self.drafts_menu(ui,s,rect(m.0-118.,m.1+190.,236.,36.),false);
+        self.drafts_menu(ui, s, rect(m.0 - 118., m.1 + 190., 236., 36.), false);
     }
 
     /// The shape of the finished video.
@@ -612,8 +625,8 @@ impl Editor {
         self.peaks.begin();
         // Parts
         let has_zoom = self.effects.guides.values().any(|g| !g.style.zooms.is_empty());
-        let rows=lanes::Rows::for_graphics(&self.graphics);
-        let lanes=usize::from(has_zoom)+rows.count;
+        let rows = lanes::Rows::for_graphics(&self.graphics);
+        let lanes = usize::from(has_zoom) + rows.count;
         let strip = rect(view.x, ruler.bottom() + 4.0, view.w, 112.0 - lanes as f32 * 17.0);
         let mut begin = 0.0;
         let parts = self.parts.clone();
@@ -650,6 +663,10 @@ impl Editor {
             if tl.hot || tr_.hot || tl.held || tr_.held {
                 ui.s.pointer = Pointer::Across;
             }
+            if (tl.pressed || tr_.pressed || body.pressed) && self.panel == Panel::Layers {
+                self.panel = Panel::Clip;
+                ui.s.again = true;
+            }
             if tl.pressed || tr_.pressed {
                 self.remember();
                 self.chosen = n;
@@ -678,7 +695,7 @@ impl Editor {
         match self.drag {
             Some(Drag::Left(n, was)) => {
                 let p = &mut self.parts[n];
-                let to = (was.0 + moved * p.speed).clamp(0.0, was.1 - SHORTEST);
+                let to = (was.0 + moved * p.speed).clamp(0., (was.1 - SHORTEST.min(was.1 - was.0)).max(0.));
                 if to != p.from {
                     p.from = to;
                     change = Some(was.2);
@@ -687,7 +704,7 @@ impl Editor {
             Some(Drag::Right(n, was)) => {
                 let most = self.infos.get(&self.parts[n].path).map_or(was.1, |i| i.seconds);
                 let p = &mut self.parts[n];
-                let to = (was.1 + moved * p.speed).clamp(was.0 + SHORTEST, most.max(was.0 + SHORTEST));
+                let to = (was.1 + moved * p.speed).clamp((was.0 + SHORTEST.min(was.1 - was.0)).min(most), most);
                 if to != p.to {
                     p.to = to;
                     change = Some((was.2 + p.seconds() - 0.01).max(0.0));
@@ -726,7 +743,7 @@ impl Editor {
             None => {}
         }
         if let Some(t) = change {
-            self.player.set_parts(self.parts.clone(),t);
+            self.player.set_parts(self.parts.clone(), t);
             self.player.tell(Cmd::Drag(t));
         }
         if matches!(self.drag, Some(Drag::Left(..) | Drag::Right(..))) && (ui.i.released || !ui.i.down) {
@@ -740,7 +757,7 @@ impl Editor {
             ui.s.again = true;
         }
 
-        let lane_y=self.lanes(ui,lanes::Viewport{view,y:strip.bottom()+5.,scale,left,total,time},&rows,has_zoom);
+        let lane_y = self.lanes(ui, lanes::Viewport { view, y: strip.bottom() + 5., scale, left, total, time }, &rows, has_zoom);
         let mut footer = rect(view.x, r.bottom() - 36., view.w, 28.);
         let zoom_in = ui.icon_button(id("timeline plus", 0), footer.take_right(29.), '\u{E710}', tr("Приблизить шкалу", "Zoom in"));
         let mut z = self.zoom.log2();
@@ -822,12 +839,12 @@ impl Editor {
             if x + each > seen.x && x < seen.right() {
                 // The same few moments for every zoom, so most pictures are there already.
                 let at = p.from + (x - b.x) as f64 * per;
-                let span=each as f64*per;
-                let frame=1./info.rate().max(1.);
-                let precise=span<=1.0 || p.to-p.from<2.;
-                let grid=if precise{frame}else{[0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0].into_iter().find(|g| *g >= span*0.7).unwrap_or(120.)};
-                let at=((at/grid).round()*grid).clamp(p.from,(p.to-frame).max(p.from));
-                if let Some(i) = s.thumbs.moment(&p.path, at.min(info.seconds),precise) {
+                let span = each as f64 * per;
+                let frame = 1. / info.rate().max(1.);
+                let precise = span <= 1.0 || p.to - p.from < 2.;
+                let grid = if precise { frame } else { [0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0].into_iter().find(|g| *g >= span * 0.7).unwrap_or(120.) };
+                let at = ((at / grid).round() * grid).clamp(p.from, (p.to - frame).max(p.from));
+                if let Some(i) = s.thumbs.moment(&p.path, at.min(info.seconds), precise) {
                     let w = each.min(b.right() - x);
                     let part = rect(0.0, 0.0, i.width as f32 * w / each, i.height as f32);
                     ui.c.image_part(i, part, rect(x, pictures.y, w, pictures.h), 0.0, 1.0);
@@ -837,29 +854,35 @@ impl Editor {
         }
         let wave = rect(b.x, pictures.bottom(), b.w, b.h - pictures.h);
         ui.c.fill(wave, 0.0, t.panel);
-        if !info.sound.is_empty() && seen.w>4. {
+        if !info.sound.is_empty() && seen.w > 4. {
             // Show the soloed source when exactly one track is active.
-            let mut active=self.volumes.get(&p.path).into_iter().flatten().enumerate().filter(|(_,v)|**v>0.);
-            let (track,volume)=match (active.next(),active.next()){
-                (None,_) =>(0,0.),
-                (Some((n,gain)),None)=>(n+usize::from(mixed(&info)),*gain),
-                _=>(0,1.),
+            let mut active = self.volumes.get(&p.path).into_iter().flatten().enumerate().filter(|(_, v)| **v > 0.);
+            let (track, volume) = match (active.next(), active.next()) {
+                (None, _) => (0, 0.),
+                (Some((n, gain)), None) => (n + usize::from(mixed(&info)), *gain),
+                _ => (0, 1.),
             };
-            let seconds=|x:f32| (p.from+(x-b.x) as f64*per).clamp(p.from,p.to);
+            let seconds = |x: f32| (p.from + (x - b.x) as f64 * per).clamp(p.from, p.to);
             let middle = wave.y + wave.h / 2.;
-            if volume==0. {
-                ui.c.hair(seen.x,middle,seen.w,0.,t.muted.fade(0.5));
-            }else if let Some(region)=self.peaks.visible(&p.path,track,seconds(seen.x),seconds(seen.right()),self.waker) {
+            if volume == 0. {
+                ui.c.hair(seen.x, middle, seen.w, 0., t.muted.fade(0.5));
+            } else if let Some(region) = self.peaks.visible(&p.path, track, seconds(seen.x), seconds(seen.right()), self.waker) {
                 let mut x = seen.x.max(b.x + 2.0);
                 while x < seen.right().min(b.right() - 2.0) {
-                    if let Some(most)=region.peak(seconds(x),seconds(x+3.)){
-                        let h=(most as f32*volume/255.).min(1.).sqrt()*(wave.h/2.-4.);
+                    if let Some(most) = region.peak(seconds(x), seconds(x + 3.)) {
+                        let h = (most as f32 * volume / 255.).min(1.).sqrt() * (wave.h / 2. - 4.);
                         ui.c.fill(rect(x, middle - h.max(0.5), 2.0, h.max(0.5) * 2.0), 1.0, if on { t.text.fade(0.75) } else { t.muted.fade(0.8) });
                     }
-                    x+=3.;
+                    x += 3.;
                 }
-            }else if seen.w>300. {
-                ui.c.text(rect(seen.x,wave.y,seen.w,wave.h),tr("Увеличьте шкалу, чтобы увидеть звук","Zoom in to see the waveform"),Style::Small,t.muted,Align::Centre);
+            } else if seen.w > 300. {
+                ui.c.text(
+                    rect(seen.x, wave.y, seen.w, wave.h),
+                    tr("Увеличьте шкалу, чтобы увидеть звук", "Zoom in to see the waveform"),
+                    Style::Small,
+                    t.muted,
+                    Align::Centre,
+                );
             }
         }
         if p.speed != 1.0 {
@@ -882,7 +905,7 @@ impl Editor {
     }
 
     fn shortcuts(&mut self, ui: &mut Ui, time: f64, playing: bool) {
-        if !ui.enabled || ui.is_editing() || self.lane_drag.is_some() || self.drag.is_some(){
+        if !ui.enabled || ui.is_editing() || self.lane_drag.is_some() || self.drag.is_some() || self.moving_layer.is_some() {
             return;
         }
         let i = ui.i;
@@ -898,6 +921,19 @@ impl Editor {
                 VK_RIGHT => self.player.tell(Cmd::Step(many)),
                 VK_HOME => self.player.tell(Cmd::Seek(0.0)),
                 VK_END => self.player.tell(Cmd::Seek(length(&self.parts))),
+                VK_DELETE | VK_BACK if self.panel == Panel::Layers && self.selected_layer < self.graphics.len() => {
+                    self.remember();
+                    self.graphics.remove(self.selected_layer);
+                    self.selected_layer = self.selected_layer.min(self.graphics.len().saturating_sub(1));
+                    self.rebuild_layers();
+                }
+                VK_D if ctrl && self.panel == Panel::Layers && self.selected_layer < self.graphics.len() => {
+                    if self.graphics.len() < assets::MAX_LAYERS {
+                        self.remember();
+                        self.duplicate_layer();
+                        self.rebuild_layers();
+                    }
+                }
                 VK_DELETE | VK_BACK => self.remove(time),
                 VK_S if !ctrl => self.split(time),
                 VK_D if ctrl => self.duplicate(),

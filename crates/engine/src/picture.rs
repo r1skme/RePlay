@@ -58,7 +58,9 @@ type HRESULT = windows::core::HRESULT;
 /// A PNG or a JPEG, whatever the name says.
 pub fn save(path: &Path, width: u32, height: u32, pixels: &mut [u8]) -> Result<()> {
     unsafe {
-        if !valid_size(width,height) || pixels.len() != width as usize * height as usize * 4 {return Err(Error(E_INVALIDARG));}
+        if !valid_size(width, height) || pixels.len() != width as usize * height as usize * 4 {
+            return Err(Error(E_INVALIDARG));
+        }
         let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
         let to = factory()?.CreateStream()?;
         to.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
@@ -68,12 +70,18 @@ pub fn save(path: &Path, width: u32, height: u32, pixels: &mut [u8]) -> Result<(
 
 /// Keep a corrupt or very large import within Direct2D and WIC row/texture limits.
 /// 16K UHD fits. The allocation must be checked before multiplying in u32.
-pub fn valid_size(width: u32,height:u32) -> bool {
+pub fn valid_size(width: u32, height: u32) -> bool {
     (1..=16384).contains(&width) && (1..=16384).contains(&height) && width * height <= 135_000_000
 }
 
 /// Any picture file as BGRA with premultiplied transparency.
 pub fn load(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
+    load_bounded(path, (16384, 16384)).map(|p| p.0)
+}
+
+/// Decode into a bounded surface, without first allocating a full-size
+/// copy of e.g. a 16K screenshot. Scale premultiplied channels together.
+pub fn load_bounded(path: &Path, maximum: (u32, u32)) -> Result<((u32, u32, Vec<u8>), (u32, u32))> {
     unsafe {
         let f = factory()?;
         let d = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
@@ -81,10 +89,20 @@ pub fn load(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
         c.Initialize(&d.GetFrame(0)?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let (mut w, mut h) = (0, 0);
         c.GetSize(&mut w, &mut h)?;
-        if !valid_size(w,h) {return Err(Error(E_INVALIDARG));}
-        let mut pixels = vec![0; (w * h * 4) as usize];
-        c.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
-        Ok((w, h, pixels))
+        if !valid_size(w, h) {
+            return Err(Error(E_INVALIDARG));
+        }
+        let scale = (maximum.0.clamp(1, 16384) as f64 / w as f64).min(maximum.1.clamp(1, 16384) as f64 / h as f64).min(1.);
+        let (sw, sh) = (((w as f64 * scale).round() as u32).max(1), ((h as f64 * scale).round() as u32).max(1));
+        let mut pixels = vec![0; (sw * sh * 4) as usize];
+        if (w, h) == (sw, sh) {
+            c.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        } else {
+            let scaler = f.CreateBitmapScaler()?;
+            scaler.Initialize(&c, sw, sh, WICBitmapInterpolationModeFant)?;
+            scaler.CopyPixels(std::ptr::null(), sw * 4, &mut pixels)?;
+        }
+        Ok(((sw, sh, pixels), (w, h)))
     }
 }
 

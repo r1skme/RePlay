@@ -335,7 +335,7 @@ fn make(w: &Want, alive: &mut dyn FnMut() -> bool) -> Result<((u32, u32, Vec<u8>
         return Ok((replay_av::thumbnail(&w.path, at, w.width).map_err(text)?, Inside::default()));
     }
     let (jpg, about) = (paths::thumbs().join(format!("{:016x}.jpg", w.key)), paths::thumbs().join(format!("{:016x}.json", w.key)));
-    if let (Ok(p), Ok(a)) = (replay_engine::picture::load(&jpg), std::fs::read(&about))
+    if let (Ok(p), Ok(a)) = (replay_engine::picture::load_bounded(&jpg,(w.width,1024)).map(|(data,_)|data), std::fs::read(&about))
         && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&a)
     {
         let n = |k: &str| v[k].as_f64().unwrap_or(0.0);
@@ -351,8 +351,8 @@ fn make(w: &Want, alive: &mut dyn FnMut() -> bool) -> Result<((u32, u32, Vec<u8>
             (picture, Inside { seconds: info.seconds, width: info.width, height: info.height, fps: info.rate(), markers })
         }
         Kind::Picture => {
-            let (pw, ph, pixels) = replay_engine::picture::load(&w.path).map_err(|e| e.message())?;
-            (shrink(pw, ph, &pixels, w.width), Inside { width: pw, height: ph, ..Default::default() })
+            let (picture,(width,height))=replay_engine::picture::load_bounded(&w.path,(w.width,720)).map_err(|e|e.message())?;
+            (picture,Inside{width,height,..Default::default()})
         }
     };
     let _ = std::fs::create_dir_all(paths::thumbs());
@@ -363,32 +363,6 @@ fn make(w: &Want, alive: &mut dyn FnMut() -> bool) -> Result<((u32, u32, Vec<u8>
         json!({ "seconds": inside.seconds, "width": inside.width, "height": inside.height, "fps": inside.fps, "markers": inside.markers }).to_string(),
     );
     Ok(((pw, ph, pixels), inside))
-}
-
-/// Averages blocks of pixels.
-fn shrink(w: u32, h: u32, pixels: &[u8], width: u32) -> (u32, u32, Vec<u8>) {
-    let n = (w / width).max(1);
-    if n == 1 {
-        return (w, h, pixels.to_vec());
-    }
-    let (sw, sh) = (w / n, (h / n).max(1));
-    let mut out = Vec::with_capacity((sw * sh * 4) as usize);
-    for y in 0..sh {
-        for x in 0..sw {
-            let mut sum = [0u32; 4];
-            let rows = n.min(h);
-            for dy in 0..rows {
-                let row = (((y * n + dy) * w + x * n) * 4) as usize;
-                for p in pixels[row..row + n as usize * 4].chunks_exact(4) {
-                    for (s, v) in sum.iter_mut().zip(p) {
-                        *s += *v as u32;
-                    }
-                }
-            }
-            out.extend(sum.map(|s| (s / (n * rows)) as u8));
-        }
-    }
-    (sw, sh, out)
 }
 
 #[cfg(test)]
@@ -419,8 +393,12 @@ mod tests {
 
     #[test]
     fn large_pictures_are_averaged() {
-        let pixels: Vec<u8> = (0..16 * 8).flat_map(|n| [if n % 2 == 0 { 0 } else { 200 }, 10, 20, 255]).collect();
-        let (w, h, p) = shrink(16, 8, &pixels, 8);
+        let mut pixels: Vec<u8> = (0..16 * 8).flat_map(|n| [if n % 2 == 0 { 0 } else { 200 }, 10, 20, 255]).collect();
+        let file=std::env::temp_dir().join(format!("replay-scale-{}.png",std::process::id()));
+        replay_engine::picture::save(&file,16,8,&mut pixels).unwrap();
+        let ((w,h,p),original)=replay_engine::picture::load_bounded(&file,(8,8)).unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(original,(16,8));
         assert_eq!((w, h, &p[..4]), (8, 4, &[100u8, 10, 20, 255][..]));
     }
 }

@@ -16,7 +16,10 @@ impl Editor {
     /// Render text once with DirectWrite. Both preview and export then
     /// sample the same premultiplied image, including fallback glyphs.
     fn graphic_image(&mut self, g: &Graphic) -> Option<Arc<Bitmap>> {
-        let key = (g.kind, g.colour, g.text.clone());
+        if g.kind == Picture {
+            return self.images.get(g.image.as_ref()?).cloned();
+        }
+        let key = (g.kind, g.colour, g.text.clone(), g.lettering);
         if let Some(bitmap) = self.assets.get(&key) {
             return Some(bitmap.clone());
         }
@@ -25,18 +28,55 @@ impl Editor {
             Bitmap::solid([(colour.b * 255.) as u8, (colour.g * 255.) as u8, (colour.r * 255.) as u8, 255])
         } else {
             if self.letters.is_none() {
-                self.letters = Canvas::new(None, (1920, 256), 3.).ok();
+                self.letters = Canvas::new(None, (1344, 384), 2.).ok();
             }
             let c = self.letters.as_ref()?;
             c.begin(hex(0).fade(0.));
             let (w, h) = match g.kind {
                 Title => {
                     let style = Style::Heading;
-                    let w = (c.measure(&g.text, style).ceil() + 32.).clamp(40., 638.);
-                    let h = 42.;
-                    let bg = if g.colour == 0 { hex(0xF3F3F1) } else { hex(0x101217) };
-                    c.fill(rect(0., 0., w, h), 7., bg.fade(0.92));
-                    c.text(rect(12., 0., w - 24., h), &g.text, style, colour, Align::Centre);
+                    let mut rows = Vec::new();
+                    let mut line = String::new();
+                    for word in g.text.split_whitespace() {
+                        let next = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+                        if !line.is_empty() && c.measure(&next, style) > 632. {
+                            rows.push(std::mem::take(&mut line));
+                        }
+                        if !line.is_empty() {
+                            line.push(' ');
+                        }
+                        if c.measure(word, style) > 632. {
+                            for ch in word.chars() {
+                                if c.measure(&format!("{line}{ch}"), style) > 632. && !line.is_empty() {
+                                    rows.push(std::mem::take(&mut line));
+                                }
+                                line.push(ch);
+                            }
+                        } else {
+                            line.push_str(word);
+                        }
+                    }
+                    rows.push(line);
+                    let w = (rows.iter().map(|s| c.measure(s, style)).fold(0., f32::max).ceil() + 32.).clamp(40., 670.);
+                    let h = 42. + (rows.len() - 1) as f32 * 28.;
+                    if h > 192. {
+                        let _ = c.end();
+                        return None;
+                    }
+                    let contrast = if g.colour == 0 { hex(0xF3F3F1) } else { hex(0x101217) };
+                    if g.lettering == Lettering::Card {
+                        c.fill(rect(0., 0., w, h), 7., contrast.fade(0.92));
+                    }
+                    for (i, line) in rows.iter().enumerate() {
+                        let r = rect(12., i as f32 * 28., w - 24., 42.);
+                        if g.lettering == Lettering::Outline {
+                            for n in 0..12 {
+                                let a = n as f32 * std::f32::consts::TAU / 12.;
+                                c.text(rect(r.x + a.cos() * 1.8, r.y + a.sin() * 1.8, r.w, r.h), line, style, contrast, Align::Centre);
+                            }
+                        }
+                        c.text(r, line, style, colour, Align::Centre);
+                    }
                     (w, h)
                 }
                 Box => {
@@ -47,10 +87,10 @@ impl Editor {
                     c.shape(&[(1., 69.), (118., 16.), (94., 8.), (158., 1.), (123., 48.), (124., 29.), (5., 78.)], colour);
                     (160., 80.)
                 }
-                Mask => unreachable!(),
+                Mask | Picture => unreachable!(),
             };
             c.end().ok()?;
-            let (width, height) = ((w * 3.).round() as u32, (h * 3.).round() as u32);
+            let (width, height) = ((w * 2.).round() as u32, (h * 2.).round() as u32);
             let source = c.read().ok()?;
             let mut pixels = Vec::with_capacity((width * height * 4) as usize);
             for row in source.chunks_exact(c.size.0 as usize * 4).take(height as usize) {
@@ -58,8 +98,10 @@ impl Editor {
             }
             Arc::new(Bitmap { width, height, pixels })
         };
-        if self.assets.len() > 32 {
-            self.assets.clear();
+        if self.assets.len() > self.graphics.len() + 8 {
+            self.assets.retain(|(kind, colour, text, lettering), _| {
+                self.graphics.iter().any(|g| g.kind == *kind && g.colour == *colour && g.text == *text && g.lettering == *lettering)
+            });
         }
         self.assets.insert(key, bitmap.clone());
         Some(bitmap)
@@ -70,9 +112,15 @@ impl Editor {
         let ratio = size.1 as f32 / size.0.max(1) as f32;
         self.effects.layers.clear();
         for g in self.graphics.clone() {
-            let Some(bitmap) = self.graphic_image(&g) else { continue };
+            let Some(bitmap) = self.graphic_image(&g) else {
+                self.effects.layers.clear();
+                return;
+            };
             let [mut w, mut h] = g.size;
-            if g.kind == Title {
+            if matches!(g.kind, Title | Picture) {
+                if g.kind == Title {
+                    h = (h * (bitmap.height as f32 / 84.)).min(0.88);
+                }
                 let raw = h * ratio * bitmap.width as f32 / bitmap.height as f32;
                 w = raw.min(0.96);
                 if raw > 0.96 {
@@ -81,8 +129,12 @@ impl Editor {
             }
             let x = (g.centre[0] - w / 2.).clamp(0., 1. - w);
             let y = (g.centre[1] - h / 2.).clamp(0., 1. - h);
-            let stamp = Stamp::new(bitmap, [x, y, w, h]);
-            self.effects.layers.push(Layer { from: g.from, to: g.to, stamp, fade: if g.kind == Title { 0.14 } else { 0. } });
+            let mut stamp = Stamp::new(bitmap, [x, y, w, h]);
+            if g.kind != Mask {
+                stamp.opacity = g.opacity;
+            }
+            let animation = g.motion();
+            self.effects.layers.push(Layer { from: g.from, to: g.to, stamp, fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
         }
     }
 
@@ -182,38 +234,8 @@ impl Editor {
         if !problem.is_empty() {
             ui.c.text(b, problem, Style::Body, hex(0xFFFFFF), Align::Centre);
         }
-        if self.panel == Panel::Layers {
-            for (n, l) in self.effects.layers.iter().enumerate().rev() {
-                if time < l.from || time >= l.to {
-                    continue;
-                }
-                let r = within(b, l.stamp.rect);
-                let hit = ui.touch(id("edit layer", n), r);
-                if n == self.selected_layer || hit.hot {
-                    ui.c.stroke(r.inset(-2.), 3., 1.5, t.accent);
-                }
-                if hit.pressed
-                    && let Some(g) = self.graphics.get(n)
-                {
-                    self.pause();
-                    self.moving_layer = Some((n, g.centre));
-                    self.selected_layer = n;
-                    break;
-                }
-            }
-            if let Some((n, centre)) = self.moving_layer {
-                if let Some(g) = self.graphics.get_mut(n)
-                    && ui.i.down
-                {
-                    let (dx, dy) = ui.dragged();
-                    g.centre = [(centre[0] + dx / b.w.max(1.)).clamp(0., 1.), (centre[1] + dy / b.h.max(1.)).clamp(0., 1.)];
-                    self.rebuild_layers();
-                    ui.s.again = true;
-                } else {
-                    self.moving_layer = None;
-                }
-                return;
-            }
+        if self.panel == Panel::Layers && self.place_layer(ui, b, time) {
+            return;
         }
         let hit = ui.touch(id("screen", 0), b);
         if hit.clicked {

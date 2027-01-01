@@ -32,7 +32,9 @@ pub trait App {
         true
     }
     /// A previously requested background export has drained its queue.
-    fn work_completed(&mut self,_minimized:bool)->bool {false}
+    fn work_completed(&mut self, _minimized: bool) -> bool {
+        false
+    }
     /// Files that were dropped here, or the words another start of the program was given.
     fn open(&mut self, _words: Vec<String>) {}
     /// Keys that are pressed for a new hotkey are not used for anything else.
@@ -87,20 +89,28 @@ impl Waker {
         }
     }
 
-    pub(crate) fn minimize(self){
-        if self.0!=0 {let _=unsafe{PostMessageW(Some(self.handle()),WM_SYSCOMMAND,WPARAM(SC_MINIMIZE as usize),LPARAM(0))};}
+    pub(crate) fn minimize(self) {
+        if self.0 != 0 {
+            let _ = unsafe { PostMessageW(Some(self.handle()), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0)) };
+        }
     }
 
-    pub(crate) fn work_done(self){
-        if self.0!=0 {let _=unsafe{PostMessageW(Some(self.handle()),WORK_DONE,WPARAM(0),LPARAM(0))};}
+    pub(crate) fn work_done(self) {
+        if self.0 != 0 {
+            let _ = unsafe { PostMessageW(Some(self.handle()), WORK_DONE, WPARAM(0), LPARAM(0)) };
+        }
     }
 
     pub(crate) fn drag_pin(self) {
-        if self.0!=0 {let _=unsafe {PostMessageW(Some(self.handle()),DRAG_PIN,WPARAM(0),LPARAM(0))};}
+        if self.0 != 0 {
+            let _ = unsafe { PostMessageW(Some(self.handle()), DRAG_PIN, WPARAM(0), LPARAM(0)) };
+        }
     }
 
-    pub(crate) fn size_pin(self, width:u32, height:u32) {
-        if self.0!=0 {let _=unsafe {PostMessageW(Some(self.handle()),SIZE_PIN,WPARAM(width as usize),LPARAM(height as isize))};}
+    pub(crate) fn size_pin(self, width: u32, height: u32) {
+        if self.0 != 0 {
+            let _ = unsafe { PostMessageW(Some(self.handle()), SIZE_PIN, WPARAM(width as usize), LPARAM(height as isize)) };
+        }
     }
 
     pub fn handle(&self) -> HWND {
@@ -123,13 +133,23 @@ pub fn system_is_dark() -> bool {
     use windows::Win32::System::Registry::*;
     let (mut value, mut size) = (1u32, 4u32);
     let found = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some(&mut value as *mut u32 as _), Some(&mut size))
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as _),
+            Some(&mut size),
+        )
     };
     found.is_err() || value == 0
 }
 
 pub fn pasted() -> Option<String> {
-    if std::env::var_os("REPLAY_NO_CLIPBOARD").is_some() { return None; }
+    if std::env::var_os("REPLAY_NO_CLIPBOARD").is_some() {
+        return None;
+    }
     unsafe {
         OpenClipboard(None).ok()?;
         let text = GetClipboardData(13).ok().and_then(|h| {
@@ -137,7 +157,7 @@ pub fn pasted() -> Option<String> {
             if p.is_null() {
                 return None;
             }
-            let n = (0..(GlobalSize(HGLOBAL(h.0))/2).min(1 << 20)).take_while(|n| *p.add(*n) != 0).count();
+            let n = (0..(GlobalSize(HGLOBAL(h.0)) / 2).min(1 << 20)).take_while(|n| *p.add(*n) != 0).count();
             let text = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
             let _ = GlobalUnlock(HGLOBAL(h.0));
             Some(text)
@@ -169,7 +189,13 @@ pub fn run(look: Look, make: impl FnOnce(Waker) -> Box<dyn App>) -> Result<()> {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = HSTRING::from(look.class);
         let icon = LoadIconW(Some(instance), windows::core::PCWSTR(1 as _)).unwrap_or_default();
-        let about = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: windows::core::PCWSTR(class.as_ptr()), hIcon: icon, ..Default::default() };
+        let about = WNDCLASSW {
+            lpfnWndProc: Some(procedure),
+            hInstance: instance,
+            lpszClassName: windows::core::PCWSTR(class.as_ptr()),
+            hIcon: icon,
+            ..Default::default()
+        };
         RegisterClassW(&about);
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
@@ -209,7 +235,19 @@ pub fn run(look: Look, make: impl FnOnce(Waker) -> Box<dyn App>) -> Result<()> {
         let mut calm = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut calm as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
         let state = State::new(!calm.as_bool());
-        WINDOW.set(Some(Window { handle, canvas, state, input: Input::default(), app, dirty: true, hot: Part::None, held: Part::None, tracking: false, clicks: (0, (0, 0)), cover: look.cover.is_some() }));
+        WINDOW.set(Some(Window {
+            handle,
+            canvas,
+            state,
+            input: Input::default(),
+            app,
+            dirty: true,
+            hot: Part::None,
+            held: Part::None,
+            tracking: false,
+            clicks: (0, (0, 0)),
+            cover: look.cover.is_some(),
+        }));
         let _ = SetWindowPos(handle, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
         DragAcceptFiles(handle, true);
         paint(handle);
@@ -282,6 +320,9 @@ unsafe fn apply_pointer(p: Pointer) {
         Pointer::Hand => IDC_HAND,
         Pointer::Text => IDC_IBEAM,
         Pointer::Across => IDC_SIZEWE,
+        Pointer::Move => IDC_SIZEALL,
+        Pointer::Diagonal => IDC_SIZENWSE,
+        Pointer::Opposite => IDC_SIZENESW,
         Pointer::Cross => IDC_CROSS,
     };
     unsafe {
@@ -314,7 +355,18 @@ fn buttons(w: &Window, t: Theme) {
             let c = if part == Part::Close { t.red } else { t.raised };
             w.canvas.fill(r, 0.0, if w.held == part { c.fade(0.8) } else { c });
         }
-        w.canvas.icon(r, glyph, Style::IconSmall, if hot && part == Part::Close { hex(0xFFFFFF) } else if hot { t.text } else { t.muted });
+        w.canvas.icon(
+            r,
+            glyph,
+            Style::IconSmall,
+            if hot && part == Part::Close {
+                hex(0xFFFFFF)
+            } else if hot {
+                t.text
+            } else {
+                t.muted
+            },
+        );
     }
 }
 
@@ -564,22 +616,26 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 let _ = KillTimer(Some(h), w.0);
                 with(|win| win.dirty = true);
             }
-            DRAG_PIN if with(|v|v.cover)==Some(true) => {
-                let _=ReleaseCapture();
-                with(|v| { v.input.down=false; v.input.released=true; v.dirty=true; });
-                let mut p=POINT::default();
-                let _=GetCursorPos(&mut p);
-                SendMessageW(h,WM_NCLBUTTONDOWN,Some(WPARAM(HTCAPTION as usize)),Some(LPARAM(((p.x as u16 as u32)|((p.y as u16 as u32)<<16)) as isize)));
+            DRAG_PIN if with(|v| v.cover) == Some(true) => {
+                let _ = ReleaseCapture();
+                with(|v| {
+                    v.input.down = false;
+                    v.input.released = true;
+                    v.dirty = true;
+                });
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                SendMessageW(h, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(((p.x as u16 as u32) | ((p.y as u16 as u32) << 16)) as isize)));
             }
-            SIZE_PIN if with(|v|v.cover)==Some(true) => {
-                let mut r=RECT::default();
-                let _=GetWindowRect(h,&mut r);
-                let (width,height)=((w.0 as i32).clamp(1,16384),(l.0 as i32).clamp(1,16384));
-                let mut p=POINT::default();
-                let _=GetCursorPos(&mut p);
-                let x=p.x-((p.x-r.left) as f32*width as f32/(r.right-r.left).max(1) as f32) as i32;
-                let y=p.y-((p.y-r.top) as f32*height as f32/(r.bottom-r.top).max(1) as f32) as i32;
-                let _=SetWindowPos(h,None,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+            SIZE_PIN if with(|v| v.cover) == Some(true) => {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(h, &mut r);
+                let (width, height) = ((w.0 as i32).clamp(1, 16384), (l.0 as i32).clamp(1, 16384));
+                let mut p = POINT::default();
+                let _ = GetCursorPos(&mut p);
+                let x = p.x - ((p.x - r.left) as f32 * width as f32 / (r.right - r.left).max(1) as f32) as i32;
+                let y = p.y - ((p.y - r.top) as f32 * height as f32 / (r.bottom - r.top).max(1) as f32) as i32;
+                let _ = SetWindowPos(h, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             WAKE | WM_SETTINGCHANGE | WM_ACTIVATE => {
                 with(|win| {
@@ -627,17 +683,24 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 });
             }
             WORK_DONE => {
-                let small=IsIconic(h).as_bool();
-                let close=with(|win|{win.dirty=true;win.app.work_completed(small)}).unwrap_or(false);
-                if close {let _=PostMessageW(Some(h),WM_CLOSE,WPARAM(0),LPARAM(0));}
-                else if small {let _=ShowWindow(h,SW_RESTORE);}
+                let small = IsIconic(h).as_bool();
+                let close = with(|win| {
+                    win.dirty = true;
+                    win.app.work_completed(small)
+                })
+                .unwrap_or(false);
+                if close {
+                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                } else if small {
+                    let _ = ShowWindow(h, SW_RESTORE);
+                }
                 return LRESULT(0);
             }
             WM_CLOSE => {
                 if with(|win| win.app.closing()).unwrap_or(true) {
                     let _ = DestroyWindow(h);
-                }else if IsIconic(h).as_bool(){
-                    let _=ShowWindow(h,SW_RESTORE);
+                } else if IsIconic(h).as_bool() {
+                    let _ = ShowWindow(h, SW_RESTORE);
                 }
             }
             WM_DESTROY => PostQuitMessage(0),
