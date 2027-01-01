@@ -25,6 +25,8 @@ use std::time::Duration;
 pub enum Act {
     Ask(Command, Sender<Answer>),
     Key(Action),
+    /// Native menu commands are checked again when they reach the controller.
+    Tray(Box<Tray>,Command),
     Store(Event),
     Recoverable(PathBuf,f64),
     Moment(Moment),
@@ -35,7 +37,6 @@ pub enum Act {
     Sleep(bool),
     BusyKeys(Vec<Action>),
     Integrations(Vec<(String, String)>),
-    /// The tray icon wants to know how things are.
     Quit,
 }
 
@@ -67,6 +68,41 @@ pub enum Light {
     Trouble,
 }
 
+/// Small snapshot for the native tray. Never open the settings file or
+/// block the Windows message loop while the menu is open.
+#[derive(Clone,Default,PartialEq,Debug)]
+pub struct Tray{
+    pub text:String,
+    pub recording:bool,
+    pub paused:bool,
+    pub replay:bool,
+    pub ready:bool,
+    pub target:Target,
+    pub blocked:bool,
+    pub displays:Vec<TrayDisplay>,
+}
+#[derive(Clone,Default,PartialEq,Debug)]
+pub struct TrayDisplay{
+    pub recording:bool,
+    pub paused:bool,
+    pub ready:bool,
+    pub size:(u32,u32),
+}
+impl Tray{
+    pub fn accepts(&self,previous:&Self,command:&Command)->bool{
+        if matches!(command,Command::Shot{..} | Command::Capture{..}){return !self.blocked}
+        if self.target!=previous.target{return false;}
+        match command{
+            Command::Replay=>self.replay==previous.replay,
+            Command::Record=>self.recording==previous.recording&&self.displays.iter().map(|d|d.recording).eq(previous.displays.iter().map(|d|d.recording)),
+            Command::Pause=>self.recording&&self.paused==previous.paused,
+            Command::Save{..}=>self.ready,
+            Command::Display{id,..}=>matches!(&self.target,Target::Screens(ids) if ids.contains(id)),
+            _=>false,
+        }
+    }
+}
+
 pub type ShotWindow = fn(&str, &str, &shot::Shot, (i32,i32)) -> std::io::Result<()>;
 
 /// What the program around the engine does for it.
@@ -76,7 +112,7 @@ pub struct Outside {
     /// Opens the window, or another part of the program.
     pub open: fn(&[String]),
     pub frame: ShotWindow,
-    pub light: Box<dyn Fn(Light, &str) + Send>,
+    pub light: Box<dyn Fn(Light, &Tray) + Send>,
     /// Hotkeys should be registered again, or let go.
     pub keys: Box<dyn Fn(Option<&Config>) + Send>,
     /// New settings for everything that is not in this crate.
@@ -125,7 +161,7 @@ pub struct Control {
     shy: HashSet<String>,
     still: (u64, i64),
     highlight: Option<Highlight>,
-    shown: Option<(Light, String)>,
+    shown: Option<(Light, Tray)>,
     busy_keys: Vec<Action>,
     integrations: Vec<(String, String)>,
     clips: u32,
@@ -262,6 +298,13 @@ impl Control {
                 let _ = reply.send(self.command(c));
                 if quit {
                     self.handle.tell(Act::Quit);
+                }
+            }
+            Act::Tray(previous,c)=>{
+                if !self.tray(String::new()).accepts(&previous,&c){
+                    self.notice(Mark::Info,tr("Состояние изменилось","State has changed"),tr("Откройте меню ещё раз","Open the menu again"),None);
+                }else if let Answer::Failed{why}=self.command(c){
+                    self.trouble(&why,"");
                 }
             }
             Act::Key(k) => {
@@ -983,6 +1026,25 @@ impl Control {
         self.notice(Mark::Trouble, what, why, None);
     }
 
+    fn tray(&self,text:String)->Tray{
+        let mut view=Tray{
+            text,recording:self.recording,paused:self.paused,replay:self.replay,blocked:self.asleep,
+            ready:self.ring.is_some()&&self.store.stats.held_ms.load(Relaxed)>300,
+            target:self.c.video.target.clone(),..Default::default()
+        };
+        if let Target::Screens(ids)=&view.target{
+            let mut st=Status::default();
+            self.display_status(&mut st);
+            view.displays=ids.iter().map(|id|{
+                st.displays.iter().find(|d|&d.id==id).map_or_else(Default::default,|d|TrayDisplay{
+                    recording:d.recording,paused:d.paused,ready:self.ring.is_some()&&d.held_secs>0.3,size:(d.width,d.height)
+                })
+            }).collect();
+            view.ready&=view.displays.iter().all(|d|d.ready);
+        }
+        view
+    }
+
     fn show_light(&mut self) {
         let (light, text) = if !self.unavailable.is_empty() {
             (Light::Waiting,self.unavailable)
@@ -999,7 +1061,7 @@ impl Control {
         } else {
             (Light::Replay, tr("повтор включён", "replay is on"))
         };
-        let new = (light, format!("RePlay — {text}"));
+        let new = (light, self.tray(format!("RePlay — {text}")));
         if self.shown.as_ref() != Some(&new) {
             (self.outside.light)(new.0, &new.1);
             self.shown = Some(new);

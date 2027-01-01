@@ -1462,3 +1462,19 @@ fn home_groups_advanced_actions_and_keeps_the_main_controls_visible(){
     settle(&mut small,&mut m);
     keep(&small,"home-scrolled");
 }
+
+#[test]
+fn tray_choices_do_not_dismiss_an_open_dialog(){
+    use replay_ui::window::App;
+    let p=clips("open-tools");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    m.open(vec!["--tools".into()]);
+    stage.frame(&mut m);
+    assert!(matches!(m.s.dialog,Some(Dialog::ShotTools)));
+    m.open(vec!["--displays".into()]);
+    assert!(matches!(m.s.dialog,Some(Dialog::ShotTools)));
+    stage.key(&mut m,VK_ESCAPE,false);
+    m.open(vec!["--displays".into()]);
+    stage.frame(&mut m);
+    assert!(matches!(m.s.dialog,Some(Dialog::Displays{live:false,..})));
+}

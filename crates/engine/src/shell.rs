@@ -2,7 +2,8 @@
 //! screens and sleep.
 
 mod desktop;
-use crate::control::{Act, Handle, Light};
+mod menu;
+use crate::control::{Act, Handle, Light, Tray};
 use replay_core::config::{Action, Config, Key};
 use replay_core::ipc::Command;
 use replay_core::tr;
@@ -26,7 +27,8 @@ struct State {
     handle: Handle,
     open: fn(&[String]),
     light: Light,
-    text: String,
+    tray:Tray,
+    shortcuts:Vec<(Action,Key)>,
     icon: HICON,
     shown: bool,
     registered: Vec<(i32, Action)>,
@@ -47,14 +49,21 @@ impl Shell {
         let _ = unsafe { PostMessageW(Some(HWND(self.window as _)), message, WPARAM(0), LPARAM(l)) };
     }
 
-    pub fn light(&self, light: Light, text: &str) {
-        self.post(LIGHT, Box::into_raw(Box::new((light, text.to_string()))) as isize);
+    fn post_owned<T: Send + 'static>(&self,message:u32,value:T){
+        let raw=Box::into_raw(Box::new(value));
+        if unsafe{PostMessageW(Some(HWND(self.window as _)),message,WPARAM(0),LPARAM(raw as isize))}.is_err(){
+            unsafe{drop(Box::from_raw(raw));}
+        }
+    }
+
+    pub fn light(&self, light: Light, tray: &Tray) {
+        self.post_owned(LIGHT,(light,tray.clone()));
     }
 
     /// None lets all of them go.
     pub fn keys(&self, c: Option<&Config>) {
         let keys: Vec<(Action, Key)> = c.map_or(Vec::new(), |c| c.keys.iter().filter_map(|(a, k)| k.map(|k| (*a, k))).collect());
-        self.post(KEYS, Box::into_raw(Box::new(keys)) as isize);
+        self.post_owned(KEYS,keys);
     }
 
     pub fn quit(&self) {
@@ -78,7 +87,8 @@ pub fn create(handle: Handle, open: fn(&[String])) -> Result<Shell> {
             handle,
             open,
             light: Light::Off,
-            text: "RePlay".into(),
+            tray:Tray{text:"RePlay".into(),..Default::default()},
+            shortcuts:vec![],
             icon: HICON::default(),
             shown: false,
             registered: Vec::new(),
@@ -123,7 +133,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                 }
             }
             LIGHT => {
-                let (light, text) = *Box::from_raw(l.0 as *mut (Light, String));
+                let (light,tray)=*Box::from_raw(l.0 as *mut (Light,Tray));
                 STATE.with_borrow_mut(|s| {
                     let Some(s) = s else { return };
                     if s.light != light || s.icon.is_invalid() {
@@ -132,8 +142,9 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                             let _ = DestroyIcon(old);
                         }
                     }
-                    (s.light, s.text) = (light, text);
-                    show(window, s);
+                    let redraw=s.light!=light||s.tray.text!=tray.text||!s.shown;
+                    (s.light,s.tray)=(light,tray);
+                    if redraw{show(window,s);}
                 });
             }
             KEYS => {
@@ -149,7 +160,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
                         open(&[]);
                     }
                 }
-                WM_RBUTTONUP | WM_CONTEXTMENU => menu(window),
+                WM_RBUTTONUP | WM_CONTEXTMENU => menu::open(window),
                 _ => {}
             },
             WM_DISPLAYCHANGE => tell(Act::Screens),
@@ -226,6 +237,7 @@ unsafe fn register(window: HWND, s: &mut State, keys: &[(Action, Key)]) -> Vec<A
                 }
             }
         }
+        s.shortcuts=keys.iter().copied().filter(|(k,_)|!busy.contains(k)).collect();
         busy
     }
 }
@@ -240,7 +252,7 @@ fn about(window: HWND, s: &State) -> NOTIFYICONDATAW {
         hIcon: s.icon,
         ..Default::default()
     };
-    for (to, from) in n.szTip.iter_mut().take(127).zip(s.text.encode_utf16()) {
+    for (to, from) in n.szTip.iter_mut().take(127).zip(s.tray.text.encode_utf16()) {
         *to = from;
     }
     n
@@ -252,52 +264,6 @@ unsafe fn show(window: HWND, s: &mut State) {
         // Right after logging in the taskbar may not be there yet. `TaskbarCreated` comes later then.
         if !s.shown || !Shell_NotifyIconW(NIM_MODIFY, &n).as_bool() {
             s.shown = Shell_NotifyIconW(NIM_ADD, &n).as_bool();
-        }
-    }
-}
-
-unsafe fn menu(window: HWND) {
-    let Some((handle, open, light)) = STATE.with_borrow(|s| s.as_ref().map(|s| (s.handle.clone(), s.open, s.light))) else { return };
-    unsafe {
-        let Ok(m) = CreatePopupMenu() else { return };
-        let add = |id: usize, text: &str, on: bool| {
-            let _ = AppendMenuW(m, if on { MF_STRING } else { MF_STRING | MF_GRAYED }, id, &HSTRING::from(text));
-        };
-        let line = || {
-            let _ = AppendMenuW(m, MF_SEPARATOR, 0, PCWSTR::null());
-        };
-        let films = matches!(light, Light::Replay | Light::Recording);
-        add(1, tr("Открыть RePlay", "Open RePlay"), true);
-        add(2, tr("Папка с клипами", "Clips folder"), true);
-        line();
-        add(3, tr("Сохранить повтор", "Save replay"), films);
-        add(4, if light == Light::Recording { tr("Остановить запись", "Stop recording") } else { tr("Начать запись", "Start recording") }, true);
-        add(5, tr("Скриншот области", "Screenshot of a part"), true);
-        line();
-        add(6, if light == Light::Off { tr("Включить повтор", "Turn replay on") } else { tr("Выключить повтор", "Turn replay off") }, true);
-        line();
-        add(7, tr("Выход", "Quit"), true);
-        let _ = SetMenuDefaultItem(m, 1, 0);
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        // Without this the menu stays open when somebody clicks next to it.
-        let _ = SetForegroundWindow(window);
-        let chosen = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, p.x, p.y, None, window, None).0;
-        let _ = DestroyMenu(m);
-        let ask = |c| {
-            let h = handle.clone();
-            // The answer may take a moment, and this thread has to go on handling messages.
-            std::thread::spawn(move || h.ask(c));
-        };
-        match chosen {
-            1 => open(&[]),
-            2 => open(&["--folder".into()]),
-            3 => ask(Command::Save { seconds: None, title: None }),
-            4 => ask(Command::Record),
-            5 => ask(Command::Shot { region: true }),
-            6 => ask(Command::Replay),
-            7 => handle.tell(Act::Quit),
-            _ => {}
         }
     }
 }

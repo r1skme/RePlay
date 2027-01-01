@@ -1,7 +1,7 @@
 //! One program with several roles, chosen by its first word. The recorder stays in memory and is small; the window, the
 //! editor and everything else are processes of their own that take their memory with them when they close.
 //!
-//! - nothing, `--clip <files>`, `--clips`, `--settings`: the window
+//! - nothing, `--clip <files>`, `--clips`, `--settings`, `--tools`, `--displays`: the window
 //! - `--engine`: the recorder in the tray
 //! - --region, --markup and --pin receive a capture through stdin
 //! - --annotate <path> opens an existing screenshot in the editor.
@@ -180,7 +180,7 @@ fn engine(again: bool) -> Result<(), String> {
         capture_exe: std::env::current_exe().ok(),
         frame: replay_engine::shot::forward,
         open,
-        light: Box::new(move |l, text| shell.light(l, text)),
+        light: Box::new(move |l, tray| shell.light(l, tray)),
         keys: Box::new(move |c| shell.keys(c)),
         settings: Box::new(move |c| drop(settings.send(c.clone()))),
         quit: Box::new(move || shell.quit()),

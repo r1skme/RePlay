@@ -728,6 +728,8 @@ impl App for Main {
             }
             Some("--clips") => self.s.go = Some(Go::Page(Page::Clips)),
             Some("--settings") => self.s.go = Some(Go::Page(Page::Settings)),
+            Some("--tools") if self.s.dialog.is_none()=>self.s.dialog=Some(Dialog::ShotTools),
+            Some("--displays") if self.s.dialog.is_none()=>self.s.choose_displays(false),
             _ => {}
         }
     }
