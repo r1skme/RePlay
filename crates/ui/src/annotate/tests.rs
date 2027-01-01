@@ -271,3 +271,96 @@ fn annotation_preserves_transparency_and_opaque_redactions_in_saved_png(){
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(home).unwrap();
 }
+
+#[test]
+fn overlapping_spotlights_do_not_double_dim_and_redactions_stay_on_top(){
+    let shot=Shot{width:256,height:144,pixels:vec![255;256*144*4]};
+    let mut app=Editor::new(shot,"Steps".into(),Config::default(),Waker::NONE);
+    let mut mark=|tool,a,b,ink| {
+        let mut m=Mark::new(tool,a,ink,3.);
+        m.stretch(b,false);
+        m.filled=true;
+        app.sheet.marks.push(m);
+    };
+    mark(Tool::Focus,(32.,16.),(128.,80.),0);
+    mark(Tool::Focus,(96.,48.),(204.,100.),0);
+    mark(Tool::Frame,(40.,20.),(94.,56.),0x336699);
+    mark(Tool::Cover,(68.,28.),(76.,44.),0);
+    mark(Tool::Oval,(40.,20.),(94.,56.),0xab3090);
+    let pixels=|app:&Editor|app.sheet.render(&app.source,100).unwrap().pixels;
+    let px=|image:&[u8],x:usize,y:usize|-> [u8;4] {let n=(y*256+x)*4;image[n..n+4].try_into().unwrap()};
+    let before=pixels(&app);
+    assert_eq!(px(&before,64,36),[0x90,0x30,0xab,255]);
+    assert_eq!(px(&before,70,36),[14,14,14,255]);
+    for p in [(36,18),(110,60),(142,94)]{assert_eq!(px(&before,p.0,p.1),[255;4]);}
+    for y in 0..144 {
+        let p=px(&before,15,y);
+        assert!(p[0].abs_diff(107)<2,"Unexpected dim value at y={y}: {p:?}");
+    }
+    app.select(2);
+    app.layer(true,true);
+    let after=pixels(&app);
+    assert_eq!(px(&after,64,36),[0x99,0x66,0x33,255]);
+    assert_eq!(px(&after,70,36),[14,14,14,255]);
+    app.history(false);
+    assert_eq!(pixels(&app),before);
+    app.history(true);
+    assert_eq!(pixels(&app),after);
+}
+
+#[test]
+fn spotlight_measure_and_fill_are_editable_in_source_coordinates(){
+    if std::env::var_os("REPLAY_RENDER_RU").is_some(){i18n::set(config::Lang::Ru);}
+    let mut stage=Stage::new((1200.,780.),1.).unwrap();
+    let mut app=Editor::new(fixture(),"Orbit".into(),Config::default(),Waker::NONE);
+    let p=|x:f32,y:f32|(x+258.,y+161.);
+    for (key,a,b) in [
+        (VK_F,p(602.,268.),p(795.,453.)),
+        (VK_F,p(655.,6.),p(834.,65.)),
+        (VK_R,p(88.,38.),p(107.,56.)),
+        (VK_U,p(602.,486.),p(795.,486.)),
+        (VK_A,p(470.,155.),p(638.,38.)),
+    ]{
+        stage.key(&mut app,key,false);
+        if key==VK_R {stage.key(&mut app,VK_G,false);}
+        drag(&mut stage,&mut app,a,b);
+    }
+    assert_eq!(app.sheet.marks.len(),5);
+    assert!(app.sheet.marks[2].filled);
+    assert_eq!(app.sheet.marks[3].area().w,193.);
+    assert_eq!(app.sheet.marks[3].tool,Tool::Measure);
+    stage.key(&mut app,VK_NEXT,true);
+    assert_eq!(app.selected,Some(3));
+    assert_eq!(app.sheet.marks[3].tool,Tool::Arrow);
+    app.select(2);
+    stage.key(&mut app,VK_DELETE,false);
+    stage.key(&mut app,VK_F,false);
+    stage.point(&mut app,0.,0.);
+    snap(&stage,"annotate-focus");
+}
+
+#[test]
+#[ignore="Local benchmark using synthetic 4K pixels"]
+fn blur_cost(){
+    let mut shot=Shot{width:3840,height:2160,pixels:vec![255;3840*2160*4]};
+    for (n,p) in shot.pixels.chunks_exact_mut(4).enumerate(){
+        p[0]=(n%251)as u8;
+        p[1]=(n%47)as u8;
+        p[2]=(n%157)as u8;
+    }
+    for tool in [Tool::Blur,Tool::Pixel,Tool::Cover]{
+        let mut m=Mark::new(tool,(8.,10.),0,6.);
+        m.stretch((3810.,2143.),false);
+        let mut costs=vec![];
+        for _ in 0..5{
+            let start=Instant::now();
+            let result=filters::apply(&shot,std::slice::from_ref(&m));
+            std::hint::black_box(&result);
+            costs.push(start.elapsed());
+        }
+        let pixels=filters::apply(&shot,std::slice::from_ref(&m));
+        let check=pixels.iter().enumerate().map(|(n,&v)| (n as u64+1)* v as u64).sum::<u64>();
+        costs.sort();
+        println!("4K {tool:?} median {:?}, check {check}",costs[2]);
+    }
+}

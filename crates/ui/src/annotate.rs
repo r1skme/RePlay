@@ -1,5 +1,6 @@
 //! Lightweight screenshot editor. The captured image and all marks stay local.
 //! One scene renders the preview, file, pin and explicit clipboard copies.
+mod callouts;
 mod extract;
 mod filters;
 mod pin;
@@ -67,6 +68,7 @@ struct Editor {
     drag: Option<Drag>,
     colour: u32,
     weight: f32,
+    filled: bool,
     text: String,
     editing: bool,
     adjusting: bool,
@@ -102,6 +104,7 @@ impl Editor {
             drag: None,
             colour: 0xff5d50,
             weight,
+            filled:false,
             text: String::new(),
             editing: false,
             adjusting: false,
@@ -135,6 +138,7 @@ impl Editor {
     }
     fn choose(&mut self, tool: Tool) {
         self.tool = tool;
+        self.filled = false;
         self.drag = None;
         self.selected = None;
         self.editing = false;
@@ -147,6 +151,7 @@ impl Editor {
         let mark = &self.sheet.marks[n];
         self.selected = Some(n);
         self.weight = mark.weight;
+        self.filled = mark.filled;
         self.colour = mark.colour;
         self.text.clone_from(&mark.label);
         self.editing = false;

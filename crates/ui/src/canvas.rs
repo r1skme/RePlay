@@ -342,6 +342,11 @@ impl Canvas {
         unsafe { self.target.DrawEllipse(&D2D1_ELLIPSE { point: at(c.0, c.1), radiusX: radius, radiusY: radius }, self.paint(colour), width, None) };
     }
 
+    pub fn ellipse(&self, r:Rect, colour: Colour) {
+        let (x,y) = r.middle();
+        unsafe { self.target.FillEllipse(&D2D1_ELLIPSE { point: at(x,y), radiusX: r.w/2., radiusY:r.h/2. }, self.paint(colour)) };
+    }
+
     pub fn oval(&self, r: Rect, width: f32, colour: Colour) {
         let (x,y) = r.middle();
         unsafe { self.target.DrawEllipse(&D2D1_ELLIPSE { point: at(x,y), radiusX:r.w/2.0, radiusY:r.h/2.0 },self.paint(colour),width,None) };

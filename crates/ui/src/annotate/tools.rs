@@ -1,7 +1,7 @@
 use super::*;
 use Tool::*;
 
-fn palette() -> [(Tool, char, &'static str); 15] {
+fn palette() -> [(Tool, char, &'static str); 17] {
     [
         (Select, 'V', tr("Выбрать", "Select")),
         (Crop, 'C', tr("Обрезать", "Crop")),
@@ -14,6 +14,8 @@ fn palette() -> [(Tool, char, &'static str); 15] {
         (Text, 'T', tr("Подпись", "Text")),
         (Step, 'N', tr("Номер", "Step")),
         (Lens, 'Z', tr("Лупа", "Magnify")),
+        (Focus, 'F', tr("Фокус", "Spotlight")),
+        (Measure, 'U', tr("Размер", "Measure")),
         (Cover, 'X', tr("Скрыть", "Redact")),
         (Pixel, 'M', tr("Мозаика", "Pixelate")),
         (Blur, 'B', tr("Размыть", "Blur")),
@@ -68,6 +70,15 @@ fn icon(c: &Canvas, tool: Tool, r: Rect, t: Colour) {
                 c.disc((x, y), 1.5 * n as f32, t.fade(0.26));
             }
         }
+        Focus => {
+            c.stroke(r.centred(17.,15.),2.,3.,t.fade(0.60));
+            c.stroke(r.centred(12.,10.),1.,1.25,t);
+        }
+        Measure => {
+            line(-7.,5.,7.,-5.);
+            line(-9.,2.,-5.,8.);
+            line(5.,-8.,9.,-2.);
+        }
         Lens => glyph('\u{e8a3}'),
         Crop => glyph('\u{e7a8}'),
         Dropper => glyph('\u{ef3c}'),
@@ -115,6 +126,11 @@ impl Editor {
             && let Some((tool, _, _)) = palette().into_iter().find(|(_, key, _)| i.key(VIRTUAL_KEY(*key as u16)))
         {
             self.choose(tool);
+        } else if i.ctrl && (i.key(VK_PRIOR) || i.key(VK_NEXT)) {
+            self.layer(i.key(VK_PRIOR),i.shift);
+            ui.s.again=true;
+        } else if i.key(VK_G) && !i.ctrl {
+            self.toggle_fill();
         } else if let Some(n) = self.selected {
             let d = if i.shift { 10. } else { 1. };
             let dx = d * (i.key(VK_RIGHT) as i32 - i.key(VK_LEFT) as i32) as f32;
@@ -171,6 +187,34 @@ impl Editor {
             self.duplicate();
         }
     }
+    fn toggle_fill(&mut self) {
+        if !matches!(self.current(), Frame|Oval|Text) {return}
+        self.filled = !self.filled;
+        if let Some(n)=self.selected{
+            self.remember();
+            self.sheet.marks[n].filled=self.filled;
+        }
+    }
+    pub(super) fn layer(&mut self, front:bool, all:bool) {
+        let Some(n)=self.selected else{return};
+        if !self.sheet.marks[n].tool.movable_layer(){return}
+        let mut to=n;
+        let step=if front{1}else{-1};
+        let mut k=n;
+        while let Some(next)=k.checked_add_signed(step).filter(|v|*v<self.sheet.marks.len()){
+            k=next;
+            if self.sheet.marks[k].tool.movable_layer(){
+                to=k;
+                if !all{break}
+            }
+        }
+        if to!=n{
+            self.remember();
+            let m=self.sheet.marks.remove(n);
+            self.sheet.marks.insert(to,m);
+            self.select(to);
+        }
+    }
     fn duplicate(&mut self) {
         if let Some(n) = self.selected {
             self.remember();
@@ -188,11 +232,12 @@ impl Editor {
         let width = if full { 164. } else { 56. };
         let area = rect(0., 100., width, r.h - 100.);
         ui.c.fill(area, 0., ui.t.panel);
-        let row = ((area.h - 62.) / 15.).clamp(32., 39.);
-        let dy = ui.begin_scroll(id("tools scroll", 0), area, row * 15. + 62.);
+        let count=palette().len() as f32;
+        let row = ((area.h - 62.) / count).clamp(30., 39.);
+        let dy = ui.begin_scroll(id("tools scroll", 0), area, row * count + 62.);
         let mut y = area.y + 10. - dy;
         for (k, (tool, key, title)) in palette().into_iter().enumerate() {
-            if matches!(k, 2 | 11 | 14) {
+            if matches!(tool, Arrow | Cover | Dropper) {
                 ui.c.hair(14., y + 6., width - 28., 0., ui.t.line);
                 y += 14.;
             }
@@ -265,6 +310,13 @@ impl Editor {
             }
             tools.take_left(8.);
         }
+        if matches!(tool, Frame | Oval | Text) {
+            let tip=if tool==Text {tr("Текст без фона · G","Plain text · G")}else{tr("Заливка · G","Fill · G")};
+            if ui.icon_toggle(id("image fill",0),tools.take_left(35.),if tool==Text {'\u{e8d2}'}else{'\u{e790}'},tip,self.filled) {
+                self.toggle_fill();
+            }
+            tools.take_left(4.);
+        }
         if tool.tinted() {
             let swatches = [0xff5d50, 0xff9a1e, 0xffd038, 0x44d48a, 0x40c9ff, 0x4580ff, 0xab80ff, 0xffffff, 0x1a1b1d];
             let cell = if tools.w < 320. {
@@ -274,7 +326,8 @@ impl Editor {
             } else {
                 30.
             };
-            for (n, colour) in swatches.iter().enumerate() {
+            let visible=(((tools.w-92.)/cell).floor() as usize).clamp(2,swatches.len());
+            for (n, colour) in swatches.iter().take(visible).enumerate() {
                 let box_ = tools.take_left(cell);
                 let t = ui.control(id("image colour", n), box_);
                 let rad = if cell == 20. { 6. } else { 8.5 };
@@ -301,7 +354,19 @@ impl Editor {
                 _ => tr("Перетащите объект или выделите его для изменения", "Drag an object or select it to edit"),
             };
             ui.text(tools, hint, Style::Body, ui.t.muted);
-        } else if tools.w > 84. && tool != Highlight {
+        } else if tool == Focus {
+            let mut shade = self.sheet.shade*100.;
+            let label=tr("Затемнение","Dimming");
+            ui.text(tools.take_left(ui.c.measure(label,Style::Body)+16.),label,Style::Body,ui.t.text);
+            let slider = tools.take_left((tools.w-60.).clamp(72.,225.));
+            if ui.slider(id("focus shade",0),slider,&mut shade,15.,90.) {
+                if !self.adjusting {self.remember()}
+                self.adjusting = true;
+                self.sheet.shade=shade.round()/100.;
+            }
+            if !ui.i.down {self.adjusting=false}
+            ui.c.text(tools.take_left(55.),&format!("{:.0}%",self.sheet.shade*100.),Style::Strong,ui.t.text,Align::Centre);
+        } else if tools.w > 84. && tool != Highlight && !(matches!(tool,Frame|Oval) && self.filled) {
             let mut weight = self.weight;
             let slider = tools.take_left((tools.w - 43.).min(152.));
             if ui.slider(id("image line", 0), slider, &mut weight, 1., 12.) {
@@ -355,7 +420,19 @@ impl Editor {
         let (w, h) = ((self.sheet.crop.w * p).round().max(1.), (self.sheet.crop.h * p).round().max(1.));
         let dim = format!("{w:.0} × {h:.0}");
         ui.text(row.take_left(ui.c.measure(&dim, Style::Strong) + 18.), &dim, Style::Strong, ui.t.text);
+        if self.selected.is_some() && self.current().movable_layer() && self.sheet.marks.iter().filter(|m|m.tool.movable_layer()).nth(1).is_some(){
+            if ui.icon_button(id("image down",0),row.take_right(34.),'\u{e74b}',tr("Ниже · Ctrl+PgDn","Move down · Ctrl+PgDn")){
+                self.layer(false,ui.i.shift);
+                ui.s.again=true;
+            }
+            if ui.icon_button(id("image up",0),row.take_right(34.),'\u{e74a}',tr("Выше · Ctrl+PgUp","Move up · Ctrl+PgUp")){
+                self.layer(true,ui.i.shift);
+                ui.s.again=true;
+            }
+        }
         let hint = match self.current() {
+            Focus => tr("Выделите одну или несколько областей", "Drag to spotlight one or more areas"),
+            Measure => tr("Размер исходника · Shift — шаг 45°", "Source pixels · Shift snaps to 45°"),
             Pixel | Blur => tr("Для секретных данных используйте «Скрыть»", "Use Redact for private information"),
             Dropper => "",
             Select => tr("Колесо — масштаб  ·  Перетаскивание — сдвиг", "Wheel to zoom  ·  Drag to pan"),

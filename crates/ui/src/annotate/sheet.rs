@@ -13,6 +13,8 @@ pub(super) enum Tool {
     Frame,
     Oval,
     Line,
+    Measure,
+    Focus,
     Pen,
     Highlight,
     Step,
@@ -30,7 +32,10 @@ impl Tool {
         matches!(self, Self::Cover | Self::Pixel | Self::Blur)
     }
     pub fn tinted(self) -> bool {
-        !matches!(self, Self::Select | Self::Crop | Self::Dropper) && !self.filter()
+        !matches!(self, Self::Select | Self::Crop | Self::Dropper | Self::Focus) && !self.filter()
+    }
+    pub fn movable_layer(self) -> bool {
+        !self.filter() && !matches!(self,Self::Focus | Self::Crop | Self::Dropper | Self::Select)
     }
     pub fn single(self) -> bool {
         matches!(self, Self::Step | Self::Text)
@@ -56,11 +61,12 @@ pub(super) struct Mark {
     pub weight: f32,
     pub points: Arc<Vec<Point>>,
     pub label: String,
+    pub filled: bool,
 }
 
 impl Mark {
     pub fn new(tool: Tool, a: Point, colour: u32, weight: f32) -> Self {
-        Self { tool, a, b: a, weight, colour, points: Arc::new(vec![(0., 0.)]), label: String::new() }
+        Self { tool, a, b: a, weight, colour, points: Arc::new(vec![(0., 0.)]), label: String::new(), filled:false }
     }
     pub fn area(&self) -> Rect {
         between(self.a, self.b)
@@ -79,7 +85,7 @@ impl Mark {
                 points.push((x, y));
             }
         } else if lock {
-            if matches!(self.tool, Tool::Line | Tool::Arrow) {
+            if matches!(self.tool, Tool::Line | Tool::Arrow | Tool::Measure) {
                 let snap = std::f32::consts::FRAC_PI_4;
                 let angle = (y.atan2(x) / snap).round() * snap;
                 let radius = x.hypot(y);
@@ -95,7 +101,7 @@ impl Mark {
     pub fn usable(&self) -> bool {
         match self.tool {
             Tool::Pen | Tool::Text | Tool::Step => true,
-            Tool::Line | Tool::Arrow => self.area().w.hypot(self.area().h) > 2.,
+            Tool::Line | Tool::Arrow | Tool::Measure => self.area().w.hypot(self.area().h) > 2.,
             _ => self.area().w >= 2. && self.area().h >= 2.,
         }
     }
@@ -130,7 +136,7 @@ impl Mark {
             (p.0 - a.0 - x * t).hypot(p.1 - a.1 - y * t) <= epsilon
         };
         match self.tool {
-            Tool::Line | Tool::Arrow => near(self.a, self.b),
+            Tool::Line | Tool::Arrow | Tool::Measure => near(self.a, self.b),
             Tool::Pen => {
                 let add = |q: Point| (self.a.0 + q.0, self.a.1 + q.1);
                 self.points.len() == 1 || self.points.windows(2).any(|ab| near(add(ab[0]), add(ab[1])))
@@ -138,11 +144,12 @@ impl Mark {
             _ => true,
         }
     }
-    pub fn draw(&self, c: &Canvas, background: &Image, number: usize) {
+    fn draw(&self, c: &Canvas, background: &Image, number: usize,crop:Rect) {
         use Tool::*;
         let (ink, w, r) = (hex(self.colour), self.weight, self.area());
         match self.tool {
             Line => c.line(self.a, self.b, w, ink),
+            Measure => super::callouts::measure(c,crop,self),
             Arrow => {
                 let (x, y) = (self.b.0 - self.a.0, self.b.1 - self.a.1);
                 let d = x.hypot(y).max(0.1);
@@ -152,6 +159,8 @@ impl Mark {
                 c.line(self.a, (mid.0 + s * u * 0.2, mid.1 + s * v * 0.2), w, ink);
                 c.shape(&[self.b, (mid.0 + s * v * 0.49, mid.1 - s * u * 0.49), (mid.0 - s * v * 0.49, mid.1 + s * u * 0.49)], ink);
             }
+            Frame if self.filled => c.fill(r,2.,ink),
+            Oval if self.filled => c.ellipse(r,ink),
             Frame => c.stroke(r, 2., w, ink),
             Oval => c.oval(r, w, ink),
             Pen => {
@@ -164,9 +173,9 @@ impl Mark {
             Highlight => c.fill(r, 1., ink.fade(0.38)),
             Text if !self.label.trim().is_empty() => {
                 let b = self.bounds(c);
-                c.fill(b, 5. * self.scale(), ink);
+                if !self.filled{ c.fill(b, 5. * self.scale(), ink); }
                 c.placed(b.x, b.y, self.scale(), || {
-                    c.text(rect(9., 0., b.w / self.scale() - 18., 34.), &self.label, Style::Heading, contrast(ink), Align::Centre)
+                    c.text(rect(9., 0., b.w / self.scale() - 18., 34.), &self.label, Style::Heading, if self.filled {ink}else{contrast(ink)}, Align::Centre)
                 });
             }
             Step => {
@@ -195,21 +204,24 @@ impl Mark {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sheet {
+    pub shade:f32,
     pub crop: Rect,
     pub marks: Vec<Mark>,
 }
 impl Sheet {
     pub fn new(s: &Shot) -> Self {
-        Self { crop: rect(0., 0., s.width as f32, s.height as f32), marks: vec![] }
+        Self { shade:0.58,crop: rect(0., 0., s.width as f32, s.height as f32), marks: vec![] }
     }
-    pub fn draw(&self, c: &Canvas, background: &Image) {
+    pub fn draw(&self, c: &Canvas, background: &Image,preview:Option<&Mark>) {
         c.image_part(background, self.crop, self.crop, 0., 1.);
+        super::callouts::shade(c,self.crop,self.shade,&self.marks,preview);
         let mut number = 0;
-        for m in self.marks.iter().filter(|m| m.tool != Tool::Cover).chain(self.marks.iter().filter(|m| m.tool == Tool::Cover)) {
+        let marks=self.marks.iter().chain(preview);
+        for m in marks.clone().filter(|m| m.tool != Tool::Cover).chain(marks.filter(|m| m.tool == Tool::Cover)) {
             if m.tool == Tool::Step {
                 number += 1;
             }
-            m.draw(c, background, number);
+            m.draw(c, background, number,self.crop);
         }
     }
     pub fn render(&self, source: &Shot, percent: u32) -> windows::core::Result<Shot> {
@@ -222,7 +234,7 @@ impl Sheet {
         let c = Canvas::new(None, (width, height), 1.)?;
         let image = c.load(source.width, source.height, &filters::apply(source, &self.marks))?;
         c.begin(if transparent{hex(0).fade(0.)}else{hex(0xffffff)});
-        c.placed(-self.crop.x * p, -self.crop.y * p, p, || self.draw(&c, &image));
+        c.placed(-self.crop.x * p, -self.crop.y * p, p, || self.draw(&c, &image,None));
         c.end()?;
         Ok(Shot { width, height, pixels: c.read()? })
     }

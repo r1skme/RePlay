@@ -105,6 +105,7 @@ impl Editor {
             } else {
                 self.selected = None;
                 let mut m = Mark::new(self.tool, p, self.colour, self.weight);
+                m.filled=self.filled;
                 if self.tool == Tool::Text {
                     m.label.clone_from(&self.text);
                 }
@@ -168,11 +169,8 @@ impl Editor {
                 crate::images::checker(ui.c,image.common(r),10.);
             }else{ui.c.fill(image, 0., hex(0xffffff));}
             ui.c.placed(map.at.0, map.at.1, map.k, || {
-                self.sheet.draw(ui.c, texture);
-                if let Some(Drag::Draw(m)) = &self.drag {
-                    let num = 1 + self.sheet.marks.iter().filter(|m| m.tool == Tool::Step).count();
-                    m.draw(ui.c, texture, num);
-                }
+                let drawing=if let Some(Drag::Draw(m))=&self.drag{Some(m)}else{None};
+                self.sheet.draw(ui.c, texture,drawing);
             });
             let preview = match &self.drag {
                 Some(Drag::Draw(m)) => Some(m),
