@@ -78,8 +78,8 @@ impl Graphic {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Snapshot {
-    parts: Vec<Part>,
-    chosen: usize,
+    pub(super) parts: Vec<Part>,
+    pub(super) chosen: usize,
     volumes: HashMap<PathBuf, Vec<f32>>,
     frame: Frame,
     blur: bool,
@@ -87,10 +87,12 @@ pub(super) struct Snapshot {
     fade: f64,
     picture_fade: f64,
     #[serde(default)]
+    transition: f64,
+    #[serde(default)]
     audio: AudioMode,
     grade: Grade,
     styles: HashMap<PathBuf, guide::Style>,
-    graphics: Vec<Graphic>,
+    pub(super) graphics: Vec<Graphic>,
     product: Product,
     container: Container,
     fps: u32,
@@ -158,6 +160,7 @@ impl Editor {
             place: self.place,
             fade: self.fade,
             picture_fade: self.effects.fade,
+            transition: self.transition,
             audio: self.effects.audio,
             grade: self.effects.grade,
             styles: self.effects.guides.iter().map(|(p, g)| (p.clone(), g.style.clone())).collect(),
@@ -213,6 +216,7 @@ impl Editor {
         self.fade = state.fade;
         self.effects.grade = state.grade;
         self.effects.fade = state.picture_fade;
+        self.transition = state.transition.clamp(0., 2.);
         self.effects.audio = state.audio;
         self.effects.guides.retain(|path, g| state.styles.contains_key(path) || !g.track.is_empty());
         for (path, guide) in &mut self.effects.guides {
@@ -243,6 +247,7 @@ impl Editor {
             self.remember();
             self.chosen += 1;
             self.parts.insert(self.chosen, p);
+            self.ripple(Edit::Duplicate(self.chosen - 1));
             self.send(length(&self.parts[..self.chosen]));
         }
     }

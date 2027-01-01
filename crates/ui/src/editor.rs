@@ -12,6 +12,8 @@ mod placement;
 mod preview;
 mod project;
 mod recovery;
+mod ripple;
+use ripple::Edit;
 mod waves;
 use crate::ui::*;
 use crate::window::Waker;
@@ -31,6 +33,8 @@ enum Frame {
     Same,
     Tall,
     Square,
+    Wide,
+    Portrait,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
@@ -61,9 +65,27 @@ type Part3 = (f64, f64, f64);
 
 const SHORTEST: f64 = 0.1;
 
+/// Preserve sub-frame accuracy when a zoomed day of video is hundreds
+/// of millions of pixels long. Convert to f32 only at the screen edge.
+#[derive(Clone, Copy)]
+struct Axis {
+    origin: f32,
+    scale: f64,
+    left: f64,
+}
+impl Axis {
+    fn x(self, time: f64) -> f32 {
+        self.origin + (time * self.scale - self.left) as f32
+    }
+    fn time(self, x: f32) -> f64 {
+        ((x - self.origin) as f64 + self.left) / self.scale
+    }
+}
+
 pub struct Editor {
     draft: recovery::Draft,
     player: Player,
+    warning: Option<String>,
     waker: Waker,
     parts: Vec<Part>,
     infos: HashMap<PathBuf, Arc<Info>>,
@@ -73,6 +95,7 @@ pub struct Editor {
     gesture: Option<Snapshot>,
     volumes: HashMap<PathBuf, Vec<f32>>,
     fade: f64,
+    transition: f64,
     panel: Panel,
     heights: [f32; 5],
     effects: Effects,
@@ -103,10 +126,11 @@ pub struct Editor {
     limit: u32,
     drag: Option<Drag>,
     lane_drag: Option<lanes::Motion>,
-    scrubbing: bool,
+    scrubbing: Option<f64>,
+    last_playhead: f64,
     /// Pixels per second, and how far the timeline is moved.
     zoom: f32,
-    left: f32,
+    left: f64,
     frozen: Option<f32>,
     picture: Option<(Image, Image)>,
     canvas: u32,
@@ -120,6 +144,7 @@ impl Editor {
         Editor {
             draft: Default::default(),
             player: Player::start(waker),
+            warning: None,
             waker,
             parts: Vec::new(),
             infos: HashMap::new(),
@@ -129,6 +154,7 @@ impl Editor {
             gesture: None,
             volumes: HashMap::new(),
             fade: 0.,
+            transition: 0.,
             panel: Panel::Clip,
             heights: [0.; 5],
             effects: Effects::default(),
@@ -159,7 +185,8 @@ impl Editor {
             limit: 10,
             drag: None,
             lane_drag: None,
-            scrubbing: false,
+            scrubbing: None,
+            last_playhead: 0.,
             zoom: 1.0,
             left: 0.0,
             frozen: None,
@@ -236,7 +263,9 @@ impl Editor {
         self.lane_drag = None;
         self.drag = None;
         self.frozen = None;
+        self.scrubbing = None;
         self.fade = 0.;
+        self.transition = 0.;
         self.effects = Effects::default();
         self.graphics.clear();
         self.assets.clear();
@@ -297,7 +326,7 @@ impl Editor {
     }
 
     fn mix(&self) -> Arc<Mix> {
-        let mut mix = Mix { fade: self.fade, ..Default::default() };
+        let mut mix = Mix { fade: self.fade, joins: replay_av::effects::Joins::between(&self.parts, self.transition), ..Default::default() };
         for part in &self.parts {
             let path = &part.path;
             if self.effects.audio == AudioMode::Silent {
@@ -315,7 +344,8 @@ impl Editor {
         Arc::new(mix)
     }
 
-    fn send(&self, t: f64) {
+    fn send(&mut self, t: f64) {
+        self.effects.joins = replay_av::effects::Joins::between(&self.parts, self.transition);
         self.player.tell(Cmd::Gains(self.mix()));
         self.player.set_parts(self.parts.clone(), t);
     }
@@ -323,6 +353,10 @@ impl Editor {
     fn split(&mut self, t: f64) {
         let Some((n, at)) = locate(&self.parts, t) else { return };
         let p = self.parts[n].clone();
+        if self.parts.len() >= 4096 {
+            self.warning = Some(tr("Достигнут предел в 4096 фрагментов.", "Reached 4096 segments.").into());
+            return;
+        }
         if at - p.from < SHORTEST || p.to - at < SHORTEST {
             return;
         }
@@ -348,6 +382,7 @@ impl Editor {
             self.parts[n].to = at
         }
         self.chosen = n;
+        self.ripple(Edit::Same);
         self.send(if begin { start } else { (start + self.parts[n].seconds() - 0.02).max(start) });
     }
 
@@ -355,12 +390,16 @@ impl Editor {
         if self.chosen < self.parts.len() {
             self.remember();
             self.parts.remove(self.chosen);
+            self.ripple(Edit::Remove(self.chosen));
             self.chosen = self.chosen.min(self.parts.len().saturating_sub(1));
             self.send(t.min(length(&self.parts)));
         }
     }
 
     pub fn page(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect) {
+        if let Some(message) = self.warning.take() {
+            s.complain(message);
+        }
         if let Some(path) = project::picked() {
             self.load(s, vec![path], false);
         }
@@ -370,6 +409,9 @@ impl Editor {
             }
             if ui.i.ctrl_key('S') && !self.parts.is_empty() {
                 self.save_project(s);
+            }
+            if ui.i.ctrl_key('P') && !self.parts.is_empty() {
+                self.snapshot_frame(s, self.time());
             }
             if ui.i.ctrl_key('E') && !self.parts.is_empty() {
                 self.export(s);
@@ -448,6 +490,8 @@ impl Editor {
         match self.frame {
             Frame::Same => i.width as f32 / i.height.max(1) as f32,
             Frame::Tall => 9.0 / 16.0,
+            Frame::Wide => 16. / 9.,
+            Frame::Portrait => 4. / 5.,
             Frame::Square => 1.0,
         }
     }
@@ -468,8 +512,19 @@ impl Editor {
             self.player.tell(Cmd::Play(!playing));
         }
         line.take_left(8.0);
-        let text = format!("{} / {}", fine(time), fine(length(&self.parts)));
-        ui.text(line.take_left(132.0), &text, Style::Body, t.text);
+        let target = length(&self.parts);
+        let text = if !playing { precise(time) } else { fine(time) };
+        let detail = format!("{} / {}", text, fine(target));
+        let w = ui.c.measure(&detail, Style::Body) + 10.;
+        let spot = line.take_left(132.);
+        ui.text(spot, if w > 132. { &text } else { &detail }, Style::Body, t.text);
+        let mark = ui.touch(id("time detail", 0), spot);
+        ui.tip(
+            id("time detail", 0),
+            mark,
+            spot,
+            &format!("{} / {}  ·  {}", precise(time), precise(target), tr("Метки и разрезы — Page Up / Down", "Markers and cuts — Page Up / Down")),
+        );
         let button = |ui: &mut Ui, line: &mut Rect, n: usize, glyph: char, tip: &str| ui.icon_button(id("tool", n), line.take_left(36.0), glyph, tip);
         if button(ui, &mut line, 0, '\u{E8C6}', tr("Разрезать здесь · S", "Cut here · S")) {
             self.split(time);
@@ -530,33 +585,25 @@ impl Editor {
         if marks > 0 {
             let best = tr("Вокруг меток", "Around markers");
             let w = ui.button_width(best, Some(' '));
-            if line.w > w {
+            if line.w > w + 98. {
                 let b = line.take_right(w);
                 if ui.button(id("best", 0), b, best, Some('\u{E7C1}'), Kind::Plain) {
-                    self.remember();
-                    let mut files: Vec<PathBuf> = Vec::new();
-                    for p in &self.parts {
-                        if !files.contains(&p.path) {
-                            files.push(p.path.clone());
-                        }
-                    }
-                    self.parts = files.iter().filter_map(|f| self.infos.get(f)).flat_map(|i| around_markers(i)).collect();
-                    self.chosen = 0;
-                    self.send(0.0);
+                    self.highlights();
                 }
                 line.take_right(8.0);
             }
         }
         if let Some(p) = self.parts.get(self.chosen) {
-            let speeds = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0];
+            let speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0];
             let names: Vec<String> =
                 speeds.iter().map(|s| format!("{}×", if i18n::is_russian() { s.to_string().replace('.', ",") } else { s.to_string() })).collect();
             let current = speeds.iter().position(|s| *s == p.speed).unwrap_or(3);
-            if line.w > 92.0
-                && let Some(n) = ui.dropdown(id("speed", 0), line.take_right(84.0), &names, current)
+            if line.w > 65.0
+                && let Some(n) = ui.dropdown(id("speed", 0), line.take_right(84.0f32.min(line.w)), &names, current)
             {
                 self.remember();
                 self.parts[self.chosen].speed = speeds[n];
+                self.ripple(Edit::Same);
                 let start: f64 = self.parts[..self.chosen].iter().map(Part::seconds).sum();
                 self.send(start);
             }
@@ -569,6 +616,7 @@ impl Editor {
                 self.remember();
                 let t = length(&self.parts);
                 self.parts.push(whole(&i));
+                self.ripple(Edit::Same);
                 self.chosen = self.parts.len() - 1;
                 self.send(t);
             }
@@ -587,42 +635,68 @@ impl Editor {
         let view = rect(r.x + 16.0, r.y + 1.0, r.w - 32.0, r.h - 1.0);
         let total = length(&self.parts).max(0.1);
         let fit = (view.w - 2.0) / total as f32;
+        let fps = self.output().1;
+        let max_scale = (fps as f32 * 10.).max(500.);
+        let maximum = (max_scale / fit).max(1.);
+        self.zoom = self.zoom.clamp(1., maximum);
         if r.has(ui.i.mouse) && ui.enabled && ui.i.wheel != 0.0 {
             if ui.i.ctrl {
                 // The moment under the mouse stays where it is.
-                let under = (ui.i.mouse.0 - view.x + self.left) / (fit * self.zoom);
-                self.zoom = (self.zoom * 1.25f32.powf(ui.i.wheel)).clamp(1.0, (400.0 / fit).max(1.0));
-                self.left = under * fit * self.zoom - (ui.i.mouse.0 - view.x);
+                let dx = (ui.i.mouse.0 - view.x) as f64;
+                let under = (dx + self.left) / (fit * self.zoom) as f64;
+                self.zoom = (self.zoom * 1.25f32.powf(ui.i.wheel)).clamp(1., maximum);
+                self.left = under * (fit * self.zoom) as f64 - dx;
             } else {
-                self.left -= ui.i.wheel * 80.0;
+                self.left -= ui.i.wheel as f64 * 80.;
             }
         }
         let scale = self.frozen.unwrap_or(fit * self.zoom);
-        self.left = self.left.clamp(0.0, (total as f32 * scale - view.w + 2.0).max(0.0));
-        if playing && self.zoom > 1.0 {
-            let x = time as f32 * scale - self.left;
-            if x > view.w * 0.9 || x < 0.0 {
-                self.left = time as f32 * scale - view.w * 0.1;
+        let sc = scale as f64;
+        // Keep precision in long projects. At 500 fps a day spans more
+        // than 400 million pixels, beyond sub-frame precision in f32.
+        let width = view.w as f64;
+        let limit = (total * sc - width + 2.).max(0.);
+        self.left = self.left.clamp(0., limit);
+        if (playing || time != self.last_playhead) && self.zoom > 1. && !ui.i.down {
+            let x = time * sc - self.left;
+            if x > width * 0.93 || x < 0. {
+                self.left = (time * sc - width * if x < 0. { 0.75 } else { 0.18 }).clamp(0., limit);
             }
         }
+        self.last_playhead = time;
         let left = self.left;
-        let x_of = |seconds: f64| view.x + seconds as f32 * scale - left;
-        let time_at = |x: f32| ((x - view.x + left) / scale) as f64;
+        let axis = Axis { origin: view.x, scale: sc, left };
+        let x_of = |seconds: f64| axis.x(seconds);
+        let time_at = |x: f32| axis.time(x);
+        let to_frame = |t: f64| if sc / fps >= 4. && !ui.i.shift { ((t * fps).round() / fps).clamp(0., total) } else { t.clamp(0., total) };
 
         // Ruler
         let ruler = rect(view.x, view.y + 6.0, view.w, 24.0);
         ui.push_clip(rect(r.x, r.y, r.w, r.h));
-        let step = [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0]
+        if sc / fps >= 4. {
+            let start = (time_at(view.x) * fps).floor() as u64;
+            let last = ((time_at(view.right()).min(total) * fps).ceil() as u64).min(start.saturating_add(8192));
+            for n in start..=last {
+                ui.c.hair(x_of(n as f64 / fps), ruler.bottom() - 4., 0., 3., t.muted.fade(0.55));
+            }
+        }
+        let step = [0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0, 3600.0]
             .into_iter()
-            .find(|s| *s as f32 * scale > 74.0)
-            .unwrap_or(7200.0);
+            .find(|s| *s as f32 * scale > 82.0)
+            .unwrap_or_else(|| (82. / sc / 3600.).ceil().max(2.) * 3600.);
         let mut mark = (time_at(view.x) / step).floor() * step;
         while x_of(mark) < view.right() {
             let x = x_of(mark);
             if x >= view.x - 1.0 && mark <= total + 0.001 && x + 30.0 < view.right() {
                 ui.c.hair(x, ruler.bottom() - 6.0, 0.0, 5.0, t.muted.fade(0.6));
-                let text = if step < 1.0 { fine(mark) } else { i18n::clock(mark) };
-                ui.text(rect(x + 4.0, ruler.y, 70.0, 16.0), &text, Style::Small, t.muted);
+                let text = if step < 0.1 || step == 0.25 {
+                    precise(mark)
+                } else if step < 1. {
+                    fine(mark)
+                } else {
+                    i18n::clock(mark)
+                };
+                ui.text(rect(x + 4.0, ruler.y, 80.0, 16.0), &text, Style::Small, t.muted);
             }
             mark += step;
         }
@@ -681,7 +755,7 @@ impl Editor {
             }
             if body.pressed && !tl.pressed && !tr_.pressed {
                 self.chosen = n;
-                self.player.tell(Cmd::Seek(time_at(ui.i.mouse.0).clamp(0.0, total)));
+                self.player.tell(Cmd::Seek(to_frame(time_at(ui.i.mouse.0))));
             }
             if body.held && self.drag.is_none() && ui.dragged().0.abs() > 8.0 {
                 if parts.len() > 1 {
@@ -689,8 +763,9 @@ impl Editor {
                     self.frozen = Some(scale);
                     self.drag = Some(Drag::Move(n));
                 } else {
-                    self.player.tell(Cmd::Drag(time_at(ui.i.mouse.0).clamp(0.0, total)));
-                    self.scrubbing = true;
+                    let at = to_frame(time_at(ui.i.mouse.0));
+                    self.player.tell(Cmd::Drag(at));
+                    self.scrubbing = Some(at);
                 }
             }
         }
@@ -739,6 +814,7 @@ impl Editor {
                     let p = self.parts.remove(n);
                     self.parts.insert(place.min(self.parts.len()), p);
                     self.chosen = place.min(self.parts.len() - 1);
+                    self.ripple(Edit::Move(n, self.chosen));
                     (self.drag, self.frozen) = (None, None);
                     let start: f64 = self.parts[..self.chosen].iter().map(Part::seconds).sum();
                     self.send(start);
@@ -758,6 +834,7 @@ impl Editor {
                 _ => 0.0,
             };
             (self.drag, self.frozen) = (None, None);
+            self.ripple(Edit::Same);
             self.send(to);
             ui.s.again = true;
         }
@@ -766,7 +843,7 @@ impl Editor {
         let mut footer = rect(view.x, r.bottom() - 36., view.w, 28.);
         let zoom_in = ui.icon_button(id("timeline plus", 0), footer.take_right(29.), '\u{E710}', tr("Приблизить шкалу", "Zoom in"));
         let mut z = self.zoom.log2();
-        let max = (400. / fit).max(1.).log2().max(0.01);
+        let max = maximum.log2().max(0.01);
         let moved = ui.slider(id("zoom timeline", 0), footer.take_right(98.), &mut z, 0., max);
         let zoom_out = ui.icon_button(id("timeline minus", 0), footer.take_right(29.), '\u{E738}', tr("Отдалить шкалу", "Zoom out"));
         let reset = ui.icon_button(id("timeline fit", 0), footer.take_right(32.), '\u{E9A6}', tr("Весь монтаж", "Fit timeline"));
@@ -779,7 +856,7 @@ impl Editor {
                 0.
             };
             self.zoom = if reset { 1. } else { 2f32.powf((z + step).clamp(0., max)) };
-            self.left = (time as f32 * fit * self.zoom - view.w / 2.).max(0.);
+            self.left = (time * (fit * self.zoom) as f64 - width / 2.).max(0.);
             ui.s.again = true;
         }
         let name = if footer.w > 320. {
@@ -791,14 +868,17 @@ impl Editor {
         // The place that is shown
         let scrub = ui.touch(id("ruler", 0), rect(r.x, ruler.y - 6.0, r.w, ruler.h + 8.0));
         if scrub.pressed || scrub.held {
-            self.scrubbing = true;
-            self.player.tell(Cmd::Drag(time_at(ui.i.mouse.0).clamp(0.0, total)));
+            let at = to_frame(time_at(ui.i.mouse.0));
+            self.scrubbing = Some(at);
+            self.player.tell(Cmd::Drag(at));
         }
-        if self.scrubbing && !ui.i.down {
-            self.scrubbing = false;
-            self.player.tell(Cmd::Seek(time));
+        let at = self.scrubbing.unwrap_or(time);
+        if !ui.i.down
+            && let Some(last) = self.scrubbing.take()
+        {
+            self.player.tell(Cmd::Seek(last));
         }
-        let x = x_of(time.min(total)).clamp(view.x - 1.0, view.right() + 1.0);
+        let x = x_of(at.min(total)).clamp(view.x - 1., view.right() + 1.);
         ui.c.fill(rect(x - 0.75, ruler.y + 8.0, 1.5, lane_y - ruler.y - 4.0), 0.0, t.text);
         ui.c.shape(&[(x - 5.5, ruler.y + 4.0), (x + 5.5, ruler.y + 4.0), (x + 5.5, ruler.y + 9.0), (x, ruler.y + 15.0), (x - 5.5, ruler.y + 9.0)], t.text);
 
@@ -822,9 +902,19 @@ impl Editor {
         }
         ui.pop_clip();
         if self.zoom > 1.0 {
-            let all = total as f32 * scale;
-            let bar = rect(view.x, r.bottom() - 9.0, view.w, 3.0);
-            ui.c.fill(rect(bar.x + bar.w * left / all, bar.y, bar.w * (view.w / all).min(1.0), 3.0), 1.5, t.muted.fade(0.5));
+            let bar = rect(view.x, r.bottom() - 9., view.w, 3.);
+            let size = (bar.w * (width / (total * sc)).min(1.) as f32).max(18.);
+            let grip = rect(bar.x + (bar.w - size) * (left / limit.max(1.)) as f32, bar.y, size, 3.);
+            let p = ui.touch(id("scroll timeline", 0), bar.pad(0., -4.));
+            if p.hot || p.held {
+                ui.s.pointer = Pointer::Hand;
+            }
+            if p.pressed || p.held {
+                self.left = ((ui.i.mouse.0 - bar.x - size / 2.) / (bar.w - size).max(1.)).clamp(0., 1.) as f64 * limit;
+                ui.s.again = true;
+            }
+            ui.c.fill(bar, 1.5, t.muted.fade(0.14));
+            ui.c.fill(grip, 1.5, t.muted.fade(if p.hot || p.held { 1. } else { 0.65 }));
         }
     }
 
@@ -909,6 +999,64 @@ impl Editor {
         }
     }
 
+    fn jump(&self, time: f64, next: bool) {
+        let mut positions = vec![0.];
+        let mut start = 0.;
+        for p in &self.parts {
+            for (marker, _) in self.markers(p) {
+                positions.push(start + (marker - p.from) / p.speed);
+            }
+            start += p.seconds();
+            positions.push(start);
+        }
+        let target = if next {
+            positions.into_iter().filter(|t| *t > time + 0.001).min_by(f64::total_cmp).unwrap_or(start)
+        } else {
+            positions.into_iter().filter(|t| *t < time - 0.001).max_by(f64::total_cmp).unwrap_or(0.)
+        };
+        self.pause_at(target);
+    }
+
+    fn snapshot_frame(&mut self, s: &mut Shared, time: f64) {
+        self.pause();
+        self.rebuild_layers();
+        if self.effects.layers.len() != self.graphics.len() {
+            s.complain(tr("Не удалось подготовить слой.", "Unable to render a layer."));
+            return;
+        }
+        let total = length(&self.parts);
+        let (size, rate) = self.output();
+        let time = time.min((total - 1. / rate.max(1.)).max(0.));
+        let Some((index, at)) = locate(&self.parts, time) else { return };
+        let part = self.parts[index].clone();
+        let shape = self.composition();
+        let effects = self.effects.clone();
+        let first = self.first();
+        let folder = first.path.parent().unwrap_or(&s.c.output.folder).to_owned();
+        let stem = first.path.file_stem().unwrap_or_default().to_string_lossy();
+        let name = files::clean(&format!("{} - {} {}", stem.chars().take(60).collect::<String>(), tr("кадр", "frame"), precise(time).replace(':', "-")));
+        let (library, clips) = (s.library.clips.clone(), s.c.output.folder.clone());
+        s.jobs.add(tr("Кадр в PNG", "Frame to PNG"), move |progress| {
+            let stop = || tr("Отменено", "Cancelled").to_owned();
+            if !progress(0.) {
+                return Err(stop());
+            }
+            let mut pixels = replay_av::still(&part, at, time, total, size, shape, &effects).map_err(|e| e.to_string())?;
+            if !progress(0.75) {
+                return Err(stop());
+            }
+            let dest = files::free(&folder, &name, "png");
+            let file = files::Pending::new(&dest).map_err(|e| e.to_string())?;
+            replay_engine::picture::save(file.path(), size.0, size.1, &mut pixels).map_err(|e| e.message())?;
+            if !progress(1.) {
+                return Err(stop());
+            }
+            file.publish().map_err(|e| e.to_string())?;
+            *library.lock().unwrap() = Arc::new(crate::library::scan(&clips));
+            Ok(Outcome { text: format!("PNG  ·  {} × {}", size.0, size.1), path: Some(dest) })
+        });
+    }
+
     fn shortcuts(&mut self, ui: &mut Ui, time: f64, playing: bool) {
         if !ui.enabled || ui.is_editing() || self.lane_drag.is_some() || self.drag.is_some() || self.moving_layer.is_some() {
             return;
@@ -920,6 +1068,8 @@ impl Editor {
         for (code, shift, ctrl) in i.keys.clone() {
             let many = if shift { 10 } else { 1 };
             match VIRTUAL_KEY(code) {
+                VK_PRIOR => self.jump(time, false),
+                VK_NEXT => self.jump(time, true),
                 VK_LEFT if ctrl => self.player.tell(Cmd::Seek((time - 1.0).max(0.0))),
                 VK_RIGHT if ctrl => self.player.tell(Cmd::Seek(time + 1.0)),
                 VK_LEFT => self.player.tell(Cmd::Step(-many)),
@@ -993,6 +1143,11 @@ fn tiny(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
     out
 }
 
+fn precise(t: f64) -> String {
+    let ms = (t.max(0.) * 1000.).round() as u64;
+    format!("{}{}{:03}", i18n::clock((ms / 1000) as f64), if i18n::is_russian() { "," } else { "." }, ms % 1000)
+}
+
 /// `1:05,3`
 fn fine(t: f64) -> String {
     let tenths = (t.max(0.0) * 10.0 + 0.0001) as u64;
@@ -1002,6 +1157,17 @@ fn fine(t: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_day_at_500_fps_keeps_the_last_frames_distinct() {
+        let axis = Axis { origin: 16., scale: 5000., left: 86400. * 5000. - 1024. };
+        for k in 0..100 {
+            let t = 86400. - k as f64 / 500.;
+            let x = axis.x(t);
+            assert_eq!(x, 1040. - k as f32 * 10.);
+            assert!((axis.time(x) - t).abs() < 1e-8);
+        }
+    }
 
     #[test]
     fn the_best_is_around_markers() {

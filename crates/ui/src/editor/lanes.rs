@@ -101,7 +101,7 @@ pub(super) struct Viewport {
     pub view: Rect,
     pub y: f32,
     pub scale: f32,
-    pub left: f32,
+    pub left: f64,
     pub total: f64,
     pub time: f64,
 }
@@ -109,7 +109,7 @@ pub(super) struct Viewport {
 impl Editor {
     pub(super) fn lanes(&mut self, ui: &mut Ui, v: Viewport, rows: &Rows, has_zoom: bool) -> f32 {
         let Viewport { view, mut y, scale, left, total, time } = v;
-        let x_of = |at: f64| view.x + at as f32 * scale - left;
+        let x_of = |at: f64| view.x + (at * scale as f64 - left) as f32;
         let mut pressed = None;
         let mut paint = |ui: &mut Ui, b: Rect, title: &str, ink: Colour, span: Span, on: bool| {
             let area = b.common(view);
@@ -176,7 +176,7 @@ impl Editor {
                     let zooms = &guide.style.zooms;
                     let origin = start - p.from / p.speed;
                     let map = |v: f64| origin + v / p.speed;
-                    let first = zooms.partition_point(|z| z.to <= p.from.max((left as f64 / scale as f64 - origin) * p.speed));
+                    let first = zooms.partition_point(|z| z.to <= p.from.max((left / scale as f64 - origin) * p.speed));
                     for (j, z) in zooms[first..].iter().take_while(|z| z.from < p.to).enumerate() {
                         let i = first + j;
                         let from = map(z.from);

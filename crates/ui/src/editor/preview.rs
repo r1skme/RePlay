@@ -111,6 +111,7 @@ impl Editor {
         let (size, _) = self.output();
         let ratio = size.1 as f32 / size.0.max(1) as f32;
         self.effects.layers.clear();
+        self.effects.joins = replay_av::effects::Joins::between(&self.parts, self.transition);
         for g in self.graphics.clone() {
             let Some(bitmap) = self.graphic_image(&g) else {
                 self.effects.layers.clear();
@@ -140,6 +141,7 @@ impl Editor {
 
     pub(super) fn prepare_preview(&mut self, ui: &Ui, time: f64, picture: Option<(u32, u32, Vec<u8>)>) {
         let mut grade = self.effects.grade;
+        grade.level *= self.effects.joins.level(time);
         if self.effects.fade > 0. {
             grade.level *= ((length(&self.parts) - time).min(time) / self.effects.fade).clamp(0., 1.) as f32;
         }

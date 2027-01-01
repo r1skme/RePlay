@@ -281,6 +281,9 @@ impl Zoom {
 pub struct Style {
     pub show: bool,
     pub rings: bool,
+    pub halo: bool,
+    pub hide_idle: bool,
+    pub auto_frame: bool,
     pub smooth: f32,
     pub scale: f32,
     pub power: f32,
@@ -289,7 +292,7 @@ pub struct Style {
 
 impl Default for Style {
     fn default() -> Self {
-        Self { show: true, rings: true, smooth: 0.7, scale: 1., power: 1.7, zooms: Vec::new() }
+        Self { show: true, rings: true, halo: false, hide_idle: false, auto_frame: false, smooth: 0.7, scale: 1., power: 1.7, zooms: Vec::new() }
     }
 }
 
@@ -306,6 +309,8 @@ pub struct View {
     pub rect: [f32; 4],
     pub pointer: Option<[f32; 2]>,
     pub size: f32,
+    pub opacity: f32,
+    pub framing: Option<[f32; 2]>,
     pub pulse: Option<Pulse>,
 }
 
@@ -313,7 +318,29 @@ pub const WHOLE: [f32; 4] = [0., 0., 1., 1.];
 
 impl Default for View {
     fn default() -> Self {
-        Self { rect: WHOLE, pointer: None, size: 1., pulse: None }
+        Self { rect: WHOLE, pointer: None, size: 1., opacity: 1., framing: None, pulse: None }
+    }
+}
+
+impl View {
+    /// Keep the hot spot inside a portrait crop while leaving room for
+    /// small hand movements. Zoom and output framing are independent.
+    pub fn crop(&self, inner: [f32; 4]) -> [f32; 4] {
+        let mut crop = compose(self.rect, inner);
+        if let Some(centre) = self.framing {
+            for i in 0..2 {
+                if inner[i + 2] >= 1. {
+                    continue;
+                }
+                let width = crop[i + 2];
+                let mut left = centre[i] - 0.5 * width;
+                if let Some(p) = self.pointer {
+                    left = left.clamp(p[i] - 0.9 * width, p[i] - 0.1 * width);
+                }
+                crop[i] = left.clamp(0., (1. - width).max(0.));
+            }
+        }
+        crop
     }
 }
 
@@ -373,6 +400,20 @@ impl Style {
     pub fn view(&self, track: &Track, time: f64) -> View {
         let pointer = if self.show { track.pointer(time, self.smooth) } else { None };
         let mut view = View { pointer, size: self.scale.clamp(0.5, 3.), ..View::default() };
+        if self.hide_idle && pointer.is_some() {
+            let end = track.samples.partition_point(|s| s.ms as f64 <= time * 1000. + 0.0001);
+            if let Some(last) = end.checked_sub(1).and_then(|n| track.samples.get(n)) {
+                let idle = (time - last.ms as f64 / 1000.) as f32;
+                view.opacity = 1. - ease((idle - 1.35) / 0.32);
+            }
+        }
+        if self.auto_frame {
+            let index = track.samples.partition_point(|s| s.ms as f64 <= time * 1000. + 0.0001);
+            let fallback = track.raw(time).or_else(|| index.checked_sub(2).and_then(|i| track.samples.get(i)).and_then(|s| s.p.position()));
+            if let Some(anchor) = fallback {
+                view.framing = Some(track.filtered(time + 0.065, 0.52, anchor));
+            }
+        }
         if self.rings
             && let Some(n) = track.clicks.partition_point(|c| c.time <= time).checked_sub(1)
         {
@@ -387,6 +428,11 @@ impl Style {
             let k = z.strength(time);
             let extent = 1. / (1. + (z.power.clamp(1., 4.) - 1.) * k);
             let mut focus = z.focus;
+            if !z.follow
+                && let Some(frame) = view.framing
+            {
+                view.framing = Some(mix(frame, focus, k));
+            }
             if z.follow {
                 // Start moving before the click. A soft dead zone keeps
                 // small movements over menus and buttons from shaking text.
@@ -451,6 +497,23 @@ mod tests {
         }
         s.zooms.remove(0);
         assert_eq!(s.view(&m, 1.).rect, WHOLE);
+    }
+
+    #[test]
+    fn framing_keeps_the_pointer_inside_portrait_crops_and_fades_when_idle() {
+        let m = mouse();
+        let style = Style { hide_idle: true, auto_frame: true, ..Default::default() };
+        let inner = [0.35, 0., 0.30, 1.];
+        for n in 0..400 {
+            let v = style.view(&m, n as f64 / 100.);
+            let crop = v.crop(inner);
+            assert!((0.0..=0.7).contains(&crop[0]));
+            let [x, y] = transform(crop, v.pointer.unwrap());
+            assert!((0.0..=1.).contains(&x) && (0.0..=1.).contains(&y));
+        }
+        assert_eq!(style.view(&m, 4.7).opacity, 0.);
+        assert_eq!(style.view(&m, 5.25).opacity, 1.);
+        assert_eq!(style.view(&m, 3.).crop(WHOLE), WHOLE);
     }
 
     #[test]

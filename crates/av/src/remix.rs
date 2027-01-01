@@ -80,7 +80,7 @@ pub(super) fn remix(r: &Render, plan: &AudioPlan, progress: Progress) -> Result<
         let frame = 1.0 / input.info().rate().max(1.0);
         input.select(&[video]);
         input.seek(part.from)?;
-        let mut audio = Segment::open(plan, part, offset, r.fade, total)?;
+        let mut audio = Segment::open(plan, part, offset, r.fade, total, &r.effects.joins)?;
         let mut found = false;
         while let Some(p) = input.read()? {
             if p.stream != video {

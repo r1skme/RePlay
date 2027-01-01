@@ -488,13 +488,13 @@ fn render_once(r: &Render, plan: &AudioPlan, bits: i64, progress: Progress, mut 
             }
         }
         let mut scaler = Scaler::new(filters, r.size, r.shape);
-        let mut audio = Segment::open(plan, part, done, r.fade, total)?;
+        let mut audio = Segment::open(plan, part, done, r.fade, total, &r.effects.joins)?;
         let length = part.seconds();
         let end_slot = ((done + length) * rate).round() as i64;
         let first_slot = slot;
         while slot < end_slot {
             let t = part.from + (slot - first_slot) as f64 / rate * part.speed;
-            if let Some(f) = source.at(t + 0.25 / rate).map_err(encoding)? {
+            if let Some(f) = source.at((t + 0.0005).min(part.to - 0.00001)).map_err(encoding)? {
                 let mut to = pictures.next().map_err(encoding)?;
                 let size = (f.get().width as u32, f.get().height as u32);
                 let scene = r.effects.at(&part.path, size, t, slot as f64 / rate, total, r.size, r.shape);
@@ -649,6 +649,25 @@ impl PictureSource {
         }
         Ok(self.now.as_ref().map(|f| &f.0))
     }
+}
+
+/// One still at output resolution. Text, privacy covers and tutorial
+/// effects are composited before any pixels leave the renderer.
+pub fn still(part: &Part, at: f64, movie_time: f64, duration: f64, size: (u32, u32), shape: Shape, effects: &effects::Effects) -> Result<Vec<u8>> {
+    let (w, h) = size;
+    if !(2..=16384).contains(&w) || !(2..=16384).contains(&h) || w % 2 != 0 || h % 2 != 0 || w * h > 135_000_000 || !at.is_finite() || part.to <= part.from {
+        return Err(Error::new("invalid still frame"));
+    }
+    let time = at.max(part.from).min((part.to - 0.00001).max(part.from));
+    let mut source = PictureSource::open(&part.path, time)?;
+    let mut scaler = Scaler::new(filters()?, size, shape);
+    let frame = source.at((time + 0.0005).min(part.to - 0.00001))?.ok_or_else(|| Error::new("missing frame"))?;
+    let input = (frame.get().width as u32, frame.get().height as u32);
+    let scene = effects.at(&part.path, input, time, movie_time, duration, size, shape);
+    let mut output = Frame::picture(w as i32, h as i32, AV_PIX_FMT_NV12)?;
+    scaler.draw(frame, &mut output, &scene)?;
+    scene.paint(&mut output);
+    ToScreen::new(size)?.convert(&output)
 }
 
 /// Brings pictures in memory to another size and shape.
@@ -970,7 +989,7 @@ pub fn gif_edited(parts: &[Part], to: &Path, size: (u32, u32), fps: u32, shape: 
                 let (first, end) = (slot, ((done + part.seconds()) * fps as f64).round() as i64);
                 while slot < end {
                     let t = part.from + (slot - first) as f64 / fps as f64 * part.speed;
-                    if let Some(p) = source.at(t + 0.01)? {
+                    if let Some(p) = source.at((t + 0.0005).min(part.to - 0.00001))? {
                         let mut small = Frame::picture(width as i32, height as i32, AV_PIX_FMT_NV12)?;
                         let input = (p.get().width as u32, p.get().height as u32);
                         let scene = effects.at(&part.path, input, t, slot as f64 / fps as f64, total, (width, height), shape);

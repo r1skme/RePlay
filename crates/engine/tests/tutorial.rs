@@ -122,5 +122,21 @@ fn click_zoom_mask_and_return_are_visible_in_export() {
             gif_edited(&job.parts, &gif, (320, 180), 12, Shape::Bars, &effects, &mut |_| true).unwrap();
             assert!(gif.metadata().unwrap().len() > 1000);
         }
+        let mut dip = job.clone();
+        dip.to = fixture.0.join(format!("dip-{accelerated}.mp4"));
+        dip.parts = vec![Part { path: path.clone(), from: 0., to: 1.5, speed: 1. }, Part { path: path.clone(), from: 1.5, to: 3., speed: 1. }];
+        dip.effects = Effects::default();
+        dip.effects.joins = replay_av::effects::Joins::between(&dip.parts, 0.6);
+        run(&dip, &mut |_| true).unwrap();
+        let info = Reader::open(&dip.to).unwrap().info().clone();
+        assert!((info.seconds - 3.).abs() < 0.05 && info.sound.is_empty());
+        let mut d = PictureSource::open(&dip.to, 0.).unwrap();
+        let before = luma(&mut d, 1.1);
+        let join = luma(&mut d, 1.5);
+        let after = luma(&mut d, 1.9);
+        assert!(before.iter().any(|v| *v > 150) && after.iter().any(|v| *v > 150));
+        assert!(join.iter().all(|v| *v < 27), "missing dip to black");
+        let pixels = still(&dip.parts[1], 1.5, 1.5, 3., dip.size, dip.shape, &dip.effects).unwrap();
+        assert!(pixels.chunks_exact(4).all(|px| px[1] < 9));
     }
 }

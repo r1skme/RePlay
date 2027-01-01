@@ -76,6 +76,15 @@ fn a_cut_without_encoding() {
     m.s.go = Some(replay_ui::app::Go::Edit(vec![clip]));
     stage.frame(&mut m);
     ready(&mut stage, &mut m);
+    stage.press(&mut m, 26., 544.);
+    stage.point(&mut m, 680., 544.);
+    stage.point(&mut m, 494., 544.);
+    stage.release(&mut m);
+    let wanted = (494. - 16.) / (756. - 32. - 2.) * m.editor.parts()[0].seconds();
+    settle(&mut stage, &mut m);
+    assert!((m.editor.time() - wanted).abs() < 0.001, "expected {wanted}, got {}", m.editor.time());
+    stage.key(&mut m, VK_HOME, false);
+    until(&mut stage, &mut m, "back home", |m| m.editor.time() == 0.);
     keep(&stage, "editor");
     for n in 1..=3 {
         stage.key(&mut m, VK_RIGHT, true);
@@ -451,6 +460,18 @@ fn import_local_caption_and_picture_then_reopen_and_verify_the_encoded_frame() {
     keep(&stage, "tasks");
     stage.key(&mut m, VK_ESCAPE, false);
     assert!(m.s.dialog.is_none());
+    stage.key(&mut m, VK_NEXT, false);
+    until(&mut stage, &mut m, "next marker", |m| (m.editor.time() - 3.).abs() < 0.03);
+    stage.key(&mut m, VK_P, true);
+    until(&mut stage, &mut m, "full resolution still", |m| m.s.jobs.list.lock().unwrap().get(1).is_some_and(|j| j.result.is_some()));
+    let image = m.s.jobs.list.lock().unwrap()[1].result.clone().unwrap().unwrap().path.unwrap();
+    assert_eq!(image.extension().unwrap(), "png");
+    let (width, height, pixels) = replay_engine::picture::load(&image).unwrap();
+    assert_eq!((width, height), (640, 360));
+    let point = (58 * width as usize + 525) * 4;
+    assert!(pixels[point + 2] > 195 && pixels[point] < 82);
+    stage.key(&mut m, VK_PRIOR, false);
+    until(&mut stage, &mut m, "previous cut", |m| m.editor.time() < 0.01);
     let mut decoder = replay_av::Preview::open(&info.path, None, (640, 360)).unwrap();
     let frame = decoder.at(3., &mut || true).unwrap().unwrap();
     let middle = ((frame.height as f32 * 0.16) as usize * frame.width as usize + (frame.width as f32 * 0.82) as usize) * 4;

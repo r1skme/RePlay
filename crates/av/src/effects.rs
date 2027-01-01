@@ -143,8 +143,46 @@ pub enum AudioMode {
     Silent,
 }
 
+/// Non-overlapping dip-to-black envelopes. Durations scale down for
+/// very short parts and never shift the source, markers or captions.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Joins(Arc<[(f64, f64)]>);
+
+impl Joins {
+    pub fn between(parts: &[crate::Part], seconds: f64) -> Self {
+        if parts.len() < 2 || seconds <= 0. {
+            return Self::default();
+        }
+        let mut time = 0.;
+        let mut list = Vec::new();
+        for pair in parts.windows(2) {
+            time += pair[0].seconds();
+            let half = 0.5 * seconds.min(pair[0].seconds()).min(pair[1].seconds());
+            if half > 0. {
+                list.push((time, half));
+            }
+        }
+        Self(list.into())
+    }
+
+    pub fn empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn level(&self, t: f64) -> f32 {
+        let mut level = 1_f32;
+        let i = self.0.partition_point(|p| p.0 < t);
+        for &(cut, half) in &self.0[i.saturating_sub(1)..(i + 1).min(self.0.len())] {
+            let k = ((cut - t).abs() / half).min(1.) as f32;
+            level = level.min(k * k * (3. - 2. * k));
+        }
+        level
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Effects {
+    pub joins: Joins,
     pub audio: AudioMode,
     /// Source gains for extra tracks. The recorded mix is never a stem.
     pub stems: HashMap<PathBuf, Vec<f32>>,
@@ -175,7 +213,7 @@ impl Default for Scene {
 pub fn fill((w, h): (u32, u32), (ow, oh): (u32, u32), place: f32) -> [f32; 4] {
     let ratio = ow as f32 * h as f32 / (oh.max(1) as f32 * w.max(1) as f32);
     let (x, y) = (ratio.min(1.), (1. / ratio).min(1.));
-    [(1. - x) * place.clamp(0., 1.), (1. - y) * 0.5, x, y]
+    [(1. - x) * place.clamp(0., 1.), (1. - y) * place.clamp(0., 1.), x, y]
 }
 
 /// Fit edges on even pixels to keep the 4:2:0 planes aligned.
@@ -193,6 +231,7 @@ impl Effects {
     pub fn is_empty(&self) -> bool {
         self.grade == Grade::default()
             && self.fade == 0.
+            && self.joins.empty()
             && self.layers.is_empty()
             && self.guides.values().all(|g| g.style.zooms.is_empty() && (g.track.is_empty() || (!g.style.show && !g.style.rings)))
     }
@@ -200,6 +239,7 @@ impl Effects {
     pub fn at(&self, path: &Path, input: (u32, u32), at: f64, t: f64, total: f64, output: (u32, u32), shape: Shape) -> Scene {
         let output = (output.0.max(2), output.1.max(2));
         let mut scene = Scene { grade: self.grade, ..Default::default() };
+        scene.grade.level *= self.joins.level(t);
         if self.fade > 0. {
             scene.grade.level *= (t.min(total - t) / self.fade).clamp(0., 1.) as f32;
         }
@@ -209,7 +249,7 @@ impl Effects {
         }
         if let Some(g) = self.guides.get(path) {
             let view = g.style.view(&g.track, at);
-            scene.crop = guide::compose(view.rect, scene.crop);
+            scene.crop = view.crop(scene.crop);
             let [x, y, w, h] = scene.area;
             let point = |p| {
                 let [a, b] = guide::transform(scene.crop, p);
@@ -217,16 +257,31 @@ impl Effects {
             };
             let aspect = output.1 as f32 / output.0 as f32;
             let size = (h * 0.043).max(0.021) * view.size;
+            if g.style.halo
+                && view.opacity > 0.
+                && let Some(p) = view.pointer
+            {
+                let [a, b] = point(p);
+                let radius = size * 0.88;
+                scene.stamps.push(Stamp {
+                    bitmap: halo(),
+                    rect: [a - radius * aspect, b - radius, 2. * radius * aspect, 2. * radius],
+                    opacity: view.opacity,
+                    clip: scene.area,
+                });
+            }
             if let Some(c) = view.pulse {
                 let [a, b] = point(c.at);
                 let radius = size * (0.48 + 0.84 * (1. - (1. - c.age).powi(3)));
                 let rect = [a - radius * aspect, b - radius, 2. * radius * aspect, 2. * radius];
                 scene.stamps.push(Stamp { bitmap: ring(c.right), rect, opacity: 1. - c.age * c.age, clip: scene.area });
             }
-            if let Some(p) = view.pointer {
+            if let Some(p) = view.pointer
+                && view.opacity > 0.
+            {
                 let [a, b] = point(p);
                 let rect = [a - size * aspect * 0.106, b - size * 0.085, size * aspect, size];
-                scene.stamps.push(Stamp { bitmap: arrow(), rect, opacity: 1., clip: scene.area });
+                scene.stamps.push(Stamp { bitmap: arrow(), rect, opacity: view.opacity, clip: scene.area });
             }
         }
         scene.stamps.extend(self.layers.iter().filter_map(|layer| layer.sample(t)));
@@ -272,6 +327,17 @@ fn ring(right: bool) -> Arc<Bitmap> {
             })
         })
         .clone()
+}
+
+fn halo() -> Arc<Bitmap> {
+    static HALO: OnceLock<Arc<Bitmap>> = OnceLock::new();
+    HALO.get_or_init(|| {
+        icon(|x, y| {
+            let r = (x - 0.5).hypot(y - 0.5) * 2.;
+            [34, 207, 255, (96. * ((1. - r) / 0.14).clamp(0., 1.)) as u8]
+        })
+    })
+    .clone()
 }
 
 fn arrow() -> Arc<Bitmap> {
@@ -387,6 +453,17 @@ mod tests {
         assert!(at(1., Shape::Blur).area[3] < 0.33);
         assert!(at(1., Shape::Fill(0.5)).crop[2] < 0.16);
         assert_eq!(at(1., Shape::Fill(0.5)).area, WHOLE);
+    }
+
+    #[test]
+    fn joins_fit_short_parts_without_dimming_their_middle() {
+        let part = |seconds| crate::Part { path: "test.mp4".into(), from: 0., to: seconds, speed: 1. };
+        let joins = Joins::between(&[part(2.), part(0.2), part(1.)], 1.);
+        assert_eq!(joins.level(2.), 0.);
+        assert_eq!(joins.level(2.2), 0.);
+        assert_eq!(joins.level(2.1), 1.);
+        assert!((joins.level(1.95) - 0.5).abs() < 0.0001);
+        assert_eq!(joins.level(3.), 1.);
     }
 
     #[test]

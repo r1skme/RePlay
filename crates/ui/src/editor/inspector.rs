@@ -117,6 +117,10 @@ impl Editor {
             self.pick_project(s);
         }
         self.drafts_menu(ui, s, top.take_right(32.), true);
+        if ui.icon_button(id("frame png", 0), top.take_right(32.), '\u{E722}', tr("Сохранить кадр в PNG · Ctrl+P", "Save frame as PNG · Ctrl+P"))
+        {
+            self.snapshot_frame(s, time);
+        }
         let name = self.project.as_ref().unwrap_or(&first.path).file_stem().unwrap_or_default().to_string_lossy();
         ui.text(top.pad(4., 0.), crate::library::without_date(name.trim_end_matches(".replay")), Style::Strong, theme.text);
         let tabs = r.take_top(38.);
@@ -214,10 +218,13 @@ impl Editor {
 
     fn clip_panel(&mut self, ui: &mut Ui, c: &mut Column) {
         c.label(ui, tr("Формат кадра", "Aspect ratio"));
-        let frames = [Frame::Same, Frame::Tall, Frame::Square];
-        if let Some(n) =
-            ui.segments(id("shape", 0), c.row(35.), &[tr("Исходный", "Original"), "9:16", "1:1"], frames.iter().position(|f| *f == self.frame).unwrap_or(0))
-        {
+        let frames = [Frame::Same, Frame::Wide, Frame::Tall, Frame::Square, Frame::Portrait];
+        if let Some(n) = ui.segments(
+            id("shape", 0),
+            c.row(35.),
+            &[tr("Исх.", "Auto"), "16:9", "9:16", "1:1", "4:5"],
+            frames.iter().position(|f| *f == self.frame).unwrap_or(0),
+        ) {
             self.frame = frames[n];
         }
         if self.frame != Frame::Same {
@@ -228,7 +235,29 @@ impl Editor {
             }
             if !self.blur {
                 c.y += 6.;
-                c.percent(ui, "place", tr("Сдвиг по горизонтали", "Horizontal position"), &mut self.place, 0., 1.);
+                let mut automatic = false;
+                if let Some(p) = self.parts.get(self.chosen)
+                    && let Some(g) = self.effects.guides.get_mut(&p.path)
+                    && !g.track.is_empty()
+                {
+                    c.toggle(ui, "pointer framing", tr("Держать курсор в кадре", "Keep pointer in frame"), &mut g.style.auto_frame);
+                    automatic = g.style.auto_frame;
+                }
+                if !automatic {
+                    let vertical = self.shape(&self.first()) > self.first().width as f32 / self.first().height.max(1) as f32;
+                    c.percent(
+                        ui,
+                        "place",
+                        if vertical {
+                            tr("Сдвиг по вертикали", "Vertical position")
+                        } else {
+                            tr("Сдвиг по горизонтали", "Horizontal position")
+                        },
+                        &mut self.place,
+                        0.,
+                        1.,
+                    );
+                }
             }
         }
         c.gap(ui);
@@ -249,6 +278,18 @@ impl Editor {
         }
         c.gap(ui);
         c.seconds(ui, id("video fade", 0), tr("Появление и затухание", "Fade in and out"), &mut self.effects.fade, 3.);
+        if self.parts.len() > 1 {
+            c.seconds(ui, id("transition", 0), tr("Затемнение на стыках", "Fade through black"), &mut self.transition, 2.);
+            if self.transition > 0. {
+                c.note(
+                    ui,
+                    tr(
+                        "Картинка и звук затихают к каждому разрезу. Длина ролика остаётся прежней.",
+                        "Picture and sound fade at each cut. The duration stays the same.",
+                    ),
+                );
+            }
+        }
         if ui.button(id("duplicate", 0), c.row(34.), tr("Дублировать фрагмент", "Duplicate segment"), Some('\u{E8C8}'), Kind::Plain) {
             self.duplicate();
         }
@@ -309,7 +350,13 @@ impl Editor {
             let name = info
                 .sound
                 .get(n + offset)
-                .map(|a| a.title.clone())
+                .map(|a| match a.title.as_str() {
+                    "Microphone" | "Микрофон" => tr("Микрофон", "Microphone").to_owned(),
+                    "System" | "Система" => tr("Система", "System").to_owned(),
+                    "Game" | "Игра" => tr("Игра", "Game").to_owned(),
+                    "Chat" | "Чат" => tr("Чат", "Chat").to_owned(),
+                    _ => a.title.clone(),
+                })
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| format!("{} {}", tr("Дорожка", "Track"), n + 1));
             let mut head = c.row(28.);
@@ -434,6 +481,12 @@ impl Editor {
                     "For automatic zooms choose Mouse pointer → Tutorials in video settings before recording.",
                 ),
             );
+        }
+        if !g.track.is_empty() && style.show {
+            c.gap(ui);
+            c.label(ui, tr("Видимость курсора", "Pointer visibility"));
+            c.toggle(ui, "pointer halo", tr("Светлый круг у курсора", "Pointer spotlight"), &mut style.halo);
+            c.toggle(ui, "hide pointer", tr("Скрывать при простое", "Hide when idle"), &mut style.hide_idle);
         }
         let visible: Vec<_> = style.zooms.iter().enumerate().filter(|(_, z)| z.to > part.from && z.from < part.to).collect();
         if !visible.is_empty() {

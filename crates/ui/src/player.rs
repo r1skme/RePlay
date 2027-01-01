@@ -20,6 +20,7 @@ const RATE: u32 = replay_av::RATE;
 pub struct Mix {
     pub levels: std::collections::HashMap<std::path::PathBuf, Vec<f32>>,
     pub fade: f64,
+    pub joins: replay_av::effects::Joins,
 }
 
 impl Mix {
@@ -549,7 +550,8 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
                 } else {
                     1.
                 };
-                *to.add(i) = preview_level(*s * fade, index, total - index - 1);
+                let dip = if volumes.joins.empty() { 1. } else { volumes.joins.level(from + index as f64 / RATE as f64) };
+                *to.add(i) = preview_level(*s * fade * dip, index, total - index - 1);
             }
             render.ReleaseBuffer(count, 0).map_err(text)?;
             written += count as i64;

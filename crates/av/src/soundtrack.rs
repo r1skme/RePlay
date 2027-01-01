@@ -139,6 +139,7 @@ pub(super) struct Segment<'a> {
     remaining: usize,
     speed: f64,
     fade: f64,
+    joins: &'a effects::Joins,
     total: f64,
 }
 
@@ -149,7 +150,7 @@ struct Lane {
 }
 
 impl<'a> Segment<'a> {
-    pub fn open(plan: &'a AudioPlan, part: &Part, offset: f64, fade: f64, total: f64) -> Result<Self> {
+    pub fn open(plan: &'a AudioPlan, part: &Part, offset: f64, fade: f64, total: f64, joins: &'a effects::Joins) -> Result<Self> {
         let start = (offset * RATE as f64).round() as i64;
         let end = ((offset + part.seconds()) * RATE as f64).round() as i64;
         let mut lanes = Vec::new();
@@ -172,7 +173,7 @@ impl<'a> Segment<'a> {
             }
         }
         let remaining = ((part.to - part.from) * RATE as f64).round() as usize;
-        Ok(Self { reader, routes, raw, lanes, start, end, remaining, speed: part.speed, fade, total })
+        Ok(Self { reader, routes, raw, lanes, start, end, remaining, speed: part.speed, fade, joins, total })
     }
 
     pub fn advance(&mut self, goal: i64, bus: &mut AudioBus, mut write: impl FnMut(u8, Out<'_>) -> Result<()>) -> Result<()> {
@@ -221,8 +222,9 @@ impl<'a> Segment<'a> {
                     let edge = ((sample - self.start).min(self.end - 1 - sample) as f32 / 240.).clamp(0., 1.);
                     let t = sample as f64 / RATE as f64;
                     let fade = if self.fade > 0. { (t.min(self.total - t) / self.fade).clamp(0., 1.) as f32 } else { 1. };
+                    let transition = if self.joins.empty() { 1. } else { self.joins.level(t) };
                     for s in frame {
-                        *s *= edge * fade;
+                        *s *= edge * fade * transition;
                     }
                 }
                 lane.cursor += values.len() as i64 / 2;
