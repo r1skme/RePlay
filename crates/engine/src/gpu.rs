@@ -220,6 +220,18 @@ fn path_of(paths: &[DISPLAYCONFIG_PATH_INFO], device: &str) -> Option<DISPLAYCON
     })
 }
 
+/// One snapshot of the physical display paths when opening a group.
+/// Do not assume every attached display uses the same card.
+pub(crate) fn screen_adapters(monitors:&[HMONITOR])->Vec<Option<((u32,i32),(u32,u32))>>{
+    let _scope=physical_pixels();
+    let active=paths();
+    monitors.iter().map(|m|{
+        let (rect,name,_)=info(*m)?;
+        let luid=path_of(&active,&name)?.sourceInfo.adapterId;
+        Some(((luid.LowPart,luid.HighPart),((rect.right-rect.left).try_into().ok()?,(rect.bottom-rect.top).try_into().ok()?)))
+    }).collect()
+}
+
 fn white_level(monitor: HMONITOR) -> Option<f32> {
     let p = path_of(&paths(), &info(monitor)?.1)?;
     unsafe {

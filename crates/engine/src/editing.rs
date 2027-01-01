@@ -136,6 +136,7 @@ impl Tiles {
 }
 
 struct Processor {
+    priority:crate::pressure::YieldToCapture,
     tiles: Tiles,
     mosaic: [ID3D11PixelShader;3],
     moving:[Option<Moving>;replay_av::inset::MAX_ACTIVE],
@@ -189,7 +190,7 @@ impl Processor {
             shader(include_bytes!(concat!(env!("OUT_DIR"), "/edit_tiles_y.cso")))?,
             shader(include_bytes!(concat!(env!("OUT_DIR"), "/edit_tiles_uv.cso")))?,
         ];
-        Ok(Self { tiles:Tiles::default(),mosaic,moving:Default::default(),converter, source: None, background: None, y, uv, blur, stamp, blend, assets: Vec::new() })
+        Ok(Self { priority:crate::pressure::YieldToCapture::new(),tiles:Tiles::default(),mosaic,moving:Default::default(),converter, source: None, background: None, y, uv, blur, stamp, blend, assets: Vec::new() })
     }
 
     fn process(&mut self, source: &Frame, target: &mut Frame, shape: Shape, scene: &Scene) -> Result<()> {
@@ -333,6 +334,7 @@ unsafe impl VideoProcessor for Processor {
         self.converter.gpu.vendor
     }
     fn draw(&mut self, source: &Frame, target: &mut Frame, shape: Shape, scene: &Scene) -> replay_av::Result<()> {
+        self.priority.before_frame();
         self.process(source, target, shape, scene)
             .and_then(|()| self.overlay(target, scene))
             .map_err(|e| replay_av::Error::new(format!("D3D11 video processor: {e}")))

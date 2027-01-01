@@ -141,7 +141,20 @@ impl Wish {
 
     /// The step between slow and fine (0) and fast (6) that suits this many pixels.
     fn speed(&self) -> u32 {
-        let base = match self.pixels_per_second() / 1e6 {
+        self.speed_for(self.pixels_per_second())
+    }
+
+    /// Simultaneous displays on the same adapter share encoder capacity.
+    /// Preserve the per-file size, bitrate and target quality. Only adjust
+    /// the work spent on compression when the combined load is substantial.
+    pub fn share_adapter(&mut self, other_pixels_per_frame:u64){
+        let combined=self.pixels_per_second()+other_pixels_per_frame as f64*self.rate();
+        if other_pixels_per_frame==0 || self.offline{return;}
+        self.faster+=self.speed_for(combined).saturating_sub(self.speed());
+    }
+
+    fn speed_for(&self, rate:f64) -> u32 {
+        let base = match rate / 1e6 {
             p if p <= 260.0 => 1,
             p if p <= 520.0 => 2,
             p if p <= 800.0 => 3,
@@ -733,6 +746,28 @@ impl Drop for SoundEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_streams_share_a_speed_budget_only_under_load(){
+        let pixels=2560*1440;
+        let mut w=Wish{width:1440,height:2560,vendor:NVIDIA,..Default::default()};
+        let mut modest=Wish::default();
+        modest.share_adapter(1920*1080);
+        assert_eq!(modest,Wish::default());
+        w.share_adapter(pixels);
+        assert_eq!(w.speed(),2);
+        w.faster=0;
+        w.fps=(120,1);
+        let bits=w.limit(Codec::H264);
+        assert_eq!(w.speed(),2);
+        w.share_adapter(pixels);
+        assert_eq!(w.speed(),4);
+        assert_eq!(w.limit(Codec::H264),bits);
+        assert_eq!((w.width,w.height,w.fps,w.quality),(1440,2560,(120,1),Quality::High));
+        let mut single=Wish{width:3840,height:2160,fps:(120,1),..Default::default()};
+        single.share_adapter(0);
+        assert_eq!(single.faster,0);
+    }
 
     #[test]
     fn limits_grow_with_the_picture() {

@@ -22,6 +22,7 @@ pub struct Stats {
     force_keyframe: AtomicU64,
     idle:AtomicBool,
     wake:Option<Signal>,
+    waiting: AtomicU32,
     pub sampling: AtomicU32,
     pub saturated: AtomicBool,
     pub fresh: AtomicU64,
@@ -110,6 +111,7 @@ struct Prepared {
 // A manually selected display can join a session later, without opening
 // its capture, shader chain, GPU device or encoder while it is idle.
 struct Deferred {
+    other_pixels:u64,
     output: Sender<Msg>,
     format: Format,
 }
@@ -157,8 +159,29 @@ struct Job {
     slot: i64,
 }
 
+/// Estimate neighbouring video work once at startup. Use the actual
+/// encoder sizes, including a requested scale and portrait displays.
+fn neighbours(outputs:&[Wanted],size:Size)->Vec<u64>{
+    if outputs.len()<2{return vec![0;outputs.len()];}
+    let monitors:Vec<_>=outputs.iter().map(Wanted::monitor).collect();
+    let adapters=crate::gpu::screen_adapters(&monitors);
+    load_by_adapter(&adapters,size)
+}
+
+fn load_by_adapter(displays:&[Option<((u32,i32),(u32,u32))>],size:Size)->Vec<u64>{
+    displays.iter().enumerate().map(|(i,item)|{
+        let Some((card,_))=item else{return 0};
+        displays.iter().enumerate().filter_map(|(j,d)|{
+            let (other,source)=d.as_ref()?;
+            if i==j || card!=other{return None;}
+            let (w,h)=video_size(*source,size);
+            Some(u64::from(w)*u64::from(h))
+        }).sum()
+    }).collect()
+}
+
 impl Prepared{
-    fn open(c:&Config,wanted:Wanted,faster:u32,output:Sender<Msg>,stats:Arc<Stats>)->Result<Self,String>{
+    fn open(c:&Config,wanted:Wanted,faster:u32,other_pixels:u64,output:Sender<Msg>,stats:Arc<Stats>)->Result<Self,String>{
         let _coordinates=crate::gpu::physical_pixels();
         let text = |step: &'static str| move |e: windows::core::Error| format!("{step}: {} ({:#010x})", e.message(), e.code().0);
         let gpu = Gpu::open(wanted.monitor()).map_err(text("Direct3D"))?;
@@ -184,6 +207,7 @@ impl Prepared{
             faster,
             ..Default::default()
         };
+        wish.share_adapter(other_pixels);
         let mut note = None;
         let encoder = loop {
             // Nobody knows for sure what a chip can do, so the full size is simply tried first.
@@ -251,6 +275,9 @@ impl Session {
         let _coordinates=crate::gpu::physical_pixels();
         let count=outputs.len();
         if !outputs.iter().any(|x|x.2){return Err(replay_core::tr("Экран не выбран","Select a display").to_owned())}
+        let display_list=outputs.iter().map(|(w,_,_)|*w).collect::<Vec<_>>();
+        let neighbours=neighbours(&display_list,c.video.size);
+        let solo=outputs.iter().filter(|x|x.2).count()==1;
         let mut prepared=Vec::with_capacity(count);
         let mut displays=Vec::with_capacity(count);
         let mut writers=Vec::with_capacity(count);
@@ -265,7 +292,7 @@ impl Session {
             });
             writers.push((output.clone(),stats.clone()));
             let item=if active{
-                Some(Prepared::open(c,wanted,faster,output,stats.clone()).map_err(|e|if count>1{display_title(n,&e)}else{e})?)
+                Some(Prepared::open(c,wanted,faster,if solo{0}else{neighbours[n]},output,stats.clone()).map_err(|e|if count>1{display_title(n,&e)}else{e})?)
             }else{None};
             let about=item.as_ref().map(|p|p.about.clone()).unwrap_or_else(||About{
                 source:String::new(),encoder:String::new(),hardware:true,width:0,height:0,fps:c.video.fps,
@@ -294,7 +321,7 @@ impl Session {
                 session.launch_video(c,p,format,live.clone(),false)?;
                 session.deferred.push(None);
             }else{
-                session.deferred.push(Some(Deferred{output:writers[n].0.clone(),format}));
+                session.deferred.push(Some(Deferred{other_pixels:neighbours[n],output:writers[n].0.clone(),format}));
             }
         }
         if !sounds.is_empty(){
@@ -340,7 +367,7 @@ impl Session {
             stats.force_keyframe.store(1,Ordering::Release);
         }
         let film=Film{rate:rate::Rate::new(start,v.fps,hz),live,guide,source,wanted,options,converter,pacer,gpu,
-            constant:v.constant||v.guide,last:None,pending:false,send,stats:stats.clone(),pictures:encoder.pictures()};
+            constant:v.constant||v.guide,last:None,rendered:false,pending:false,send,pressure:crate::pressure::Pressure::new(v.fps),stats:stats.clone(),pictures:encoder.pictures()};
         let done=self.shutdown_on_error();
         // Start the consumer first. A failed film thread can then simply
         // drop its sender without affecting a running display.
@@ -368,7 +395,7 @@ impl Session {
             let lane=&self.other[n-1];
             (lane.wanted,lane.stats.clone())
         };
-        let p=Prepared::open(c,wanted,faster,later.output.clone(),stats.clone()).map_err(|e|display_title(n,&e))?;
+        let p=Prepared::open(c,wanted,faster,later.other_pixels,later.output.clone(),stats.clone()).map_err(|e|display_title(n,&e))?;
         let about=p.about.clone();
         let format=later.format.clone();
         // Source::open can take several frames. Start the lane on the
@@ -435,9 +462,12 @@ struct Film {
     gpu: Gpu,
     constant: bool,
     last: Option<Frame>,
+    /// A DXGI texture can arrive early and be converted for a later slot.
+    rendered:bool,
     /// The source has a picture that came too early for its slot and may be the last for a while.
     pending: bool,
     send: SyncSender<Job>,
+    pressure:crate::pressure::Pressure,
     stats: Arc<Stats>,
     pictures: Pictures,
 }
@@ -456,6 +486,7 @@ impl Film {
                 // the monitor. Give its surface back to Windows while idle.
                 drop(self.source);
                 self.last=None;
+                self.rendered=false;
                 self.pending=false;
                 if let Some(guide)=self.guide.as_mut(){guide.discard_samples();}
                 self.stats.mbits.store(0,Ordering::Relaxed);
@@ -526,7 +557,10 @@ impl Film {
             self.stats.refresh(&self.source);
             let t = now();
             if t >= second {
-                let (f, b) = (self.stats.fresh.load(Ordering::Relaxed), self.stats.bytes.load(Ordering::Relaxed));
+                let f=self.stats.total.load(Ordering::Relaxed)
+                    .saturating_sub(self.stats.repeated.load(Ordering::Relaxed))
+                    .saturating_sub(self.stats.lost.load(Ordering::Relaxed));
+                let b=self.stats.bytes.load(Ordering::Relaxed);
                 let passed = (t - second + SECOND) as f64 / SECOND as f64;
                 self.stats.rate.store(((f - fresh) as f64 * 10.0 / passed) as u32, Ordering::Relaxed);
                 self.stats.mbits.store(((b - bytes) as f64 * 8e-5 / passed) as u32, Ordering::Relaxed);
@@ -584,12 +618,12 @@ impl Film {
         self.converter.convert(&picture, &look, self.source.pointer(), &mut frame)?;
         self.stats.fresh.fetch_add(1, Ordering::Relaxed);
         self.last = Some(frame);
+        self.rendered=true;
         Ok(())
     }
     fn repeat(&mut self, slots: std::ops::Range<i64>) {
         for slot in slots {
             if let Some(f) = self.last.clone() {
-                self.stats.repeated.fetch_add(1, Ordering::Relaxed);
                 self.send(f, slot);
             }
         }
@@ -607,9 +641,15 @@ impl Film {
                 g.trace(at)
             }
         });
-        if let Err(TrySendError::Full(_)) = self.send.try_send(Job { picture, pointer, slot }) {
-            self.stats.lost.fetch_add(1, Ordering::Relaxed);
-        }else if let Some(guide)=self.guide.as_mut(){guide.sent(at);}
+        let waiting=self.stats.waiting.fetch_add(1,Ordering::Relaxed);
+        self.pressure.sample(waiting);
+        if let Err(error) = self.send.try_send(Job { picture, pointer, slot }) {
+            self.stats.waiting.fetch_sub(1,Ordering::Relaxed);
+            if matches!(error,TrySendError::Full(_)){self.stats.lost.fetch_add(1, Ordering::Relaxed);}
+        }else {
+            if !std::mem::take(&mut self.rendered){self.stats.repeated.fetch_add(1,Ordering::Relaxed);}
+            if let Some(guide)=self.guide.as_mut(){guide.sent(at);}
+        }
     }
 }
 
@@ -638,6 +678,7 @@ fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, sta
         Ok::<(), replay_av::Error>(())
     };
     for job in receive {
+        stats.waiting.fetch_sub(1,Ordering::Relaxed);
         // Sparse or rate-limited frames keep seeking intervals short as well.
         let at=stats.force_keyframe.load(Ordering::Acquire);
         let force=at!=0 && job.slot as u64+1>=at && stats.force_keyframe.compare_exchange(at,0,Ordering::AcqRel,Ordering::Relaxed).is_ok();
@@ -681,6 +722,80 @@ pub fn preview(c: &Config, screen: (u32, u32)) -> ((u32, u32), i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No desktop frames leave memory, no audio endpoints are opened.
+    /// Only the synthetic editor source and its temporary export use disk.
+    /// Run an export benchmark concurrently, or pass REPLAY_TEST_EXPORT.
+    #[test]
+    #[ignore="Requires explicit desktop capture permission and at least two connected displays"]
+    fn simultaneous_encoders_under_export_load(){
+        use replay_av::{Reader,Render,Shape,Part};
+        use replay_core::config::{Container,CodecWish,Quality};
+        use std::sync::mpsc::channel;
+        use std::time::{Instant,Duration};
+        crate::keep_com();
+        let _dpi=crate::gpu::physical_pixels();
+        let mut c=Config::default();
+        c.audio.tracks.clear();
+        c.video.fps=std::env::var("REPLAY_TEST_RATE").ok().and_then(|n|n.parse::<u32>().ok()).unwrap_or(120).clamp(5,500);
+        let mut sinks=Vec::new();
+        let outputs:Vec<_>=crate::gpu::monitors().into_iter().take(2).map(|m|{
+            let (tx,rx)=channel();
+            sinks.push(std::thread::spawn(move||{
+                let (mut count,mut gaps,mut last)=(0u64,0,None);
+                for msg in rx{
+                    if let Msg::Packet(p)=msg{
+                        if last.is_some_and(|t|p.pts!=t+1){gaps+=1;}
+                        last=Some(p.pts);
+                        count+=1;
+                    }
+                }
+                (count,gaps)
+            }));
+            (Wanted::Screen(m),tx,true)
+        }).collect();
+        assert_eq!(outputs.len(),2);
+        let mut s=Session::start_many(&c,outputs,"",0,Default::default()).unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        if let Some(input)=std::env::var_os("REPLAY_TEST_EXPORT"){
+            let path=std::path::PathBuf::from(input);
+            let info=Reader::open(&path).unwrap().info().clone();
+            let to=std::env::temp_dir().join(format!("replay-export-probe-{}-{}.mp4",std::process::id(),replay_core::files::unix_ms()));
+            let job=Render{
+                effects:Default::default(),parts:vec![Part{path,from:0.,to:info.seconds.min(12.),speed:1.,hold:None}],
+                to:to.clone(),container:Container::Mp4,size:(1920,1080),fps:(60,1),shape:Shape::Bars,codec:CodecWish::H264,
+                quality:Quality::High,most_bytes:0,gains:vec![],kbps:192,fade:0.,vendor:0,
+            };
+            let start=Instant::now();
+            let bytes=crate::gpu::editing::render(&job,&mut |_|start.elapsed()<Duration::from_secs(12)).unwrap();
+            let elapsed=start.elapsed();
+            let check=Reader::open(&to).map(|r|r.info().seconds);
+            std::fs::remove_file(&to).unwrap();
+            println!("Editor {:.3}s in {:.3}s ({bytes} bytes)",check.unwrap(),elapsed.as_secs_f64());
+        }else{
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        std::thread::sleep(Duration::from_millis(420));
+        s.stop();
+        let mut complete=true;
+        for ((_,about,stats),sink) in s.displays().zip(sinks){
+            let (packets,gaps)=sink.join().unwrap();
+            let f=|x:&AtomicU64|x.load(Ordering::Relaxed);
+            let (total,lost,duplicates)=(f(&stats.total),f(&stats.lost),f(&stats.repeated));
+            let fps=stats.sampling.load(Ordering::Relaxed);
+            println!("{} {} {}×{} {fps} FPS {packets}/{total} packets, {duplicates} repeats, {lost} dropped, {gaps} PTS gaps",stats.source().0,about.encoder,about.width,about.height);
+            complete &= packets>0 && duplicates<packets && packets==total && gaps==0 && lost==0 && fps==c.video.fps;
+        }
+        assert!(complete);
+        assert_eq!(s.ended(),None);
+    }
+
+    #[test]
+    fn only_outputs_on_the_same_card_share_the_estimate(){
+        let displays=[Some(((1,2),(2560,1440))),Some(((1,3),(3840,2160))),None,Some(((1,2),(1080,1920)))];
+        assert_eq!(load_by_adapter(&displays,Size::Native),[1080*1920,0,0,2560*1440]);
+        assert_eq!(load_by_adapter(&displays,Size::Height(720)),[1280*720,0,0,1280*720]);
+    }
 
     #[test]
     fn sizes() {

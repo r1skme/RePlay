@@ -5,6 +5,7 @@ use std::{path::PathBuf, time::Instant};
 
 fn main() {
     let path = PathBuf::from(std::env::args_os().nth(1).expect("input file"));
+    let cases=std::env::var("REPLAY_BENCH_CASES").ok();
     let accelerated = !std::env::args_os().any(|arg| arg == "--memory");
     println!("D3D11: {accelerated}");
     let info = Reader::open(&path).unwrap().info().clone();
@@ -18,6 +19,7 @@ fn main() {
         ("blur", (608, 1080), Shape::Blur, vec![]),
         ("encode", (info.width, info.height), Shape::Bars, vec![]),
     ] {
+        if cases.as_ref().is_some_and(|only|!only.split(',').any(|c|c==name)){continue;}
         let to = std::env::temp_dir().join(format!("replay-bench-{}-{name}.mp4", std::process::id()));
         assert!(!to.exists());
         let parts = vec![Part { hold:None, path: path.clone(), from: 0., to: seconds, speed: 1. }];

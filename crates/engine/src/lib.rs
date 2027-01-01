@@ -9,6 +9,7 @@ pub mod gpu;
 pub mod notice;
 pub mod picture;
 pub mod pipe;
+mod pressure;
 pub mod session;
 pub mod shell;
 pub mod shot;
