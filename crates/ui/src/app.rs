@@ -8,6 +8,7 @@ use crate::library::{Clip, Library, Thumbs};
 mod activity;
 pub(crate) mod find;
 mod source;
+mod screens;
 use crate::link::{Jobs, Link};
 use crate::settings::{self, Settings};
 use crate::ui::*;
@@ -52,6 +53,8 @@ pub enum Dialog {
     Loading(Box<crate::editor::Loading>),
     Images(Box<crate::images::Pictures>),
     Find(Box<find::Find>),
+    Displays{selected:Vec<String>,live:bool},
+    ShotTools,
     Source{next:config::Target, saving:Option<i64>, error:Option<String>},
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
@@ -412,6 +415,8 @@ impl Main {
             Dialog::Images(_)=>((area.w-56.).clamp(780.,1040.),(area.h-64.).clamp(520.,656.)),
             Dialog::Relink(_)=>(558.,252.),
             Dialog::CloseJobs => (584., 201.),
+            Dialog::ShotTools=>(716.,456.),
+            Dialog::Displays{live,..}=>(572.,screens::height(&self.s,*live)),
             Dialog::Source{..}=>(592.,218.),
             Dialog::Queue { note } => (552., activity::height(ui, &self.s, note)),
             Dialog::Project { .. } => (576., 225.),
@@ -526,6 +531,10 @@ impl Main {
                     keep = false;
                 }
             }
+            Dialog::ShotTools=>keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&self.home.shot_menu(ui,&mut self.s,inner),
+            Dialog::Displays{selected,live}=>{
+                keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&screens::panel(ui,&mut self.s,inner,selected,live);
+            }
             Dialog::Source{next,saving,error}=>{
                 keep=keep && self.s.source_dialog(ui,inner,line,next,saving,error);
             }
@@ -593,6 +602,11 @@ impl Main {
 }
 
 impl App for Main {
+    fn desktop_lost(&mut self){
+        self.s.link.seen.lock().unwrap().devices=None;
+        if self.page==Page::Settings || matches!(self.s.dialog,Some(Dialog::Displays{..})){self.s.devices(false);}
+    }
+
     fn frame(&mut self, ui: &mut Ui) {
         self.take_news();
         self.s.thumbs.collect(ui.c);

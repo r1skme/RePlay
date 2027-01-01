@@ -291,7 +291,7 @@ pub fn screens() -> Vec<(HMONITOR, Screen)> {
         .filter_map(|m| {
             let (r, device, main) = info(m)?;
             let (id,name) = identity(&active,&device);
-            Some((m, Screen { id, name, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, hz: refresh_of(&device), main, hdr: hdr_of(m).0 }))
+            Some((m, Screen { origin:(r.left,r.top), id, name, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, hz: refresh_of(&device), main, hdr: hdr_of(m).0 }))
         })
         .collect()
 }

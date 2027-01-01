@@ -57,10 +57,10 @@ fn paint(f: &mut Frame, n: i64, mood: usize) {
 }
 
 pub fn clip(path: &Path, mood: usize, seconds: i64, markers: &[f64]) {
-    clip_with_tracks(path,mood,seconds,markers,&["Mix","System","Microphone"]);
+    clip_with_tracks(path, mood, seconds, markers, &["Mix", "System", "Microphone"]);
 }
 
-pub fn clip_with_tracks(path:&Path,mood:usize,seconds:i64,markers:&[f64],titles:&[&str]){
+pub fn clip_with_tracks(path: &Path, mood: usize, seconds: i64, markers: &[f64], titles: &[&str]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let wish = Wish { width: 640, height: 360, fps: (30, 1), quality: Quality::Balanced, ..Default::default() };
     let mut video = VideoEncoder::open_named("h264_mf", Codec::H264, &wish, None).unwrap();
@@ -131,10 +131,10 @@ pub fn status() -> Status {
 pub fn devices() -> Devices {
     let encoder = |name: &str, codec, ten_bit, max_width| Encoder { name: name.into(), codec, hardware: true, ten_bit, max_width };
     Devices {
-        tested:true,
+        tested: true,
         screens: vec![
-            Screen { id: "a".into(), name: "XG27AQ".into(), width: 2560, height: 1440, hz: 165, main: true, hdr: false },
-            Screen { id: "b".into(), name: "VG248".into(), width: 1920, height: 1080, hz: 144, main: false, hdr: true },
+            Screen { origin:(0,0), id: "a".into(), name: "XG27AQ".into(), width: 2560, height: 1440, hz: 165, main: true, hdr: false },
+            Screen { origin:(2560,-280), id: "b".into(), name: "VG248".into(), width: 1920, height: 1080, hz: 144, main: false, hdr: true },
         ],
         microphones: vec![("m".into(), "HyperX QuadCast".into()), ("n".into(), "Arctis 7".into())],
         outputs: vec![("o".into(), "Arctis 7".into())],

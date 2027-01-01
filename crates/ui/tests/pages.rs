@@ -1359,3 +1359,106 @@ fn freeze_from_playhead_drags_saves_and_reopens_with_the_correct_marker_time(){
     let difference=|other:&[u8]|before.pixels.iter().zip(other).map(|(a,b)|a.abs_diff(*b)as u64).sum::<u64>();
     assert!(difference(&end.pixels)<difference(&after.pixels)/3);
 }
+
+#[test]
+fn choose_any_subset_and_control_a_recording_by_persistent_display_id(){
+    use replay_core::ipc::{DisplayStatus,Screen};
+    use config::Target;
+    let p=clips("screen-picker");
+    let (mut stage,mut m,link)=window(&p,Lang::Ru);
+    let mut d=devices();
+    d.screens[1].width=1440;
+    d.screens[1].height=2560;
+    d.screens[1].origin=(-1440,-560);
+    link.seen.lock().unwrap().devices=Some(d.clone());
+    stage.click(&mut m,540.,165.);
+    assert!(matches!(m.s.dialog,Some(Dialog::Displays{live:false,..})));
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,435.,404.);
+    stage.click(&mut m,435.,342.);
+    stage.point(&mut m,0.,0.);
+    assert!(matches!(&m.s.dialog,Some(Dialog::Displays{selected,..})if selected==&["b","a"]));
+    keep(&stage,"displays");
+    stage.click(&mut m,723.,524.);
+    let chosen=Target::Screens(vec!["b".into(),"a".into()]);
+    assert!(matches!(&m.s.dialog,Some(Dialog::Source{next,..})if next==&chosen));
+    stage.key(&mut m,VK_ESCAPE,false);
+    assert_eq!(m.s.c.video.target,Target::Auto);
+    link.seen.lock().unwrap().status=Some(Status::default());
+    m.s.dialog=Some(Dialog::Displays{selected:vec![],live:false});
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,726.,295.);
+    assert!(matches!(&m.s.dialog,Some(Dialog::Displays{selected,..})if selected==&["a","b"]));
+    stage.click(&mut m,723.,524.);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.s.c.video.target,Target::Screens(vec!["a".into(),"b".into()]));
+    let displays=d.screens.iter().enumerate().map(|(n,s)|DisplayStatus{
+        id:s.id.clone(),recording:true,paused:n==1,recorded_secs:152.+(1-n)as f64*18.,held_secs:43.,width:s.width,height:s.height,
+        fps:60,source:"DXGI".to_owned(),encoder:"h264_nvenc".into(),..Default::default()
+    }).collect();
+    d.screens.reverse();
+    link.seen.lock().unwrap().devices=Some(d.clone());
+    link.seen.lock().unwrap().status=Some(Status{displays,recording:true,recorded_secs:170.,fps:60,recorded_bytes:1504<<20,..status()});
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,540.,165.);
+    assert!(matches!(m.s.dialog,Some(Dialog::Displays{live:true,..})));
+    settle(&mut stage,&mut m);
+    keep(&stage,"displays-live");
+    stage.key(&mut m,VK_ESCAPE,false);
+    settle(&mut stage,&mut m);
+    keep(&stage,"home-multi");
+    d.screens.pop();
+    for n in 1..11 {
+        d.screens.push(Screen{id:format!("work-{n}"),name:format!("Conference room monitor {n}"),width:1920,height:1080,hz:60,..Default::default()});
+    }
+    link.seen.lock().unwrap().devices=Some(d);
+    link.seen.lock().unwrap().status=Some(Status::default());
+    m.s.c.lang=Lang::En;
+    let mut small=Stage::new((900.,600.),1.5).unwrap();
+    m.s.dialog=Some(Dialog::Displays{selected:vec!["b".into(),"a".into()],live:false});
+    settle(&mut small,&mut m);
+    keep(&small,"displays-many");
+    small.key(&mut m,VK_RETURN,false);
+    assert!(matches!(m.s.dialog,Some(Dialog::Displays{..})));
+    small.key(&mut m,VK_ESCAPE,false);
+    assert!(m.s.dialog.is_none());
+}
+
+#[test]
+fn home_groups_advanced_actions_and_keeps_the_main_controls_visible(){
+    let p=clips("home-actions");
+    let (mut stage,mut m,link)=window(&p,Lang::Ru);
+    stage.click(&mut m,820.,420.);
+    assert!(matches!(m.s.dialog,Some(Dialog::ShotTools)));
+    stage.point(&mut m,0.,0.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"home-tools");
+    stage.click(&mut m,777.,535.);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.page,Page::Settings);
+    stage.click(&mut m,162.,23.);
+    assert_eq!(m.page,Page::Home);
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,680.,487.);
+    stage.point(&mut m,0.,0.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"home-details");
+    let mut small=Stage::new((900.,600.),1.5).unwrap();
+    m.s.c.lang=Lang::En;
+    m.s.c.replay.seconds=86400;
+    link.seen.lock().unwrap().status=Some(Status{recording:true,recorded_secs:82878.,recorded_bytes:45<<30,paused:true,..status()});
+    settle(&mut small,&mut m);
+    keep(&small,"home-paused");
+    small.click(&mut m,735.,335.);
+    assert!(matches!(m.s.dialog,Some(Dialog::ShotTools)));
+    small.key(&mut m,VK_ESCAPE,false);
+    small.click(&mut m,450.,79.);
+    assert!(m.s.dialog.is_none(),"one screen must stay locked while recording");
+    link.seen.lock().unwrap().status=Some(Status{replay:true,recoverable:600.,problem:"NVENC".into(),disk_free:1<<29,..status()});
+    m.s.rivals=vec!["OBS","Medal"];
+    settle(&mut small,&mut m);
+    small.input.wheel = -8.;
+    small.frame(&mut m);
+    settle(&mut small,&mut m);
+    keep(&small,"home-scrolled");
+}

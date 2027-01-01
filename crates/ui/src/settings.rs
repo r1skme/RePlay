@@ -288,6 +288,16 @@ impl Settings {
         (e.2, e.3)
     }
 
+    fn group_estimate(&mut self,c:&Config,screen:(u32,u32),screens:&[replay_core::ipc::Screen])->((u32,u32),i64){
+        let (size,mut bits)=self.estimate(c,screen);
+        if let Target::Screens(ids)=&c.video.target{
+            for id in ids.iter().skip(1){
+                let other=screens.iter().find(|d|&d.id==id).map_or(screen,|d|(d.width,d.height));
+                bits=bits.saturating_add(replay_engine::session::preview(c,other).1);
+            }
+        }
+        (size,bits)
+    }
     fn available_space(&mut self, folder: &std::path::Path) -> Option<u64> {
         if self.free.as_ref().is_none_or(|(p, t, _)| p != folder || t.elapsed().as_secs() > 8) {
             self.free = Some((folder.to_path_buf(), std::time::Instant::now(), replay_engine::free_space(folder)));
@@ -314,35 +324,20 @@ impl Settings {
         let screen=Self::source_dimensions(s,if main.width > 0 { (main.width, main.height) } else { (1920, 1080) });
         f.heading(tr("Запись видео", "Video recording"));
         self.profiles(f, &mut s.c.video, screen);
-        let (size, bits) = self.estimate(&s.c, screen);
-        let mut target=s.c.video.target.clone();
-        let mut targets = vec![
-            (Target::Auto, tr("Весь экран · авто", "Full screen · auto").to_string()),
-            (Target::Game, tr("Только окно игры", "Only the window of the game").to_string()),
-        ];
-        for x in &screens {
-            targets.push((Target::Screen(x.id.clone()), format!("{} {}×{}", x.name, x.width, x.height)));
-        }
-        if let Target::Screen(id) = &target
-            && !screens.iter().any(|x| x.id == *id)
-        {
-            targets.push((target.clone(), tr("Отключённый экран", "A screen that is not connected").into()));
-        }
-        if matches!(target,Target::Window(_)|Target::Region{..}|Target::Screens(_)){targets.push((target.clone(),s.source_name(&target)));}
-        let note = match target {
-            Target::Window(_)=>tr("После закрытия окна выберите новое. Звук настраивается отдельно.","Choose another window if this one closes. Set audio separately."),
-            Target::Region{..}=>tr("Попадёт всё видимое в рамке. Звук настраивается отдельно.","Includes everything visible in the rectangle. Set audio separately."),
-            Target::Game => tr("Запись начнётся, когда RePlay обнаружит игру.", "Capture starts when RePlay detects a game."),
-            Target::Auto => tr("Основной монитор или экран с активной игрой.", "The main display or the one running your game."),
-            _ => "",
+        let (size,bits)=self.group_estimate(&s.c,screen,&screens);
+        let target=&s.c.video.target;
+        let note=match target{
+            Target::Window(_)=>tr("После закрытия окна выберите новое.","Choose another window if this one closes."),
+            Target::Region{..}=>tr("Всё, что видно внутри рамки.","Everything visible inside the rectangle."),
+            Target::Game=>tr("Только окно игры, когда она запущена.","Just the game window when a game is running."),
+            Target::Auto=>tr("Экран игры или основной монитор.","Display of the game or your main display."),
+            Target::Screen(_)=>tr("Можно выбрать сразу несколько экранов.","You can select several displays at once."),
+            Target::Screens(_)=>tr("Отдельные файлы с общими настройками качества и звука.","Separate files with the same quality and audio settings."),
         };
-        if f.pick(id("target", 0), tr("Источник", "Source"), note, &targets, &mut target) {
-            s.switch_source(target);
-        }
-        let tip=if s.status.as_ref().is_some_and(|st|st.recording){
-            tr("Источник можно сменить после остановки записи.","Finish this recording to change the source.")
-        }else{tr("Обведите фрагмент экрана или нажмите на нужное окно.","Drag a rectangle on the screen or click a window.")};
-        if f.button(id("select source",0),tr("Область или окно","Area or window"),tip,tr("Выбрать…","Choose…")){s.pick_source();}
+        f.mark(id("select source",0));
+        let active=s.status.as_ref().is_some_and(|st|st.recording);
+        let label=if active&&matches!(target,Target::Screens(_)){tr("Управление","Manage")}else{tr("Выбрать…","Choose…")};
+        if f.button(id("target",0),&s.source_name(target),note,label){s.choose_displays(active);}
         let v=&mut s.c.video;
         let custom = matches!(v.size, Size::Exact(..));
         let mut sizes = vec![(Size::Native, tr("Как на экране", "As on the screen").to_string())];
@@ -499,7 +494,7 @@ impl Settings {
 
     fn replay(&mut self, f: &mut Form, s: &mut Shared) {
         let devices = s.link.seen.lock().unwrap().devices.clone();
-        let screen = devices
+        let screen = devices.as_ref()
             .and_then(|d| {
                 d.screens
                     .iter()
@@ -508,8 +503,10 @@ impl Settings {
                     .map(|x| (x.width, x.height))
             })
             .unwrap_or((1920, 1080));
-        let (_, bits) = self.estimate(&s.c, Self::source_dimensions(s,screen));
-        let tracks = replay_engine::sound::titles(&s.c.audio).len() as i64;
+        let screens=devices.as_ref().map_or(&[][..],|d|d.screens.as_slice());
+        let (_,bits)=self.group_estimate(&s.c,Self::source_dimensions(s,screen),screens);
+        let count=match &s.c.video.target{Target::Screens(ids)=>ids.len().max(1),_=>1};
+        let tracks=(replay_engine::sound::titles(&s.c.audio).len()*count) as i64;
         let bits = bits + tracks * s.c.audio.kbps as i64 * 1000;
         let plan = replay_engine::store::plan(&s.c, bits);
         let history=s.c.buffer_seconds();

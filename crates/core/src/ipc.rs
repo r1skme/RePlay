@@ -202,6 +202,8 @@ pub struct Devices {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Screen {
+    /// Physical desktop origin, which can be negative on either axis.
+    pub origin: (i32, i32),
     pub id: String,
     pub name: String,
     pub width: u32,

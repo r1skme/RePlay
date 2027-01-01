@@ -109,6 +109,7 @@ impl Colour {
 pub enum Style {
     /// Large numbers.
     Huge,
+    Timer,
     Title,
     Heading,
     Strong,
@@ -653,6 +654,7 @@ fn formats(write: &IDWriteFactory) -> Result<HashMap<Style, IDWriteTextFormat>> 
         let (normal, medium, strong) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_WEIGHT_SEMI_BOLD);
         let list = [
             (Style::Huge, display, medium, 46.0),
+            (Style::Timer, display, medium, 86.0),
             (Style::Title, display, strong, 24.0),
             (Style::Heading, display, strong, 16.0),
             (Style::Strong, text, strong, 13.5),

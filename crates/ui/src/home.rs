@@ -1,6 +1,8 @@
 //! The first page: how the recorder is doing, and its most used buttons.
 
-use crate::app::{Go, Page, Shared};
+mod shots;
+mod studio;
+use crate::app::{Dialog, Go, Page, Shared};
 use crate::canvas::*;
 use crate::clips;
 use crate::settings::{self, Section};
@@ -135,62 +137,32 @@ pub fn welcome(ui: &mut Ui, s: &mut Shared, r: Rect, line: Rect) -> bool {
 pub struct Home {
     delay: usize,
     height: f32,
+    details:bool,
 }
 
 impl Home {
     pub fn page(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect) {
-        let width = (r.w - 64.).min(1200.);
-        let gap = if width < 940. { 24. } else { 34. };
-        let dy = ui.begin_scroll(id("home scroll", 0), r, self.height);
-        let mut area = rect(r.x + (r.w - width) / 2., r.y + 24. - dy, width, r.h - 24.);
-        let status = s.status.clone();
-        banners(ui, s, &mut area, status.as_ref());
-        let cards = (width - 3. * 16.) / 4.;
-        let strip = cards * 9. / 16. + 52.;
-        let board = (area.h - strip - 108.).clamp(302., 370.);
-        let mut row = area.take_top(board);
-        let shots = row.take_right((width * 0.335).clamp(302., 366.));
-        row.take_right(gap);
-        studio(ui, s, status.as_ref(), row);
-        self.shots(ui, s, status.as_ref(), shots);
-        area.take_top(20.);
-        let list = s.library.list();
-        let mut head = area.take_top(42.);
-        let all = tr("Библиотека", "Library");
-        if !list.is_empty() {
-            let open = head.take_right(ui.c.measure(all, Style::Strong) + 52.).pad(0., 3.);
-            if ui.button(id("all clips", 0), open, all, Some('\u{e8f1}'), Kind::Ghost) {
-                s.go = Some(Go::Page(Page::Clips));
-            }
+        let dy=ui.begin_scroll(id("home scroll",0),r,self.height);
+        let status=s.status.clone();
+        let width=(r.w-74.).min(936.);
+        // Always lay out the whole page, even if banners push it below
+        // the fold. Limit drawing and hit testing with the viewport above.
+        let mut area=rect(r.x+(r.w-width)/2.,r.y+16.-dy,width,r.h+720.);
+        banners(ui,s,&mut area,status.as_ref());
+        let list=s.library.list();
+        let tail=if list.is_empty(){0.}else{80.};
+        let h=if self.details{454.}else{384.};
+        let headroom=(r.bottom()-16.-dy-area.y-tail-h).max(0.);
+        let above=(headroom*0.48).round();
+        area.take_top(above);
+        let main=area.take_top(h).centred(652.,h);
+        self.studio(ui,s,status.as_ref(),main);
+        area.take_top(headroom-above);
+        if let Some(last)=list.first(){
+            let block=area.take_top(80.).centred(main.w,80.);
+            recent(ui,s,last,block);
         }
-        if ui.icon_button(id("open output", 0), head.take_right(38.).pad(0., 3.), '\u{e838}', tr("Открыть папку", "Open folder")) {
-            (s.launch)(&["--folder".into()]);
-        }
-        ui.text(head, tr("Недавние", "Recent"), Style::Heading, ui.t.text);
-        area.take_top(6.);
-        let grid = area.take_top(strip);
-        if list.is_empty() {
-            let b = rect(grid.x, grid.y, grid.w, strip.clamp(124., 175.));
-            ui.c.stroke(b, 10., 1., ui.t.line);
-            let mid = b.middle();
-            ui.c.icon(rect(mid.0 - 22., mid.1 - 49., 44., 30.), '\u{e8b9}', Style::IconLarge, ui.t.muted);
-            ui.c.text(
-                rect(b.x, mid.1 - 12., b.w, 25.),
-                tr("Здесь появятся записи и снимки", "Recordings and screenshots will appear here"),
-                Style::Strong,
-                ui.t.text,
-                Align::Centre,
-            );
-            let btn = rect(mid.0 - 100., mid.1 + 22., 200., 34.);
-            if ui.button(id("new montage", 0), btn, tr("Открыть монтаж", "Open editor"), Some('\u{e70f}'), Kind::Plain) {
-                s.go = Some(Go::Page(Page::Editor));
-            }
-        } else {
-            for (n, clip) in list.iter().take(4).enumerate() {
-                clips::card(ui, s, clip, rect(grid.x + n as f32 * (cards + 16.), grid.y, cards, strip), None);
-            }
-        }
-        self.height = grid.bottom() - r.y + dy + 24.;
+        self.height=area.y+dy-r.y+16.;
         ui.end_scroll();
     }
 
@@ -212,320 +184,38 @@ impl Home {
         s.link.tell(Command::Capture { mode, delay_ms });
     }
 
-    fn shots(&mut self, ui: &mut Ui, s: &mut Shared, status: Option<&Status>, area: Rect) {
-        ui.c.fill(area, 12., ui.t.panel);
-        ui.c.stroke(area.inset(0.5), 12., 1., ui.t.line);
-        let mut panel = area.pad(14., 15.);
-        let mut head = panel.take_top(36.).pad(6., 0.);
-        let times = [tr("Сразу", "Now").into(), i18n::duration(3), i18n::duration(5), i18n::duration(10)];
-        let picker = head.take_right(92.).pad(0., 2.);
-        if let Some(n) = ui.dropdown(id("capture delay", 0), picker, &times, self.delay) {
-            self.delay = n;
-        }
-        ui.c.icon(head.take_right(34.), '\u{e916}', Style::Icon, ui.t.muted);
-        ui.text(head, tr("Скриншоты", "Screenshots"), Style::Heading, ui.t.text);
-        panel.take_top(11.);
-        ui.c.hair(panel.x + 6., panel.y, panel.w - 12., 0., ui.t.line);
-        panel.take_top(6.);
-        let more = panel.take_bottom(42.).pad(0., 2.);
-        let choices = [
-            (ShotMode::Area, Action::ShotRegion, '\u{e7a8}', tr("Выделить область", "Select area")),
-            (ShotMode::Screen, Action::Shot, '\u{e7f4}', tr("Весь экран", "Full screen")),
-            (ShotMode::Window, Action::ShotWindow, '\u{e737}', tr("Активное окно", "Active window")),
-            (ShotMode::Markup, Action::ShotMarkup, '\u{e70f}', tr("Снимок с разметкой", "Capture and annotate")),
-            (ShotMode::Text, Action::ShotText, '\u{e8d3}', tr("Текст с экрана", "Extract text")),
-        ];
-        let row = panel.h / choices.len() as f32;
-        for (n, (mode, key, icon, title)) in choices.into_iter().enumerate() {
-            let area = panel.take_top(row).pad(0., 1.);
-            let t = ui.control(id("shot action", n), area);
-            if t.hot || t.focused {
-                ui.c.fill(area, 6., ui.t.raised);
-            }
-            let mut line = area.pad(7., 0.);
-            let ink = if t.hot || t.focused { ui.t.accent_text } else { ui.t.muted };
-            ui.c.icon(line.take_left(22.), icon, Style::Icon, ink);
-            line.take_left(10.);
-            let shortcut = s.key_of(key);
-            if !shortcut.is_empty() && line.w >= ui.c.measure(title, Style::Body) + ui.c.measure(&shortcut, Style::Small) + 12. {
-                let w = ui.c.measure(&shortcut, Style::Small) + 4.;
-                ui.c.text(line.take_right(w), &shortcut, Style::Small, ui.t.muted, Align::Right);
-            }
-            ui.text(line, title, Style::Body, ui.t.text);
-            if t.clicked {
-                self.capture(s, mode);
-            }
-        }
-        if let Some(st) = status
-            && st.capture_in_ms > 0
-        {
-            let msg = format!("{} · {} {}", tr("Отменить", "Cancel"), st.capture_in_ms.div_ceil(1000), tr("с", "s"));
-            if ui.button(id("cancel shot", 0), more, &msg, Some('\u{e8bb}'), Kind::Plain) {
-                s.link.tell(Command::CancelCapture);
-            }
-            return;
-        }
-        let menu = id("more shots", 0);
-        if ui.button(id("advanced shots", 0), more, tr("Другие инструменты", "More tools"), Some('\u{e712}'), Kind::Plain) {
-            let labels = [
-                tr("Повторить последнюю область", "Repeat last region"),
-                tr("Все мониторы", "All monitors"),
-                tr("Закрепить поверх окон", "Pin on top"),
-                tr("Снимок с прокруткой", "Scrolling capture"),
-                tr("Экранная линейка","Screen ruler"),
-                tr("Палитра с экрана","Screen colour picker"),
-                tr("Записать GIF с экрана","Record screen GIF"),
-                "-",
-                tr("Открыть изображение…", "Open image…"),
-                tr("Коллаж, сравнение и размер…","Combine, compare, resize…"),
-                tr("Создать QR-код", "Create QR code"),
-                tr("Настройки снимков", "Screenshot settings"),
-            ];
-            ui.open_menu(menu, more, labels.iter().map(|t| t.to_string()).collect(), usize::MAX);
-        }
-        match ui.chosen(menu) {
-            Some(n @ 0..=6) => self.capture(s, [ShotMode::Again, ShotMode::All, ShotMode::Pin, ShotMode::Scroll,ShotMode::Ruler,ShotMode::Colour,ShotMode::Gif][n]),
-            Some(8) => open_image(s),
-            Some(9) => crate::app::find::choose_files(s,true),
-            Some(10) => (s.launch)(&["--qr".into()]),
-            Some(11) => s.go = Some(Go::Settings(Section::Shots)),
-            _ => {}
-        }
-    }
 }
 
-fn studio(ui: &mut Ui, s: &mut Shared, status: Option<&Status>, mut area: Rect) {
-    let t = ui.t;
-    let empty = Status::default();
-    let st = status.unwrap_or(&empty);
-    let active = status.is_some() && st.width > 0;
-    let mut top = area.take_top(68.);
-    let wide=top.w>600.;
-    let video=top.take_right(if wide {146.}else{38.});
-    let prefs=rect(video.x,video.y+9.,video.w,36.);
-    let label=tr("Видео и FPS","Video & FPS");
-    let video_open=if wide {ui.button(id("video prefs", 0),prefs,label,Some('\u{e713}'),Kind::Plain)}
-        else{ui.icon_button(id("video prefs", 0),prefs,'\u{e713}',label)};
-    if video_open {s.go=Some(Go::Settings(Section::Video));}
-    top.take_right(8.);
-    let full=top.w>403.;
-    let source=top.take_right(if full{125.}else{38.});
-    let pick=rect(source.x,source.y+9.,source.w,36.);
-    let button=if full{
-        ui.button(id("source",0),pick,tr("Источник","Source"),Some('\u{e7c9}'),Kind::Plain)
-    }else{
-        ui.icon_button(id("source",0),pick,'\u{e7c9}',tr("Выбрать область или окно","Choose area or window"))
-    };
-    if button{s.pick_source();}
-    let title = if !st.unavailable.is_empty(){
-        tr("Нет источника","Source unavailable")
-    } else if matches!(s.c.video.target,Target::Region{..}) {
-        tr("Область экрана","Screen area")
-    } else if matches!(s.c.video.target,Target::Window(_)) {
-        tr("Выбранное окно","Selected window")
-    } else if !st.game.is_empty() {
-        st.game.as_str()
-    } else if st.waiting {
-        tr("Ожидание игры", "Waiting for game")
-    } else {
-        tr("Рабочий стол", "Desktop")
-    };
-    ui.text(top.take_top(32.), title, Style::Title, t.text);
-    let about = if active {
-        let codec = codec_name(&st.encoder);
-        let device = if !st.hardware {
-            "CPU"
-        } else if st.encoder.contains("nvenc") {
-            "NVENC"
-        } else if st.encoder.contains("qsv") {
-            "QSV"
-        } else if st.encoder.contains("amf") {
-            "AMF"
-        } else {
-            "GPU"
-        };
-        let bitrate = if st.mbps > 0. { format!("  ·  {:.0} {}", st.mbps, tr("Мбит/с", "Mbit/s")) } else { String::new() };
-        let rate=if st.requested_fps>st.fps {
-            format!("{} → {} FPS",st.requested_fps,st.fps)
-        }else{format!("{} FPS",st.fps)};
-        format!("{} × {}  ·  {rate}  ·  {codec} {device}{bitrate}", st.width, st.height)
-    } else if !st.unavailable.is_empty() {
-        st.unavailable.clone()
-    } else if st.waiting {
-        tr("Буфер начнёт заполняться при запуске игры", "The buffer starts filling when a game opens").to_owned()
-    } else if status.is_none() {
-        tr("Подключение к рекордеру…", "Connecting to recorder…").into()
-    } else {
-        tr("Начните запись или включите фоновый повтор", "Start recording or enable instant replay").into()
-    };
-    ui.text(top.take_top(25.), &about, Style::Body, t.muted);
-    let stats = area.take_bottom(62.);
-    let dial = area.take_left((area.w * 0.34).min(216.));
-    area.take_left(if area.w < 380. { 14. } else { 28. });
-    let radius = (dial.w.min(dial.h) / 2. - 13.).min(96.);
-    let centre = dial.middle();
-    ring(ui, st, s.c.replay.seconds, centre, radius);
-    let mut controls = area.pad(0., (area.h - 160.).max(0.) * 0.5);
-    let mut control = controls.take_top(30.);
-    let toggle = control.take_right(42.);
-    let mut enabled = st.replay;
-    let prior = ui.enabled;
-    ui.enabled &= status.is_some();
-    if ui.toggle(id("run buffer", 0), toggle, &mut enabled) {
-        s.link.tell(Command::Replay);
+fn recent(ui:&mut Ui,s:&mut Shared,clip:&crate::library::Clip,mut r:Rect){
+    ui.c.hair(r.x,r.y,r.w,0.,ui.t.line);
+    r.take_top(12.);
+    let folder=r.take_right(40.).centred(36.,36.);
+    if ui.icon_button(id("show recent",0),folder,'\u{e838}',tr("Показать в папке","Show in folder")){
+        clips::show_in_folder(&clip.path);
     }
-    ui.enabled = prior;
-    let name = if enabled { tr("Повтор включён", "Replay enabled") } else { tr("Повтор выключен", "Replay disabled") };
-    ui.text(control, name, Style::Strong, t.text);
-    let n = ui.c.measure(name, Style::Strong) + 10.;
-    let adjust = rect(control.x + n, control.y, (control.w - n - 8.).clamp(0., 112.), control.h);
-    if adjust.w >= 84. {
-        let mut times = settings::lengths();
-        let current = s.c.replay.seconds;
-        if !times.iter().any(|(v, _)| *v == current) {
-            times.push((current, i18n::duration(current as u64)));
-            times.sort_by_key(|v| v.0);
+    let all=r.take_right(139.).centred(132.,36.);
+    if ui.button(id("all clips",0),all,tr("Библиотека","Library"),Some('\u{e8f1}'),Kind::Ghost){
+        s.go=Some(Go::Page(Page::Clips));
+    }
+    r.take_right(12.);
+    let t=ui.control(id("latest file",0),r);
+    if t.hot||t.focused{ui.c.fill(r.pad(0.,4.),8.,ui.t.panel);}
+    let picture=r.take_left(84.).centred(80.,45.);
+    let mut duration=String::new();
+    match s.thumbs.of(clip){
+        Some((Some(i),inside))=>{
+            ui.c.image(i,picture,5.,1.);
+            if inside.seconds>0.{duration=format!("  ·  {}",i18n::clock(inside.seconds));}
         }
-        let idx = times.iter().position(|p| p.0 == current).unwrap_or(0);
-        let options = times.iter().map(|p| p.1.clone()).collect::<Vec<_>>();
-        if let Some(n) = ui.dropdown(id("buffer duration", 0), adjust, &options, idx) {
-            s.c.replay.seconds = times[n].0;
-            ui.s.again = true;
-        }
+        _=>ui.c.icon(picture,'\u{e8b2}',Style::IconLarge,ui.t.muted),
     }
-    controls.take_top(9.);
-    let mut save = controls.take_top(44.);
-    let active = st.replay && st.held_secs > 0.3;
-    let split = save.take_right(45.);
-    save.take_right(3.);
-    if action(ui, s, Action::Save, save, tr("Сохранить повтор", "Save replay"), '\u{e74e}', true, active) {
-        s.link.tell(Command::Save { seconds: None, title: None });
-    }
-    let shorter = id("save last menu", 0);
-    let spans: Vec<_> = [5u32, 10, 15, 30, 45, 60, 120, 180, 300, 600, 900, 1800, 3600].into_iter().filter(|n| *n < s.c.replay.seconds).collect();
-    if ui.button_on(id("save last", 0), split, "", Some('\u{e70d}'), Kind::Plain, active && !spans.is_empty()) {
-        let labels = spans.iter().map(|secs| format!("{} {}", tr("Последние", "Last"), i18n::duration(*secs as u64))).collect();
-        ui.open_menu(shorter, rect(split.right() - 188., split.y, 188., split.h), labels, usize::MAX);
-    }
-    if let Some(n) = ui.chosen(shorter)
-        && let Some(seconds) = spans.get(n)
-    {
-        s.link.tell(Command::Save { seconds: Some(*seconds), title: None });
-    }
-    controls.take_top(12.);
-    let mut rec = controls.take_top(44.);
-    let has_mic = s.c.audio.tracks.iter().any(|a| a.source == Source::Mic && a.on);
-    let mut small = |ui: &mut Ui, code: usize, glyph: char, name: &str, cmd: Command, on: bool| {
-        if ui.icon_toggle(id("rec action", code), rec.take_right(39.).pad(0., 3.), glyph, name, on) {
-            s.link.tell(cmd);
-        }
-        rec.take_right(3.);
-    };
-    if has_mic {
-        small(
-            ui,
-            0,
-            if st.mic_on { '\u{e720}' } else { '\u{ec54}' },
-            if st.mic_on { tr("Выключить микрофон", "Mute microphone") } else { tr("Включить микрофон", "Unmute microphone") },
-            Command::Mic,
-            st.mic_on,
-        );
-    }
-    if st.replay || st.recording {
-        small(ui, 1, '\u{e7c1}', tr("Поставить метку", "Add marker"), Command::Marker { text: None }, false);
-    }
-    if st.recording {
-        small(
-            ui,
-            2,
-            if st.paused { '\u{e768}' } else { '\u{e769}' },
-            if st.paused { tr("Продолжить", "Resume") } else { tr("Пауза", "Pause") },
-            Command::Pause,
-            st.paused,
-        );
-    }
-    let name = if st.recording { tr("Остановить", "Stop") } else { tr("Начать запись", "Start recording") };
-    if action(ui, s, Action::Record, rec, name, if st.recording { '\u{e73b}' } else { '\u{e7c8}' }, false, status.is_some()) {
-        s.link.tell(Command::Record);
-    }
-    metrics(ui, st, stats);
-}
-
-fn action(ui: &mut Ui, s: &Shared, key: Action, r: Rect, name: &str, glyph: char, primary: bool, enabled: bool) -> bool {
-    let id = id("recording action", key as usize);
-    let t = ui.t;
-    let free = ui.enabled;
-    ui.enabled &= enabled;
-    let touch = ui.control(id, r);
-    ui.enabled = free;
-    let hot = ui.ease(id, if touch.hot { 1. } else { 0. });
-    let (bg, ink) = if primary { (t.accent.mix(hex(0xffffff), 0.12 * hot), t.on_accent) } else { (t.raised.mix(t.hover, hot), t.text) };
-    let alpha = if enabled { 1. } else { 0.48 };
-    ui.c.fill(r, 7., bg.fade(if touch.held { 0.76 } else { alpha }));
-    if touch.focused {
-        ui.c.stroke(r.inset(-2.), 8., 1.5, t.accent);
-    }
-    let mut row = r.pad(14., 0.);
-    ui.c.icon(row.take_left(20.), glyph, Style::Icon, if !primary && enabled { t.red } else { ink.fade(alpha) });
-    row.take_left(9.);
-    let code = s.key_of(key);
-    let width = ui.c.measure(&code, Style::Small) + 4.;
-    if row.w > width + ui.c.measure(name, Style::Strong) + 10. {
-        ui.c.text(row.take_right(width), &code, Style::Small, ink.fade(0.73 * alpha), Align::Right);
-    } else if !code.is_empty() {
-        ui.tip(id, touch, r, &format!("{name}  ·  {code}"));
-    }
-    ui.text(row, name, Style::Strong, ink.fade(alpha));
-    touch.clicked && enabled
-}
-
-fn ring(ui: &mut Ui, st: &Status, wanted: u32, centre: (f32, f32), radius: f32) {
-    let t = ui.t;
-    let recording = st.recording;
-    let p = if recording {
-        1.
-    } else if st.replay {
-        (st.held_secs / wanted.max(1) as f64).clamp(0., 1.) as f32
-    } else {
-        0.
-    };
-    let fraction = ui.ease(id("buffer progress", 0), p);
-    let ink = if recording && !st.paused {
-        t.red
-    } else if st.paused {
-        t.muted
-    } else {
-        t.accent
-    };
-    let weight = (radius * 0.095).max(6.);
-    let (start, end) = (46., 386.);
-    ui.c.arc(centre, radius, start, end, weight, t.raised, true);
-    if fraction > 0.001 {
-        ui.c.arc(centre, radius, start, start + (end - start) * fraction, weight, ink, true);
-    }
-    let area = rect(centre.0 - radius + 5., centre.1 - radius, 2. * radius - 10., 2. * radius);
-    let line = |y, h| rect(area.x, centre.1 + y, area.w, h);
-    let clock = i18n::clock(if recording { st.recorded_secs } else { st.held_secs.min(wanted as f64) });
-    let style = if ui.c.measure(&clock, Style::Huge) + 14. < area.w { Style::Huge } else { Style::Title };
-    let top = if recording && st.paused {
-        tr("На паузе", "Paused")
-    } else if recording {
-        tr("Запись", "Recording")
-    } else {
-        tr("Буфер", "Buffer")
-    };
-    ui.c.text(line(-46., 20.), top, Style::SmallStrong, if recording { ink } else { t.muted }, Align::Centre);
-    ui.c.text(line(-33., 59.), if st.replay || recording { &clock } else { "—" }, style, t.text, Align::Centre);
-    let detail = if recording {
-        i18n::bytes(st.recorded_bytes)
-    } else if st.waiting {
-        tr("Ожидание", "Waiting").into()
-    } else if st.replay {
-        format!("{} {}", tr("из", "of"), i18n::duration(wanted as u64))
-    } else {
-        tr("Выключен", "Off").into()
-    };
-    ui.c.text(line(22., 20.), &detail, Style::Small, t.muted, Align::Centre);
+    r.take_left(12.);
+    let mut copy=r.centred(r.w-4.,44.);
+    let small=format!("{}{duration}  ·  {}",tr("Последний файл","Latest"),i18n::bytes(clip.bytes));
+    ui.text(copy.take_top(22.),&small,Style::Small,ui.t.muted);
+    ui.text(copy,&clip.title,Style::Strong,if t.hot{ui.t.accent_text}else{ui.t.text});
+    ui.tip(id("open latest",0),t,copy,tr("Открыть в редакторе","Open in editor"));
+    if t.clicked{clips::open(s,clip);}
 }
 
 fn metrics(ui: &mut Ui, s: &Status, r: Rect) {
@@ -559,4 +249,12 @@ pub(crate) fn open_image(s:&Shared){
             }
         },
     );
+}
+
+fn displays_icon(c:&Canvas,r:Rect,ink:Colour){
+    let (x,y)=r.middle();
+    c.stroke(rect(x-9.,y-6.,11.,9.),1.25,1.2,ink);
+    c.stroke(rect(x+5.,y-7.,5.,12.),1.,1.2,ink);
+    c.line((x-4.,y+3.),(x-4.,y+6.),1.2,ink);
+    c.line((x-7.,y+6.),(x-1.,y+6.),1.2,ink);
 }
