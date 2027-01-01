@@ -326,7 +326,7 @@ fn waveform(path: &Path, track: usize, per_second: u32, range: Option<(u32, u32)
     let (begin, span) = range.unwrap_or((0, u32::MAX));
     let start = begin as f64;
     let available = (r.info().seconds - start).max(0.);
-    let seconds = available.min(span as f64);
+    let seconds = if range.is_some() && crate::dub::unindexed(path){span as f64}else{available.min(span as f64)};
     if seconds <= 0. || !seconds.is_finite() {
         return Ok(Vec::new());
     }

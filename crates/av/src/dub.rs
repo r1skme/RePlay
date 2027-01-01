@@ -41,15 +41,39 @@ pub fn supported(path:&Path)->bool{
         "wav"|"flac"|"mp3"|"aac"|"m4a"|"opus"|"ogg"|"oga")
 }
 
-pub fn inspect(path:&Path)->Result<f64>{
+pub fn inspect(path:&Path)->Result<f64>{inspect_while(path,||true)}
+
+pub(crate) fn unindexed(path:&Path)->bool{
+    path.extension().is_some_and(|ext|ext.eq_ignore_ascii_case("aac"))
+}
+
+pub fn inspect_while(path:&Path,mut active:impl FnMut()->bool)->Result<f64>{
     let bad=||Error::new(format!("{} · {}",tr("Не удалось открыть аудиофайл","Could not read audio file"),path.file_name().unwrap_or_default().to_string_lossy()));
     if !supported(path) || !path.is_file(){return Err(bad())}
-    let reader=Reader::open(path).map_err(|_|bad())?;
-    let info=reader.info();
-    if info.sound.is_empty() || !(0.01..=7.*86400.).contains(&info.seconds){return Err(bad())}
+    let mut reader=Reader::open(path).map_err(|_|bad())?;
+    let Some(&stream)=reader.sound.first() else{return Err(bad())};
+    let mut seconds=reader.info().seconds;
+    // Raw ADTS has no index. A bitrate estimate from silence at the
+    // beginning can extend or truncate a clip by many minutes. Read packet
+    // timestamps only, once on import. Decoding is still demand driven.
+    if unindexed(path){
+        reader.select(&[stream]);
+        let tick=reader.stream(stream).time_base;
+        let unit=tick.num as f64/tick.den.max(1) as f64;
+        seconds=0.;
+        let mut count=0u64;
+        while let Some(packet)=reader.read()?{
+            let span=unsafe{(*packet.packet.0).duration.max(0)} as f64*unit;
+            seconds=seconds.max(packet.time+span);
+            if seconds>7.*86400. || count>60_000_000 || (count.is_multiple_of(128) && !active()){return Err(bad())}
+            count+=1;
+        }
+    }
+    if !(0.01..=7.*86400.).contains(&seconds){return Err(bad())}
+    drop(reader);
     let mut input=SoundSource::open(path,&[1.]).map_err(|_|bad())?;
     input.next(1024,&mut vec![]).map_err(|_|bad())?;
-    Ok(info.seconds)
+    Ok(seconds)
 }
 impl Cue{
     pub fn new(path:PathBuf,role:Role,at:f64,duration:f64)->Self{

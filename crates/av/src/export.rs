@@ -231,7 +231,7 @@ impl SoundSource {
     }
 
     pub fn seek(&mut self, seconds: f64) -> Result<()> {
-        self.at = (seconds * RATE as f64) as i64;
+        self.at = (seconds * RATE as f64).round() as i64;
         self.ended = self.tracks.is_empty();
         for t in &mut self.tracks {
             t.decoder.flush();
