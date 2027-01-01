@@ -268,6 +268,29 @@ fn annotation_preserves_transparency_and_opaque_redactions_in_saved_png(){
     let pos=(192*46+57)*4;
     assert_eq!(&pixels[pos..pos+4],&[14,14,14,255]);
     for (a,b) in pixels[..4].iter().zip([30,60,90,128]){assert!(a.abs_diff(b)<=1);}
+    let original=std::fs::read(&path).unwrap();
+    for file in [path.clone(),home.join("копия.JPEG"),home.join("копия.png")]{
+        editor.finish_to(Action::SaveAs,Some(file.clone()));
+        let start=Instant::now();
+        while editor.busy.is_some(){
+            assert!(start.elapsed().as_secs()<10);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            stage.frame(&mut editor);
+        }
+        assert_eq!(original,std::fs::read(&path).unwrap());
+        if file==path {
+            assert!(editor.last.is_none() && editor.alert.as_ref().unwrap().1);
+            continue;
+        }
+        assert_eq!(editor.last.take(),Some(file.clone()));
+        let data=std::fs::read(&file).unwrap();
+        let jpeg=file.extension().unwrap()=="JPEG";
+        assert_eq!(&data[..2],if jpeg{&[0xff,0xd8]}else{&[0x89,b'P']});
+        let pixels=picture::load(&file).unwrap().2;
+        assert_eq!(pixels[3],if jpeg{255}else{128});
+        assert!(pixels[pos..pos+3].iter().all(|x|*x<30));
+        std::fs::remove_file(file).unwrap();
+    }
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(home).unwrap();
 }

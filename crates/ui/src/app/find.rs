@@ -13,6 +13,7 @@ enum Task {
     Review,
     Project,
     SaveProject,
+    Choose(bool),
     Export,
     Frame,
     Capture(ShotMode),
@@ -63,6 +64,8 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
     if !m.editor.parts().is_empty() && m.page == Page::Editor {
         add(Task::Export, '\u{e74e}', "Экспортировать видео", "Export video", "экспорт рендер сохранить ролик export render", "Ctrl+E");
         add(Task::SaveProject, '\u{e792}', "Сохранить проект", "Save project", "решения монтаж сохранить черновик проект clip", "Ctrl+S");
+        add(Task::Choose(false), '\u{e838}', "Экспортировать как…", "Export as…", "имя папка экспорт видео gif save file", "Ctrl+Shift+E");
+        add(Task::Choose(true), '\u{e838}', "Сохранить проект как…", "Save project as…", "имя папка проект копия монтаж project copy", "Ctrl+Shift+S");
         add(Task::Frame, '\u{e722}', "Сохранить кадр в PNG", "Save frame as PNG", "фотография текущий кадр снимок snapshot still screenshot", "Ctrl+P");
     }
     add(
@@ -257,6 +260,7 @@ impl Task {
                 m.editor.save_project(s);
             }
             Task::Frame => m.editor.snapshot_frame(s, m.editor.time()),
+            Task::Choose(project)=>m.editor.choose_destination(s,project),
             Task::Export => m.editor.export(s),
             Task::Capture(mode) => m.home.capture(s, mode),
             Task::Qr => (s.launch)(&["--qr".into()]),

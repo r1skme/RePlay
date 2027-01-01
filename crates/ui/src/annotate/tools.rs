@@ -96,7 +96,7 @@ impl Editor {
             return;
         }
         if i.ctrl_key('S') {
-            self.finish(if i.shift { Action::Folder } else { Action::Save });
+            self.finish(if i.shift { Action::SaveAs } else { Action::Save });
             return;
         }
         if ui.is_editing() {
@@ -173,9 +173,9 @@ impl Editor {
         if ui.icon_button(id("image copy", 0), controls.take_left(34.), '\u{e8c8}', tr("Скопировать снимок  Ctrl+C", "Copy image  Ctrl+C")) {
             self.finish(Action::Copy);
         }
-        if ui.icon_button(id("image folder", 0), controls.take_left(34.), '\u{e838}', tr("В другую папку  Ctrl+Shift+S", "Choose folder  Ctrl+Shift+S"))
+        if ui.icon_button(id("image folder", 0), controls.take_left(34.), '\u{e838}', tr("Сохранить как…  Ctrl+Shift+S", "Save as…  Ctrl+Shift+S"))
         {
-            self.finish(Action::Folder);
+            self.finish(Action::SaveAs);
         }
         if ui.icon_button(id("image del", 0), controls.take_left(34.), '\u{e74d}', tr("Удалить объект  Del", "Delete object  Del")) {
             self.remove();

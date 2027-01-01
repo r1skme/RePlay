@@ -151,6 +151,8 @@ impl Editor {
         ui.c.hair(r.x, r.bottom(), r.w, 0., theme.line);
         let settings = bottom.take_top(34.);
         bottom.take_top(8.);
+        let more=bottom.take_right(38.);
+        bottom.take_right(6.);
         let save = bottom;
         let active = self.panel as usize;
         let scroll_id=if self.cue_index().is_some(){id("audio clip scroll",0)}else{id("inspector scroll",active)};
@@ -218,6 +220,14 @@ impl Editor {
         if ui.button(id("export", 0), save, name, Some('\u{E74E}'), Kind::Primary) {
             self.export(s);
         }
+        let menu=id("export menu",0);
+        if ui.button(id("more exports",0),more,"",Some('\u{e70d}'),Kind::Plain){
+            ui.open_menu(menu,more,vec![
+                tr("Экспортировать как…   Ctrl+Shift+E","Export as…   Ctrl+Shift+E").into(),
+                tr("Сохранить проект как…   Ctrl+Shift+S","Save project as…   Ctrl+Shift+S").into()
+            ],usize::MAX);
+        }
+        if let Some(n)=ui.chosen(menu){self.choose_destination(s,n==1);}
     }
 
     fn clip_panel(&mut self, ui: &mut Ui, c: &mut Column) {
@@ -887,13 +897,21 @@ impl Editor {
         c.note(
             ui,
             tr(
-                "Результат появится рядом с первым исходным файлом. Оригинал сохранится.",
-                "The export goes beside the first source file. The original stays intact.",
+                "По умолчанию файл сохраняется рядом с исходником. Выбрать имя и папку можно по Ctrl+Shift+E.",
+                "Exports go next to the first source. Use Ctrl+Shift+E to choose a name and folder.",
             ),
         );
     }
 
+    pub(super) fn export_name(&self)->String{
+        let first=self.first();
+        let stem=first.path.file_stem().unwrap_or_default().to_string_lossy();
+        files::clean(&format!("{} - {}",stem.chars().take(60).collect::<String>(),tr("монтаж","edit")))
+    }
     pub(crate) fn export(&mut self, s: &mut Shared) {
+        self.export_to(s,None);
+    }
+    pub(super) fn export_to(&mut self,s:&mut Shared,chosen:Option<PathBuf>){
         self.pause();
         if self.parts.is_empty() {
             return;
@@ -905,8 +923,7 @@ impl Editor {
         }
         let first = self.first();
         let folder = first.path.parent().map(Path::to_path_buf).unwrap_or_else(|| s.c.output.folder.clone());
-        let stem = first.path.file_stem().unwrap_or_default().to_string_lossy();
-        let name = files::clean(&format!("{} - {}", stem.chars().take(60).collect::<String>(), tr("монтаж", "edit")));
+        let name=self.export_name();
         let parts = self.parts.clone();
         let seconds = length(&parts);
         let (size, fps) = self.output();
@@ -980,7 +997,7 @@ impl Editor {
             && quality == Quality::High;
         s.jobs.add(tr("Экспорт", "Exporting"), move |p| {
             let extension = if gif { "gif" } else { replay_av::extension(container) };
-            let to = files::free(&folder, &name, extension);
+            let to=chosen.unwrap_or_else(||files::free(&folder,&name,extension));
             let text = |e: replay_av::Error| e.to_string();
             if gif {
                 replay_av::gif_edited(&parts, &to, size, fps as u32, shape, &effects, p).map_err(text)?;

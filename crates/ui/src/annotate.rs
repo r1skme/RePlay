@@ -36,7 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Action {
     Save,
-    Folder,
+    SaveAs,
     Copy,
     Pin,
 }
@@ -179,6 +179,9 @@ impl Editor {
         }
     }
     fn finish(&mut self, action: Action) {
+        self.finish_to(action,None);
+    }
+    fn finish_to(&mut self,action:Action,chosen:Option<PathBuf>){
         if self.busy.is_some() {
             return;
         }
@@ -189,26 +192,36 @@ impl Editor {
         let (source, doc, title, mut c, waker, percent) =
             (self.source.clone(), self.sheet.clone(), self.title.clone(), self.config.clone(), self.waker, self.percent);
         let (tx, rx) = mpsc::channel();
-        let alpha=self.has_alpha && c.shots.format==ShotFormat::Png && matches!(action,Action::Save|Action::Folder);
+        let preserve=self.has_alpha;
         let cached=self.preview.cached(&doc);
         let worker = move || -> Result<Finished, String> {
             crate::gently();
-            replay_engine::keep_com();
-            if action == Action::Folder {
-                let Some(folder) = crate::settings::choose(waker, &c.output.folder) else {
-                    return Err(String::new());
+            let selected=if action==Action::SaveAs {
+                let folder=shot::folder(&c,&title);
+                let suggested=format!("{} - {}",title,tr("копия","copy"));
+                let path=match chosen{
+                    Some(path)=>path,
+                    None=>crate::destination::choose(waker,&folder,&suggested,crate::destination::Format::Image(c.shots.format))?.ok_or_else(String::new)?,
                 };
-                c.output.folder = folder;
-                c.output.by_game = false;
-                c.shots.subfolder=false;
-            }
+                c.shots.format=crate::destination::image_type(&path).ok_or_else(||tr("Выберите PNG или JPEG","Choose PNG or JPEG").to_owned())?;
+                Some(path)
+            }else{None};
+            replay_engine::keep_com();
+            let alpha=preserve && c.shots.format==ShotFormat::Png && matches!(action,Action::Save|Action::SaveAs);
             let mut out = doc.render_image(&source, percent,alpha,cached.as_deref().map(Vec::as_slice)).map_err(|e| e.message())?;
             let path = match action {
-                Action::Save | Action::Folder => {
+                Action::Save | Action::SaveAs => {
                     c.shots.save = true;
                     c.shots.clipboard = false;
-                    let save=if alpha{shot::keep_art}else{shot::keep};
-                    let path = save(&mut out, &c, &title).map_err(|e| e.to_string())?;
+                    let path=if let Some(path)=selected{
+                        let pending=replay_core::files::Pending::new(&path).map_err(|e|e.to_string())?;
+                        picture::save_image(pending.path(),out.width,out.height,&mut out.pixels,alpha,94).map_err(|e|e.message())?;
+                        pending.publish().map_err(|e|e.to_string())?;
+                        Some(path)
+                    }else{
+                        let save=if alpha{shot::keep_art}else{shot::keep};
+                        save(&mut out,&c,&title).map_err(|e|e.to_string())?
+                    };
                     if !waker.handle().is_invalid() {
                         let _ = ipc::ask(&Command::Taken { path: path.clone(), copied: false });
                     }

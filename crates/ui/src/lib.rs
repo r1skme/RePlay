@@ -4,6 +4,7 @@ pub mod annotate;
 pub mod app;
 pub mod canvas;
 pub mod clips;
+mod destination;
 pub mod editor;
 pub mod home;
 pub mod images;

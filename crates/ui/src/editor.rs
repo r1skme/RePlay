@@ -126,6 +126,7 @@ pub struct Editor {
     displayed: Grade,
     project: Option<PathBuf>,
     loaded_project: Option<std::time::SystemTime>,
+    destination:project::Destination,
     frame: Frame,
     blur: bool,
     place: f32,
@@ -189,6 +190,7 @@ impl Editor {
             displayed: Grade::default(),
             project: None,
             loaded_project: None,
+            destination: Default::default(),
             frame: Frame::Same,
             blur: false,
             place: 0.5,
@@ -411,6 +413,7 @@ impl Editor {
         if let Some(message) = self.warning.take() {
             s.complain(message);
         }
+        self.destination(s);
         if let Some(path) = project::picked() {
             self.load(s, vec![path], false);
         }
@@ -419,13 +422,13 @@ impl Editor {
                 self.pick_project(s);
             }
             if ui.i.ctrl_key('S') && !self.parts.is_empty() {
-                self.save_project(s);
+                if ui.i.shift{self.choose_destination(s,true);}else{self.save_project(s);}
             }
             if ui.i.ctrl_key('P') && !self.parts.is_empty() {
                 self.snapshot_frame(s, self.time());
             }
             if ui.i.ctrl_key('E') && !self.parts.is_empty() {
-                self.export(s);
+                if ui.i.shift{self.choose_destination(s,false);}else{self.export(s);}
             }
         }
         if self.parts.is_empty() {

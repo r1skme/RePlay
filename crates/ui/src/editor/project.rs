@@ -317,13 +317,16 @@ impl Editor {
     }
 
     pub(crate) fn save_project(&mut self, s: &mut Shared) -> bool {
+        self.save_as(s,None)
+    }
+    fn save_as(&mut self,s:&mut Shared,chosen:Option<PathBuf>)->bool{
         let Some(first) = self.parts.first() else {
             return false;
         };
         let parent = first.path.parent().unwrap_or(Path::new("."));
         let name = files::clean(&first.path.file_stem().unwrap_or_default().to_string_lossy());
-        let replace = self.project.as_deref().filter(|p| self.loaded_project.is_some() && self.loaded_project == modified(p)).map(Path::to_owned);
-        let dest = replace.clone().unwrap_or_else(|| files::free(parent, &name, "replay.json"));
+        let replace = self.project.as_deref().filter(|p| chosen.is_none() && self.loaded_project.is_some() && self.loaded_project == modified(p)).map(Path::to_owned);
+        let dest = chosen.or_else(||replace.clone()).unwrap_or_else(|| files::free(parent, &name, "replay.json"));
         let mut state = self.snapshot();
         state.map_sources(|path| if path.parent() == dest.parent() { PathBuf::from(path.file_name().unwrap_or_default()) } else { path.to_owned() });
         let store = || -> std::io::Result<()> {
@@ -527,5 +530,92 @@ impl Snapshot {
         self.gif_width = self.gif_width.clamp(160, 960);
         self.gif_fps = self.gif_fps.clamp(5, 30);
         Ok(())
+    }
+}
+
+pub(super) type Destination=Arc<Mutex<Option<Chosen>>>;
+pub(super) struct Chosen{
+    state:Snapshot,
+    project:bool,
+    path:PathBuf,
+}
+
+impl Editor{
+    pub(crate) fn choose_destination(&mut self,s:&mut Shared,project:bool){
+        use crate::destination::{self,Format};
+        let Some(first)=self.parts.first()else{return;};
+        self.pause();
+        let name=if project{
+            files::clean(&first.path.file_stem().unwrap_or_default().to_string_lossy())
+        }else{self.export_name()};
+        let source=if project{self.project.as_ref().unwrap_or(&first.path)}else{&first.path};
+        let folder=source.parent().unwrap_or(&s.c.output.folder).to_owned();
+        let format=if project {Format::Project}else if self.product==Product::Gif{Format::Render("gif")}
+            else{Format::Render(replay_av::extension(self.container))};
+        let (owner,reply,state)=(s.waker,self.destination.clone(),self.snapshot());
+        if let Err(e)=s.try_aside(
+            move||destination::choose(owner,&folder,&name,format),
+            move|s,result|match result{
+                Ok(Some(path))=>*reply.lock().unwrap()=Some(Chosen{state,project,path}),
+                Err(e)=>s.complain(e),
+                Ok(None)=>{}
+            }
+        ){s.complain(e.to_string());}
+    }
+    pub(super) fn destination(&mut self,s:&mut Shared){
+        let Some(choice)=self.destination.lock().unwrap().take()else{return;};
+        if self.parts.is_empty() || self.snapshot()!=choice.state{
+            s.complain(tr("Монтаж изменился. Укажите имя заново.","The edit has changed. Choose a file name again."));
+        }else if choice.project{
+            self.save_as(s,Some(choice.path));
+        }else{
+            self.export_to(s,Some(choice.path));
+        }
+    }
+}
+
+#[cfg(test)]
+mod save_tests{
+    use super::*;
+    use crate::{app::Main,link::Link,library::Library};
+
+    #[test]
+    fn choosing_a_name_never_replaces_an_unrelated_project_or_resumes_a_different_edit(){
+        let root=std::env::temp_dir().join(format!("replay-names-{}-{}",std::process::id(),files::unix_ms()));
+        std::fs::create_dir(&root).unwrap();
+        let mut c=replay_core::config::Config{updates:false,first_run_done:true,..Default::default()};
+        c.output.folder=root.clone();
+        let mut m=Main::new(Waker::NONE,Link::fixed(None,None),Library::fixed(vec![]),c,|_|{});
+        let source=root.join("слой.mp4");
+        let dest=root.join("Версия 2.replay.json");
+        let busy=root.join("другой.replay.json");
+        let (ed,s)=(&mut m.editor,&mut m.s);
+        ed.parts.push(Part{path:source.clone(),from:0.5,to:3.,speed:1.});
+        assert!(ed.save_project(s));
+        let original=ed.project.clone().unwrap();
+        let before=std::fs::read(&original).unwrap();
+        let pick=|e:&Editor,p:&Path|*e.destination.lock().unwrap()=Some(Chosen{state:e.snapshot(),path:p.to_owned(),project:true});
+        pick(ed,&busy);
+        std::fs::write(&busy,b"other project").unwrap();
+        ed.destination(s);
+        assert_eq!(std::fs::read(&busy).unwrap(),b"other project");
+        assert_eq!(ed.project.as_ref(),Some(&original));
+        pick(ed,&dest);
+        ed.parts[0].to=2.;
+        ed.destination(s);
+        assert!(!dest.exists());
+        pick(ed,&dest);
+        ed.destination(s);
+        assert_eq!(ed.project.as_ref(),Some(&dest));
+        ed.parts[0].speed=2.;
+        assert!(ed.save_project(s));
+        assert_eq!(std::fs::read(&original).unwrap(),before);
+        let saved:Document=serde_json::from_slice(&std::fs::read(&dest).unwrap()).unwrap();
+        let p=&saved.montage.parts[0];
+        assert_eq!(p.path,Path::new("слой.mp4"));
+        assert_eq!((p.from,p.to,p.speed),(0.5,2.,2.));
+        drop(m);
+        for path in [original,dest,busy]{std::fs::remove_file(path).unwrap();}
+        std::fs::remove_dir(root).unwrap();
     }
 }
