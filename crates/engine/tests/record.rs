@@ -221,3 +221,63 @@ fn overload_preserves_the_take_and_its_audio_clock() {
     assert!((video-last).abs()<0.08);
     assert!(keys.len()>=3 && keys.windows(2).all(|ts|ts[1]-ts[0]<1.12));
 }
+
+#[test]
+#[ignore = "requires explicit desktop capture permission and a local interactive session"]
+fn editor_trims_a_replay_and_a_crash_resistant_recording(){
+    use replay_av::{Part, Render, Shape};
+    use replay_engine::gpu::editing;
+    let _alone=ALONE.lock().unwrap_or_else(|e|e.into_inner());
+    let home=home("splice");
+    let _cleanup=cleanup::Owned(home.clone());
+    let mut c=config(&home);
+    c.video=Video{size:Size::Height(1080),..Default::default()};
+    let (send,events)=channel();
+    let mut store=Store::start(move|e|drop(send.send(e)));
+    store.send.send(Msg::Ring(Some(plan(&c,5_000_000)))).unwrap();
+    store.send.send(Msg::Record(Record{title:"Take".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
+    let mut s=Session::start(&c,Wanted::Screen(main_monitor()),"",0,store.send.clone(),Default::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(1650));
+    store.send.send(Msg::Marker("Point".into())).unwrap();
+    std::thread::sleep(Duration::from_millis(1900));
+    store.send.send(Msg::Save(Save{ticket:None,seconds:Some(4.),at:now(),title:"Replay".into(),output:c.output.clone(),audio:c.audio.clone()})).unwrap();
+    let Event::Saved{path:replay,..}=wait(&events) else{panic!("missing replay");};
+    s.stop();
+    store.send.send(Msg::StopRecord).unwrap();
+    store.stop();
+    let Event::Recorded{path:take,..}=wait(&events) else{panic!("missing recording");};
+    for (kind,path) in [("replay",replay),("recording",take)]{
+        let mut original=Reader::open(&path).unwrap();
+        let info=original.info().clone();
+        assert!(info.seconds>3.);
+        let (start,end)=(21usize,176usize);
+        let cut=home.join(format!("{kind}-short.mp4"));
+        let r=Render{
+            parts:vec![Part{path,from:start as f64/60.,to:end as f64/60.,speed:1.}],
+            to:cut.clone(),container:Container::Mp4,size:(info.width,info.height),fps:(60,1),shape:Shape::Bars,
+            codec:CodecWish::Auto,quality:Quality::High,most_bytes:0,gains:vec![],kbps:192,fade:0.,vendor:0,effects:Default::default()
+        };
+        let before=std::time::Instant::now();
+        editing::render(&r,&mut |_|true).unwrap();
+        let time=before.elapsed();
+        let mut output=Reader::open(&cut).unwrap();
+        assert!((output.info().seconds-r.seconds()).abs()<0.045);
+        assert_eq!(output.info().chapters.last().unwrap().1,"Point");
+        assert!((info.chapters.last().unwrap().0-r.parts[0].from-output.info().chapters.last().unwrap().0).abs()<0.02);
+        original.select(&[original.video.unwrap()]);
+        output.select(&[output.video.unwrap()]);
+        let mut identical=0;
+        for i in 0..end{
+            let original=original.read().unwrap().unwrap();
+            if i<start {continue;}
+            let edited=output.read().unwrap().unwrap();
+            if original.bytes()==edited.bytes(){identical+=1;}
+        }
+        assert!(output.read().unwrap().is_none());
+        let pts=pictures(&cut);
+        assert_eq!(pts.len(),end-start);
+        even(&pts,60.);
+        println!("{kind}: {} ({}) {}x{}, {} frames, {identical} reused in {time:?}",s.about.encoder,info.codec,info.width,info.height,pts.len());
+        if std::env::var_os("REPLAY_EXPECT_SPLICE").is_some(){assert!(identical>=end-61);}
+    }
+}

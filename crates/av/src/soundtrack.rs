@@ -6,6 +6,9 @@ use crate::effects::AudioMode;
 use replay_core::ring::Stream;
 use std::collections::HashMap;
 
+#[path = "lanes.rs"]
+mod lanes;
+
 const MAX_STEMS: usize = 16;
 
 struct Route {
@@ -55,8 +58,8 @@ impl AudioPlan {
                         "Микрофон" => "Microphone".into(),
                         "Система" => "System".into(),
                         "Игра" => "Game".into(),
-                        "Чат"|"Голосовой чат" => "Voice chat".into(),
-                        "Приложение окна"=>"Window app".into(),
+                        "Чат" | "Голосовой чат" => "Voice chat".into(),
+                        "Приложение окна" => "Window app".into(),
                         name => name.chars().take(128).collect(),
                     };
                     let n = seen.entry(title.clone()).or_insert(0);
@@ -96,7 +99,7 @@ impl AudioPlan {
 }
 
 pub(super) struct AudioBus {
-    encoders: Vec<SoundEncoder>,
+    encoders: Vec<lanes::Encoder>,
     pub streams: Vec<Stream>,
 }
 
@@ -104,24 +107,19 @@ impl AudioBus {
     pub fn open(plan: &AudioPlan, kbps: u32) -> Result<Self> {
         let mut encoders = Vec::with_capacity(plan.count());
         let mut streams = Vec::with_capacity(plan.count());
+        let workers = lanes::budget();
         for n in 0..plan.count() {
             let encoder = SoundEncoder::open(SoundCodec::Aac, kbps, 0)?;
             let title = if n == 0 { "Mix" } else { plan.labels[n - 1].as_str() };
             streams.push(encoder.stream(title));
-            encoders.push(encoder);
+            encoders.push(lanes::Encoder::new(encoder, n < workers, kbps)?);
         }
         Ok(Self { encoders, streams })
     }
 
     pub fn finish(&mut self, mut write: impl FnMut(u8, Out<'_>) -> Result<()>) -> Result<()> {
         for (i, encoder) in self.encoders.iter_mut().enumerate() {
-            let mut status = Ok(());
-            encoder.finish(|packet| {
-                if status.is_ok() {
-                    status = write((i + 1) as u8, packet);
-                }
-            })?;
-            status?;
+            encoder.finish(|packet| write((i + 1) as u8, packet))?;
         }
         Ok(())
     }
@@ -229,13 +227,7 @@ impl<'a> Segment<'a> {
                     }
                 }
                 lane.cursor += values.len() as i64 / 2;
-                let mut status = Ok(());
-                encoder.push(values, |p| {
-                    if status.is_ok() {
-                        status = write((i + 1) as u8, p);
-                    }
-                })?;
-                status?;
+                encoder.push(values, |p| write((i + 1) as u8, p))?;
             }
         }
         Ok(())
