@@ -1512,3 +1512,50 @@ fn help_shows_real_bindings_without_running_the_commands(){
     stage.key(&mut m,VK_F1,false);
     assert!(matches!(m.s.dialog,Some(Dialog::Reference(2))));
 }
+
+#[test]
+fn one_replay_window_presents_two_save_actions_with_exact_durations(){
+    use replay_ui::settings::lengths_up_to;
+    let p=clips("one-replay");
+    let (mut stage,mut m,link)=window(&p,Lang::Ru);
+    m.s.c.replay.seconds=1800;
+    m.s.c.replay.short_seconds=120;
+    link.seen.lock().unwrap().status=Some(Status{held_secs:1805.,..status()});
+    settle(&mut stage,&mut m);
+    keep(&stage,"replay-full");
+    stage.click(&mut m,442.,418.);
+    stage.point(&mut m,1.,1.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"replay-durations");
+    use replay_core::ipc::Command;
+    let sent=m.s.link.observe();
+    stage.click(&mut m,299.,34.);
+    settle(&mut stage,&mut m);
+    assert!(matches!(sent.try_recv(),Ok(Command::Save{seconds:Some(120),..})));
+    stage.key(&mut m,VK_K,true);
+    stage.input.text="сохранить 2 мин".into();
+    stage.frame(&mut m);
+    settle(&mut stage,&mut m);
+    keep(&stage,"replay-search");
+    stage.key(&mut m,VK_RETURN,false);
+    assert!(matches!(sent.try_recv(),Ok(Command::Save{seconds:Some(120),..})));
+    stage.click(&mut m,318.,418.);
+    settle(&mut stage,&mut m);
+    assert!(matches!(sent.try_recv(),Ok(Command::Save{seconds:None,..})));
+    stage.key(&mut m,VK_F1,false);
+    settle(&mut stage,&mut m);
+    keep(&stage,"replay-keys");
+    stage.key(&mut m,VK_ESCAPE,false);
+    m.page=Page::Settings;
+    m.settings.section=Section::Replay;
+    settle(&mut stage,&mut m);
+    keep(&stage,"replay-history");
+    assert_eq!(m.s.c.replay.quick_seconds(),120);
+    let choices=lengths_up_to(1800,567);
+    assert!(choices.iter().any(|(t,_)|*t==567));
+    assert!(choices.iter().any(|(t,_)|*t==1200));
+    assert_eq!(choices.last().unwrap().0,1800);
+    assert!(choices.windows(2).all(|pair|pair[0].0<pair[1].0));
+    assert_eq!(lengths_up_to(86400,120).last().unwrap().0,86400);
+    assert_eq!(lengths_up_to(5,120).len(),1);
+}

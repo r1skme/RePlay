@@ -53,7 +53,8 @@ pub(crate) fn matches(query: &str) -> Vec<Hit> {
     entry(Video, "priority", true, "Приоритет записи", "Capture priority", "performance фпс fps лаги производительность нагрузка gpu");
     entry(Replay, "length", false, "Длительность повтора", "Replay length", "буфер секунды минуты клип длительность сохранить replay buffer 24 часа");
     entry(Replay, "run", false, "Когда работает повтор", "When replay runs", "автоматически ручной фон всегда только в игре automatic background game");
-    entry(Replay, "short", true, "Короткий повтор и предзапись", "Short replay and pre-roll", "начинать раньше до нажатия short clip lead");
+    entry(Replay, "short", false, "Вторая клавиша сохранения", "Second save shortcut", "короткий повтор буфер быстрый последние short clip");
+    entry(Replay,"lead",true,"Предзапись","Pre-roll","начинать раньше до нажатия lead");
     entry(
         Replay,
         "keep",

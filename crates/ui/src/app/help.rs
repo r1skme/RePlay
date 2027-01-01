@@ -38,11 +38,12 @@ fn recording(ui:&mut Ui,m:&mut Main,mut r:Rect,right:Rect)->bool{
         let key=id("help action",action as usize);
         let t=ui.control(key,row);
         if t.hot||t.focused{ui.c.fill(row.inset(-2.),6.,ui.t.raised.fade(0.7));}
+        let save=settings::action_label(action,&m.s.c.replay);
         let name=match action{
             Action::Record=>tr("Начать или остановить запись","Start or stop recording"),
             Action::Replay=>tr("Переключить повтор","Toggle replay"),
             Action::Mic=>tr("Переключить микрофон","Toggle microphone"),
-            _=>settings::action_name(action),
+            _=>&save,
         };
         let busy=m.s.status.as_ref().is_some_and(|s|s.busy_keys.contains(&action));
         let tip=if busy{tr("Занято другой программой. Выбрать другие клавиши","Already in use. Choose a new shortcut")}else{tr("Изменить сочетание","Change shortcut")};

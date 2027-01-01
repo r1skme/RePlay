@@ -42,7 +42,8 @@ fn build(state:&Tray,keys:&[(Action,Key)])->Result<(Menu,Vec<Task>)>{
     menu.add(&mut tasks,&key(tr("Открыть RePlay","Open RePlay"),Action::Open),Task::Open(""),true)?;
     menu.separator()?;
     let save=Command::Save{seconds:None,title:None};
-    menu.add(&mut tasks,&key(tr("Сохранить повтор","Save replay"),Action::Save),Task::Act(save),state.ready)?;
+    let save_label=replay_core::i18n::save_last(state.seconds);
+    menu.add(&mut tasks,&key(&save_label,Action::Save),Task::Act(save),state.ready)?;
     let rec=if state.recording{tr("Остановить запись","Stop recording")}else{tr("Начать запись","Start recording")};
     menu.add(&mut tasks,&key(rec,Action::Record),Task::Act(Command::Record),state.recording||!state.blocked)?;
     if state.recording{
@@ -69,7 +70,7 @@ fn build(state:&Tray,keys:&[(Action,Key)])->Result<(Menu,Vec<Task>)>{
                 sub.add(&mut tasks,tr("Записать","Record"),send(DisplayAction::Start),!state.blocked)?;
             }
             if state.replay{
-                sub.add(&mut tasks,tr("Сохранить повтор","Save replay"),send(DisplayAction::Save),d.ready)?;
+                sub.add(&mut tasks,&save_label,send(DisplayAction::Save),d.ready)?;
             }
             displays.group(&name,sub)?;
         }

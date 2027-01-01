@@ -171,7 +171,7 @@ struct Job {
 }
 
 /// Less free space than this makes the replay shorter.
-const SPARE: u64 = 3 << 30;
+pub const SPARE: u64 = 3 << 30;
 
 impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
     fn new(stats: Arc<Stats>, events: E) -> Self {

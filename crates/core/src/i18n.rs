@@ -24,7 +24,7 @@ pub fn is_russian() -> bool {
     RUSSIAN.load(Ordering::Relaxed)
 }
 
-pub fn tr(ru: &'static str, en: &'static str) -> &'static str {
+pub fn tr<'a>(ru: &'a str, en: &'a str) -> &'a str {
     if is_russian() { ru } else { en }
 }
 
@@ -51,14 +51,14 @@ pub fn duration(seconds: u64) -> String {
     let mut parts = Vec::new();
     for (n, ru, en) in [(h, "ч", "h"), (m, "мин", "min"), (s, "с", "s")] {
         if n > 0 && parts.len() < 2 {
-            parts.push(format!("{n}\u{a0}{}", tr_dyn(ru, en)));
+            parts.push(format!("{n}\u{a0}{}", tr(ru, en)));
         }
     }
-    if parts.is_empty() { format!("0\u{a0}{}", tr_dyn("с", "s")) } else { parts.join(" ") }
+    if parts.is_empty() { format!("0\u{a0}{}", tr("с", "s")) } else { parts.join(" ") }
 }
 
-fn tr_dyn<'a>(ru: &'a str, en: &'a str) -> &'a str {
-    if is_russian() { ru } else { en }
+pub fn save_last(seconds:u32)->String{
+    format!("{} {}",tr("Сохранить","Save last"),duration(seconds as u64))
 }
 
 /// `1:05`, `1:02:03`.

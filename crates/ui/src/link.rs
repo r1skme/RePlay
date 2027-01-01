@@ -67,6 +67,13 @@ impl Link {
         Link { send: None, seen: Arc::new(Mutex::new(Seen { status, asked: true, devices, told: Vec::new() })) }
     }
 
+    /// Observe commands from an offscreen UI without contacting the recorder.
+    pub fn observe(&mut self) -> std::sync::mpsc::Receiver<Command> {
+        let (send,receive)=channel();
+        self.send=Some(send);
+        receive
+    }
+
     pub fn tell(&self, c: Command) {
         if let Some(s) = &self.send {
             let _ = s.send(c);

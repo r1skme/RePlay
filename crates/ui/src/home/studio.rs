@@ -75,12 +75,8 @@ impl Home {
         ui.text(text,label,Style::Body,ui.t.text);
         row.take_left(10.);
         let time=row.take_left(112.).pad(0.,1.);
-        let mut times=settings::lengths();
         let current=s.c.replay.seconds;
-        if !times.iter().any(|(v,_)|*v==current){
-            times.push((current,i18n::duration(current as u64)));
-            times.sort_by_key(|v|v.0);
-        }
+        let times=settings::lengths_up_to(replay_core::config::LONGEST_REPLAY,current);
         let idx=times.iter().position(|p|p.0==current).unwrap_or(0);
         let options=times.iter().map(|p|p.1.clone()).collect::<Vec<_>>();
         if let Some(n)=ui.dropdown(id("buffer duration",0),time,&options,idx){
@@ -234,17 +230,36 @@ fn arrow(ui:&mut Ui,k:usize,r:Rect,tip:&str,accent:bool,enabled:bool)->bool{
 fn save_button(ui:&mut Ui,s:&mut Shared,st:&Status,mut r:Rect){
     let active=st.replay&&st.held_secs>0.3;
     let (head,tail)=split(ui,&mut r,active,active);
-    if action(ui,s,Action::Save,head,tr("Сохранить повтор","Save replay"),'\u{e74e}',active,active){
+    let seconds=s.c.replay.seconds;
+    let label=if active && st.held_secs>=f64::from(seconds){
+        i18n::save_last(seconds)
+    }else{tr("Сохранить повтор","Save replay").to_string()};
+    if action(ui,s,Action::Save,head,&label,'\u{e74e}',active,active){
         s.link.tell(Command::Save{seconds:None,title:None});
     }
     let shorter=id("save last menu",0);
-    let spans=[5u32,10,15,30,45,60,120,180,300,600,900,1800,3600].into_iter().filter(|n|*n<s.c.replay.seconds).collect::<Vec<_>>();
-    if arrow(ui,0,tail,tr("Сохранить за период","Save last…"),active,active&&!spans.is_empty()){
-        let labels=spans.iter().map(|secs|format!("{} {}",tr("Последние","Last"),i18n::duration(*secs as u64))).collect();
-        ui.open_menu(shorter,rect(tail.right()-188.,tail.y,188.,tail.h),labels,usize::MAX);
+    let quick=s.c.replay.quick_seconds();
+    let spans=||{
+        let mut items=vec![quick];
+        if seconds!=quick{items.push(seconds);}
+        let rest=settings::lengths_up_to(seconds,quick);
+        if rest.len()>items.len(){
+            items.push(0); // menu separator
+            items.extend(rest.into_iter().map(|(n,_)|n).filter(|&n|n!=quick&&n!=seconds));
+        }
+        items
+    };
+    if arrow(ui,0,tail,tr("Сохранить за период","Save last…"),active,active){
+        let labels=spans().into_iter().map(|n|{
+            if n==0{"-".into()}
+            else if n==seconds{with_key(s,Action::Save,&i18n::save_last(n))}
+            else if n==quick{with_key(s,Action::SaveShort,&i18n::save_last(n))}
+            else{i18n::duration(n as u64)}
+        }).collect();
+        ui.open_menu(shorter,rect(tail.right()-226.,tail.y,226.,tail.h),labels,usize::MAX);
     }
-    if let Some(n)=ui.chosen(shorter)&&let Some(seconds)=spans.get(n){
-        s.link.tell(Command::Save{seconds:Some(*seconds),title:None});
+    if let Some(n)=ui.chosen(shorter)&&let Some(&seconds)=spans().get(n)&&seconds>0&&active{
+        s.link.tell(Command::Save{seconds:Some(seconds),title:None});
     }
 }
 fn record_button(ui:&mut Ui,s:&Shared,st:&Status,mut r:Rect,online:bool){

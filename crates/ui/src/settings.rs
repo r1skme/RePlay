@@ -173,11 +173,25 @@ impl<'u, 'c> Form<'u, 'c> {
     }
 }
 
-pub fn lengths() -> Vec<(u32, String)> {
-    [15, 30, 60, 120, 180, 300, 600, 900, 1200, 1800, 3600, 2 * 3600, 4 * 3600, 8 * 3600, 12 * 3600, 24 * 3600]
-        .into_iter()
-        .map(|s| (s, i18n::duration(s as u64)))
-        .collect()
+pub fn lengths()->Vec<(u32,String)>{
+    lengths_up_to(LONGEST_REPLAY,0)
+}
+
+/// The buffer picker, second shortcut and Save menu all use the same
+/// durations. A previously configured custom span stays selectable.
+pub fn lengths_up_to(max:u32,current:u32)->Vec<(u32,String)>{
+    let mut times=vec![5,10,15,20,30,45,60,90,120,180,300,600,900,1200,1800,2700,3600,2*3600,4*3600,8*3600,12*3600,LONGEST_REPLAY,max,current];
+    times.sort_unstable();
+    times.dedup();
+    times.into_iter().filter(|n|(5..=max).contains(n)).map(|s|(s,i18n::duration(s as u64))).collect()
+}
+
+pub fn action_label(a:Action,p:&Replay)->String{
+    match a{
+        Action::Save=>i18n::save_last(p.seconds),
+        Action::SaveShort=>i18n::save_last(p.quick_seconds()),
+        _=>action_name(a).into(),
+    }
 }
 
 fn named<T: Copy>(list: &[(T, &str)]) -> Vec<(T, String)> {
@@ -187,7 +201,7 @@ fn named<T: Copy>(list: &[(T, &str)]) -> Vec<(T, String)> {
 pub fn action_name(a: Action) -> &'static str {
     match a {
         Action::Save => tr("Сохранить повтор", "Save the replay"),
-        Action::SaveShort => tr("Сохранить короткий повтор", "Save a short replay"),
+        Action::SaveShort => tr("Вторая клавиша сохранения", "Second save shortcut"),
         Action::Record => tr("Начать или остановить запись", "Start or stop recording"),
         Action::Pause => tr("Пауза записи", "Pause the recording"),
         Action::Replay => tr("Включить или выключить повтор", "Turn replay on or off"),
@@ -517,14 +531,11 @@ impl Settings {
         let p = &mut s.c.replay;
 
         f.heading(tr("Мгновенный повтор", "Instant replay"));
-        let explainer = if key.is_empty(){
-            tr("Сохраните последние минуты кнопкой на главной странице или назначьте горячую клавишу.","Save recent moments from Home or assign a hotkey.").into()
-        }else if i18n::is_russian() {
-            format!("RePlay держит последние минуты во временном буфере. {key} сохранит их как видео в библиотеке.")
-        } else {
-            format!("RePlay keeps the latest moments in a rolling buffer. Press {key} to save a video to your library.")
-        };
-        f.remark(&explainer, f.ui.t.muted);
+        let explainer=tr(
+            "Новые кадры заменяют самые старые. Сохранённые клипы остаются в библиотеке.",
+            "New frames replace the oldest ones. Saved clips stay in the library.",
+        );
+        f.remark(explainer,f.ui.t.muted);
         let runs = named(&[
             (Run::Always, tr("Всегда", "Always")),
             (Run::InGame, tr("Только в играх", "Only in games")),
@@ -533,11 +544,13 @@ impl Settings {
         f.pick(id("run", 0), tr("Когда включать", "Start replay"), "", &runs, &mut p.run);
         let disk = matches!(plan.place, replay_core::ring::Place::Disk(_));
         let held = if disk { tr("на диске", "on the disk") } else { tr("в памяти", "in memory") };
+        let mut space=format!("{} {} {held}", tr("Около", "About"), i18n::bytes(need));
+        if !key.is_empty(){space=format!("{key} {}  ·  {space}",tr("сохранит весь повтор","saves the whole replay"));}
         f.pick(
             id("length", 0),
-            tr("Длина клипа", "Clip duration"),
-            &format!("{} {} {held}", tr("Займёт около", "Takes about"), i18n::bytes(need)),
-            &lengths(),
+            tr("Сколько хранить", "Replay history"),
+            &space,
+            &lengths_up_to(LONGEST_REPLAY,p.seconds),
             &mut p.seconds,
         );
         if history > p.seconds {
@@ -547,7 +560,7 @@ impl Settings {
         }
         let free = if let replay_core::ring::Place::Disk(folder) = &plan.place { self.available_space(folder) } else { None };
         if let Some(free) = free
-            && need + (2 << 30) > free
+            && need.saturating_add(replay_engine::store::SPARE) > free
         {
             let text = format!(
                 "{} {}. {}",
@@ -562,12 +575,18 @@ impl Settings {
             let note = format!("{} {}.", tr("С текущим лимитом поместится примерно", "The current limit holds roughly"), i18n::duration(seconds));
             f.remark(&note, f.ui.t.red);
         }
-        if !f.more(Section::Replay, tr("Короткий повтор, предзапись, лимит временных файлов", "Short clips, pre-roll and temporary storage"), &mut self.details)
-        {
+        let mut effective=p.quick_seconds();
+        let short=lengths_up_to(p.seconds,effective);
+        let label=if short_key.is_empty(){tr("Вторая клавиша сохранения","Second save shortcut").into()}else{
+            format!("{} {short_key}",tr("Сохранить по","Save with"))
+        };
+        let note=if short_key.is_empty(){tr("Назначьте сочетание в разделе «Горячие клавиши».","Assign it in Hotkeys.")}else{
+            tr("Сохраняет конец того же повтора. Второй буфер не нужен.","Saves the end of the same replay. Uses no extra buffer space.")
+        };
+        if f.pick(id("short",0),&label,note,&short,&mut effective){p.short_seconds=effective;}
+        if !f.more(Section::Replay, tr("Предзапись, место на диске и папка буфера", "Pre-roll, storage limits and buffer location"), &mut self.details) {
             return;
         }
-        let short = [5, 10, 15, 20, 30, 45, 60, 90, 120].map(|n| (n, i18n::duration(n as u64)));
-        f.pick(id("short", 0), tr("Короткий повтор", "Short replay"), &short_key, &short, &mut p.short_seconds);
         let leads: Vec<(u32, String)> =
             [0, 5, 10, 30, 60, 120, 300].into_iter().map(|n| (n, if n == 0 { tr("Нет", "None").into() } else { i18n::duration(n as u64) })).collect();
         f.pick(
@@ -621,7 +640,7 @@ impl Settings {
                 ""
             };
             f.mark(id("key", n));
-            let b = f.row(action_name(*a), note, WIDE);
+            let b = f.row(&action_label(*a,&s.c.replay), note, WIDE);
             let t = f.ui.t;
             let waits = self.waiting == Some(*a);
             let mut line = b;

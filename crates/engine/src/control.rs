@@ -78,6 +78,7 @@ pub struct Tray{
     pub replay:bool,
     pub ready:bool,
     pub target:Target,
+    pub seconds:u32,
     pub blocked:bool,
     pub displays:Vec<TrayDisplay>,
 }
@@ -310,7 +311,7 @@ impl Control {
             Act::Key(k) => {
                 let c = match k {
                     Action::Save => Command::Save { seconds: None, title: None },
-                    Action::SaveShort => Command::Save { seconds: Some(self.c.replay.short_seconds), title: None },
+                    Action::SaveShort => Command::Save { seconds: Some(self.c.replay.quick_seconds()), title: None },
                     Action::Record => Command::Record,
                     Action::Pause => Command::Pause,
                     Action::Replay => Command::Replay,
@@ -1038,7 +1039,7 @@ impl Control {
         let mut view=Tray{
             text,recording:self.recording,paused:self.paused,replay:self.replay,blocked:self.asleep,
             ready:self.ring.is_some()&&self.store.stats.held_ms.load(Relaxed)>300,
-            target:self.c.video.target.clone(),..Default::default()
+            target:self.c.video.target.clone(),seconds:self.c.replay.seconds,..Default::default()
         };
         if let Target::Screens(ids)=&view.target{
             let mut st=Status::default();

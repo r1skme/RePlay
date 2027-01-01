@@ -88,7 +88,7 @@ choices!(Corner { TopRight, TopLeft, BottomRight, BottomLeft });
 pub struct Replay {
     pub run: Run,
     pub seconds: u32,
-    /// The second hotkey saves only this much.
+    /// The second hotkey takes this many seconds from the same ring.
     pub short_seconds: u32,
     pub keep: Keep,
     pub folder: Option<PathBuf>,
@@ -96,6 +96,12 @@ pub struct Replay {
     pub limit_gb: u32,
     /// A recording that is started by hand begins this much earlier.
     pub lead_in: u32,
+}
+
+impl Replay {
+    /// Keep a preferred shortcut span when a user temporarily shortens
+    /// replay history. Both actions can only read the existing window.
+    pub fn quick_seconds(&self)->u32{self.short_seconds.min(self.seconds)}
 }
 
 impl Default for Replay {
@@ -474,7 +480,7 @@ impl Config {
     /// Numbers from a file edited by hand, and everything that a newer version added.
     pub fn repair(&mut self) {
         self.replay.seconds = self.replay.seconds.clamp(5, LONGEST_REPLAY);
-        self.replay.short_seconds = self.replay.short_seconds.clamp(5, 3600);
+        self.replay.short_seconds = self.replay.short_seconds.clamp(5, LONGEST_REPLAY);
         self.replay.lead_in = self.replay.lead_in.min(600);
         self.video.fps = self.video.fps.clamp(5, 500);
         self.video.mbps = self.video.mbps.clamp(1, 2000);
@@ -570,6 +576,24 @@ pub fn key_name(k: Key) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_save_shortcuts_share_one_window_and_one_upper_bound(){
+        let mut c=Config::default();
+        c.replay.seconds=24*3600;
+        c.replay.short_seconds=12*3600;
+        c.repair();
+        assert_eq!(c.replay.quick_seconds(),12*3600);
+        assert_eq!(c.buffer_seconds(),24*3600);
+        c.replay.seconds=1200;
+        c.repair();
+        assert_eq!(c.replay.quick_seconds(),1200);
+        assert_eq!(c.buffer_seconds(),1200);
+        assert_eq!(c.replay.short_seconds,12*3600);
+        c.replay.short_seconds=120;
+        assert_eq!(c.replay.quick_seconds(),120);
+        assert_eq!(c.buffer_seconds(),1200);
+    }
 
     #[test]
     fn video_area_cannot_include_pixels_outside_a_selection() {

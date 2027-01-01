@@ -26,7 +26,7 @@ enum Task {
     Page(Page),
     Setting(Hit),
     Clip(Box<Clip>),
-    SaveReplay,
+    SaveReplay(u32),
     Marker,
     Record(bool),
     Pause(bool),
@@ -53,7 +53,7 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
     let terms: Vec<_> = q.split_whitespace().collect();
     let matches = |text: &str| terms.iter().all(|w| text.contains(w));
     let mut out = vec![];
-    let mut add = |task, icon, ru: &'static str, en: &'static str, tags: &str, context: &str| {
+    let mut add = |task, icon, ru: &str, en: &str, tags: &str, context: &str| {
         if q.is_empty() || matches(&norm(&format!("{ru} {en} {tags} {context}"))) {
             let title = tr(ru, en);
             let rank = if !q.is_empty() && norm(title).starts_with(&q) { 0 } else { 1 };
@@ -103,14 +103,14 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
     };
     if let Some(st) = status {
         if st.replay && st.held_secs > 0. {
-            add(
-                Task::SaveReplay,
-                '\u{e74e}',
-                "Сохранить повтор",
-                "Save replay",
-                "буфер клип минута последний момент rewind clip",
-                &key(Action::Save, tr("Повторы", "Replay")),
-            );
+            let replay=&m.s.c.replay;
+            for (action, seconds) in [(Action::Save,replay.seconds),(Action::SaveShort,replay.quick_seconds())]{
+                if action==Action::SaveShort && seconds==replay.seconds{continue;}
+                let title=replay_core::i18n::save_last(seconds);
+                add(Task::SaveReplay(seconds),'\u{e74e}',&title,&title,
+                    "сохранить повтор буфер клип минута последний момент save replay rewind clip",
+                    &key(action,tr("Повторы","Replay")));
+            }
         }
         if st.recording || st.replay {
             add(Task::Marker, '\u{e7c1}', "Поставить метку", "Add marker", "маркер закладка bookmark highlight", &key(Action::Marker, edit));
@@ -281,7 +281,7 @@ impl Task {
                 s.go = Some(Go::Page(Page::Settings));
             }
             Task::Clip(c) => clips::open(s, &c),
-            Task::SaveReplay => s.link.tell(Command::Save { seconds: None, title: None }),
+            Task::SaveReplay(seconds) => s.link.tell(Command::Save { seconds: Some(seconds), title: None }),
             Task::Marker => s.link.tell(Command::Marker { text: None }),
             Task::Record(was) if s.status.as_ref().is_some_and(|st| st.recording == was) => s.link.tell(Command::Record),
             Task::Pause(was) if s.status.as_ref().is_some_and(|st| st.recording && st.paused == was) => s.link.tell(Command::Pause),
