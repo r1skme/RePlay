@@ -151,7 +151,9 @@ impl Writer {
             return Err(io::Error::other("cursor track limit"));
         }
         if self.stream.is_none() {
-            let file = Pending::new(&sidecar(clip))?;
+            // A different recording may be finishing under the same
+            // suggested name. Reserve only a private staging file here.
+            let file = Pending::stage(&sidecar(clip))?;
             let mut output = BufWriter::with_capacity(32768, File::create(file.path())?);
             output.write_all(MAGIC)?;
             self.stream = Some((output, file));
@@ -165,11 +167,22 @@ impl Writer {
     }
 
     pub fn finish(self, movie_bytes: u64) -> io::Result<()> {
+        self.finish_at(movie_bytes,None)
+    }
+
+    pub fn finish_for(self, clip:&Path, movie_bytes:u64)->io::Result<()>{
+        self.finish_at(movie_bytes,Some(clip))
+    }
+
+    fn finish_at(self,movie_bytes:u64,clip:Option<&Path>)->io::Result<()> {
         if let Some((mut out, file)) = self.stream {
             out.write_all(&movie_bytes.to_le_bytes())?;
             out.flush()?;
             drop(out);
-            file.publish()?;
+            match clip{
+                Some(actual)=>file.publish_as(&sidecar(actual))?,
+                None=>file.publish()?,
+            }
         }
         Ok(())
     }
@@ -742,6 +755,20 @@ mod tests {
         assert_eq!(Point::at(-0.01, 0.4, 0), Point::HIDDEN);
         assert_eq!(Point::at(0., f32::NAN, 0), Point::HIDDEN);
         assert!(m.add(100, Point::HIDDEN).is_err());
+    }
+
+    #[test]
+    fn an_automatic_suffix_follows_the_clip_not_the_first_suggestion(){
+        let path=std::env::temp_dir().join(format!("replay-suffix-{}-{}.mp4",std::process::id(),crate::files::unix_ms()));
+        let actual=path.with_extension("2.mp4");
+        File::create_new(&actual).unwrap().write_all(b"movie").unwrap();
+        File::create_new(sidecar(&path)).unwrap().write_all(b"old").unwrap();
+        let mut writer=Writer::default();
+        for s in &mouse().samples{writer.push(&path,s.ms as i64*1000,Some(s.p));}
+        writer.finish_for(&actual,5).unwrap();
+        assert_eq!(Track::read(&actual).unwrap().clicks,mouse().clicks);
+        assert_eq!(std::fs::read(sidecar(&path)).unwrap(),b"old");
+        for p in [sidecar(&path),sidecar(&actual),actual]{std::fs::remove_file(p).unwrap();}
     }
 
     #[test]

@@ -439,11 +439,10 @@ fn save_job<E: Fn(Event)>(job: Job, events: &E) {
 fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64)> {
     let folder = folder_of(&job.output, &job.title);
     let container = job.output.container;
-    let path = files::new_path(&folder, &job.title, extension(container))?;
+    let pending=files::Pending::automatic(&folder,&job.title,extension(container))?;
     let options = FileOptions { container, survives: false, title: job.title.clone(), streams: Vec::new() };
     let mut muxer: Option<Muxer> = None;
     let mut guide = replay_core::guide::Writer::default();
-    let pending = files::Pending::new(&path)?;
     let written = s.read(|p| {
         if muxer.is_none() {
             let base = s.format.streams[p.stream as usize].micros(p.pts);
@@ -451,7 +450,7 @@ fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64
         }
         let m = muxer.as_mut().unwrap();
         if p.stream == 0 {
-            guide.push_trace(&path, s.format.streams[0].micros(p.pts) - m.base, p.pointer,false);
+            guide.push_trace(pending.suggested(), s.format.streams[0].micros(p.pts) - m.base, p.pointer,false);
         }
         Ok(m.write(&p)?)
     });
@@ -467,9 +466,9 @@ fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64
     }
     let seconds = m.seconds();
     m.finish()?;
-    pending.publish()?;
+    let path=pending.publish_numbered()?;
     let bytes = std::fs::metadata(&path)?.len();
-    if let Err(e) = guide.finish(bytes) { log!("Replay mouse data: {e}"); }
+    if let Err(e) = guide.finish_for(&path,bytes) { log!("Replay mouse data: {e}"); }
     if job.audio.files {
         for n in separate_tracks(&s.format) {
             if let Err(e) = sound_file(&path, &s.format, n, |out| s.read(out).map(|_| ())) { log!("Separate audio track: {e}"); }
@@ -491,16 +490,18 @@ fn sound_file(clip: &Path, format: &Format, track: usize, read: impl Fn(&mut dyn
     let container = if aac { Container::Mp4 } else { Container::Mkv };
     let name = format!("{} - {}", clip.file_stem().unwrap_or_default().to_string_lossy(), files::clean(&format.streams[track].title));
     let path = files::free(clip.parent().unwrap(), &name, if aac { "m4a" } else { "mka" });
+    let pending=files::Pending::new(&path)?;
     let mut muxer: Option<Muxer> = None;
     read(&mut |p| {
         if muxer.is_none() {
             let base = format.streams[p.stream as usize].micros(p.pts);
-            muxer = Some(Muxer::create(&path, format, &FileOptions { container, survives: false, title: name.clone(), streams: vec![track] }, base)?);
+            muxer = Some(Muxer::create(pending.path(), format, &FileOptions { container, survives: false, title: name.clone(), streams: vec![track] }, base)?);
         }
         Ok(muxer.as_mut().unwrap().write(&p)?)
     })?;
     if let Some(m) = muxer {
         m.finish()?;
+        pending.publish()?;
     }
     Ok(())
 }
@@ -644,9 +645,16 @@ impl<E: Fn(Event)> Tape<E> {
             }
             let folder = folder_of(&self.about.output, &self.about.title);
             let container = self.about.output.container;
-            let path = files::new_path(&folder, &self.about.title, extension(container))?;
+            let path = files::claim_recording(&folder, &self.about.title, extension(container))?;
             let options = FileOptions { container, survives: true, title: self.about.title.clone(), streams: Vec::new() };
-            self.file = Some((Muxer::create(&path, format, &options, t)?, path));
+            let mux=match Muxer::create(&path,format,&options,t){
+                Ok(m)=>m,
+                Err(e)=>{
+                    if path.metadata().is_ok_and(|m|m.len()==0){let _=std::fs::remove_file(path);}
+                    return Err(e.into());
+                }
+            };
+            self.file = Some((mux, path));
             self.cut = 0;
             self.last = t;
         }

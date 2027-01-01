@@ -75,9 +75,36 @@ pub fn clean(name: &str) -> String {
 /// `<folder>\<title> 2026-12-31 18-30-05.<extension>`, with a number if that is taken.
 pub fn new_path(folder: &Path, title: &str, extension: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
-    let t = now();
-    let name = format!("{} {:04}-{:02}-{:02} {:02}-{:02}-{:02}", clean(title), t.year, t.month, t.day, t.hour, t.minute, t.second);
-    Ok(free(folder, &name, extension))
+    Ok(free(folder, &dated(title), extension))
+}
+
+fn dated(title:&str)->String{
+    let t=now();
+    format!("{} {:04}-{:02}-{:02} {:02}-{:02}-{:02}", clean(title), t.year, t.month, t.day, t.hour, t.minute, t.second)
+}
+
+/// Reserve a name for a live muxer. It writes directly into a crash
+/// recoverable file. A separate saver may be publishing at the same time.
+pub fn claim_recording(folder:&Path,title:&str,extension:&str)->std::io::Result<PathBuf>{
+    std::fs::create_dir_all(folder)?;
+    choose(folder,&dated(title),extension,|p|std::fs::File::create_new(p).map(drop))
+}
+
+/// Automatic names may take a numeric suffix. Decide ownership with the
+/// filesystem operation itself, so a racing writer keeps its own output.
+fn choose(folder:&Path,name:&str,extension:&str,mut claim:impl FnMut(&Path)->std::io::Result<()>)->std::io::Result<PathBuf>{
+    use std::io::ErrorKind;
+    for n in 1..=10000{
+        let file=if n==1{format!("{name}.{extension}")}else{format!("{name} ({n}).{extension}")};
+        let path=folder.join(file);
+        if matches!(extension,"mp4"|"mov"|"mkv") && crate::guide::sidecar(&path).try_exists()?{continue;}
+        match claim(&path){
+            Ok(())=>return Ok(path),
+            Err(e) if e.kind()==ErrorKind::AlreadyExists=>{},
+            Err(e)=>return Err(e),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
 }
 
 pub fn free(folder: &Path, name: &str, extension: &str) -> PathBuf {
@@ -134,7 +161,7 @@ impl Pending {
         Self::stage(to)
     }
 
-    fn stage(to:&Path)->std::io::Result<Self> {
+    pub(crate) fn stage(to:&Path)->std::io::Result<Self> {
         use std::io::{Error,ErrorKind};
         use std::sync::atomic::{AtomicU64, Ordering};
         static ID: AtomicU64 = AtomicU64::new(0);
@@ -153,6 +180,30 @@ impl Pending {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The final path is decided on successful publication. Never use
+    /// this for an explicit Save As path chosen by the user.
+    pub fn automatic(folder:&Path,title:&str,extension:&str)->std::io::Result<Self>{
+        std::fs::create_dir_all(folder)?;
+        Self::stage(&folder.join(format!("{}.{extension}",dated(title))))
+    }
+
+    pub fn suggested(&self)->&Path{&self.to}
+
+    pub fn publish_numbered(mut self)->std::io::Result<PathBuf>{
+        let parent=self.to.parent().unwrap_or(Path::new(""));
+        let name=self.to.file_stem().unwrap_or_default().to_string_lossy();
+        let ext=self.to.extension().unwrap_or_default().to_string_lossy();
+        let actual=choose(parent,&name,&ext,|p|move_new(&self.path,p))?;
+        self.published=true;
+        Ok(actual)
+    }
+
+    pub(crate) fn publish_as(mut self,to:&Path)->std::io::Result<()>{
+        move_new(&self.path,to)?;
+        self.published=true;
+        Ok(())
     }
 
     pub fn publish(mut self) -> std::io::Result<()> {
@@ -189,6 +240,35 @@ fn concurrent_exports_never_replace_a_finished_file() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_saves_that_finish_together_get_separate_names(){
+        let root=std::env::temp_dir().join(format!("replay-racing-files-{}-{}",std::process::id(),unix_ms()));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("test.mp4");
+        let orphan=crate::guide::sidecar(&path);
+        std::fs::write(&orphan,b"existing").unwrap();
+        let barrier=std::sync::Arc::new(std::sync::Barrier::new(8));
+        let tasks=(0u8..8).map(|n|{
+            let pending=Pending::stage(&path).unwrap();
+            let barrier=barrier.clone();
+            std::thread::spawn(move||{
+                std::fs::write(pending.path(),[n]).unwrap();
+                barrier.wait();
+                pending.publish_numbered().unwrap()
+            })
+        }).collect::<Vec<_>>();
+        let files=tasks.into_iter().map(|t|t.join().unwrap()).collect::<Vec<_>>();
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(),9);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&orphan).unwrap(),b"existing");
+        for (n,p) in files.into_iter().enumerate(){
+            assert_eq!(std::fs::read(&p).unwrap(),[n as u8]);
+            std::fs::remove_file(p).unwrap();
+        }
+        std::fs::remove_file(orphan).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn both_clocks_agree() {

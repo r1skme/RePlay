@@ -110,11 +110,9 @@ fn store(s:&mut Shot,c:&Config,title:&str,alpha:bool)->std::io::Result<Option<Pa
     if c.shots.save || !c.shots.clipboard {
         let folder = folder(c,title);
         let extension = if c.shots.format == ShotFormat::Jpg { "jpg" } else { "png" };
-        let p = files::new_path(&folder, title, extension)?;
-        let pending = files::Pending::new(&p)?;
+        let pending = files::Pending::automatic(&folder,title,extension)?;
         picture::save_image(pending.path(), s.width, s.height, &mut s.pixels,alpha,94).map_err(|e| std::io::Error::other(e.message()))?;
-        pending.publish()?;
-        path = Some(p);
+        path = Some(pending.publish_numbered()?);
     }
     if c.shots.clipboard {
         picture::copy_picture(s.width, s.height, &mut s.pixels).map_err(|e| std::io::Error::other(e.message()))?;
