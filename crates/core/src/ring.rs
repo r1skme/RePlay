@@ -728,6 +728,49 @@ mod tests {
     }
 
     #[test]
+    fn two_save_commands_use_the_same_rolling_window(){
+        for limit in [20*60,30*60]{
+            let disk=folder(&format!("last-{limit}"));
+            for place in [Place::Memory,Place::Disk(disk.clone())]{
+                let mut r=Ring::new(Settings{keep_secs:limit,place:place.clone(),max_bytes:0}).unwrap();
+                r.set_format(format()).unwrap();
+                let limit=i64::from(limit);
+                let end=limit+5*60;
+                feed(&mut r,0,end,12);
+                let save=|r:&mut Ring,seconds:i64,end:i64|{
+                    let files=r.snapshot(Some(seconds as f64)).unwrap();
+                    assert_eq!(files.len(),1);
+                    let (video,audio)=collect(&files[0]);
+                    assert_eq!((video[0],*video.last().unwrap(),video.len()),((end-seconds)*60,end*60-1,seconds as usize*60));
+                    assert_eq!(audio[0],(end-seconds)*48000);
+                    println!("history {} min at {} min: saved {}..{} s, {} frames",limit/60,end/60,end-seconds,end,video.len());
+                    files
+                };
+                let before=r.held();
+                let first=save(&mut r,limit,end);
+                let quick=save(&mut r,120,end);
+                assert_eq!(r.held(),before);
+                // Force the complete original window past the left edge
+                // while its snapshots are still being read by exporters.
+                feed(&mut r,end,end,12);
+                drop(save(&mut r,limit,end*2));
+                let (old,_) = collect(&first[0]);
+                assert_eq!(old[0],300*60);
+                assert_eq!(collect(&quick[0]).0[0],(end-120)*60);
+                let (held,_)=r.held();
+                assert!((limit as f64..=limit as f64+21.).contains(&held));
+                drop(first);
+                drop(quick);
+                if let Place::Disk(folder)=&place{
+                    assert!(files(folder)<=limit as usize/10+3);
+                }
+            }
+            assert_eq!(files(&disk),0);
+            std::fs::remove_dir(&disk).unwrap();
+        }
+    }
+
+    #[test]
     fn keeps_the_last_seconds_in_memory_and_on_a_disk() {
         let disk = folder("keep");
         for place in [Place::Memory, Place::Disk(disk.clone())] {
