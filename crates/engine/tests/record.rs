@@ -281,3 +281,34 @@ fn editor_trims_a_replay_and_a_crash_resistant_recording(){
         if std::env::var_os("REPLAY_EXPECT_SPLICE").is_some(){assert!(identical>=end-61);}
     }
 }
+
+#[test]
+#[ignore = "requires explicit desktop capture permission and a local interactive session"]
+fn sparse_short_take_has_its_last_frame() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let home = home("sparse");
+    let _cleanup=cleanup::Owned(home.clone());
+    let mut c=config(&home);
+    c.video.constant=false;
+    c.video.fps=60;
+    // Audio would extend the container past the final video packet.
+    c.audio.tracks.clear();
+    let (send,events)=channel();
+    let mut store=Store::start(move|e|drop(send.send(e)));
+    store.send.send(Msg::Record(Record{title:"Sparse".into(),output:c.output.clone(),audio:c.audio.clone(),lead_in:0.})).unwrap();
+    let screen=replay_engine::gpu::monitors().into_iter().find(|m|*m!=main_monitor()).unwrap_or_else(main_monitor);
+    let mut session=Session::start(&c,Wanted::Screen(screen),"",0,store.send.clone(),Default::default()).unwrap();
+    let start=std::time::Instant::now();
+    std::thread::sleep(Duration::from_millis(1930));
+    let live=start.elapsed().as_secs_f64();
+    session.stop();
+    store.send.send(Msg::StopRecord).unwrap();
+    let Event::Recorded{path,seconds,..}=wait(&events)else{panic!("missing short take")};
+    let timestamps=pictures(&path);
+    let last=timestamps.last().copied().expect("missing last frame");
+    println!("Sparse {live:.3}s real, {seconds:.3}s container, {} decoded frames, last {last:.3}s",timestamps.len());
+    assert!(timestamps.windows(2).all(|t|t[0]<t[1]));
+    assert!(timestamps[0].abs()<0.02 && (live-last).abs()<0.17);
+    assert!(session.ended().is_none());
+    store.stop();
+}

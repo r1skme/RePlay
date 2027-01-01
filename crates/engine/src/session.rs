@@ -129,10 +129,26 @@ pub struct Session {
 
 /// Allow a late texture to arrive, while limiting the burst of duplicates
 /// required when motion resumes. Tutorial mouse samples use a tighter clock.
-fn patience(constant: bool, guide: bool, fps: f64) -> i64 {
-    if !constant { return SECOND; }
+fn patience(constant: bool, guide: bool, fps: f64, depth:u32) -> i64 {
+    if !constant {
+        // Leave enough pictures in the pipe to bound the encoder's
+        // look-behind and keep a short static take close to wall time.
+        let period=(SECOND as f64/fps.max(1.))as i64;
+        return (SECOND/4/i64::from(depth.max(3))-period).max((period/3).min(SECOND/100))
+    }
     let maximum = if guide { SECOND / 300 } else { SECOND / 50 };
     ((SECOND as f64 * 2.0 / fps.max(1.)) as i64).min(maximum)
+}
+
+/// On a still desktop the deadline decides when to wake, not the
+/// timestamp of the frame. Claim every elapsed slot and send just the
+/// newest one. Leaving the whole grace interval behind would submit
+/// stale duplicates at full rate and cut the tail of a short video.
+fn due(clock:&mut Pacer,now:i64,grace:i64,constant:bool)->std::ops::Range<i64>{
+    if constant{return clock.fill(now,grace);}
+    if now<clock.deadline(grace){return 0..0}
+    let slots=clock.fill(now,0);
+    if slots.is_empty(){slots}else{slots.end-1..slots.end}
 }
 
 /// The size of the video for a source.
@@ -367,7 +383,7 @@ impl Session {
             stats.force_keyframe.store(1,Ordering::Release);
         }
         let film=Film{rate:rate::Rate::new(start,v.fps,hz),live,guide,source,wanted,options,converter,pacer,gpu,
-            constant:v.constant||v.guide,last:None,rendered:false,pending:false,send,pressure:crate::pressure::Pressure::new(v.fps),stats:stats.clone(),pictures:encoder.pictures()};
+            constant:v.constant||v.guide,depth:encoder.delay,last:None,rendered:false,pending:false,send,pressure:crate::pressure::Pressure::new(v.fps),stats:stats.clone(),pictures:encoder.pictures()};
         let done=self.shutdown_on_error();
         // Start the consumer first. A failed film thread can then simply
         // drop its sender without affecting a running display.
@@ -461,6 +477,7 @@ struct Film {
     pacer: Pacer,
     gpu: Gpu,
     constant: bool,
+    depth:u32,
     last: Option<Frame>,
     /// A DXGI texture can arrive early and be converted for a later slot.
     rendered:bool,
@@ -475,7 +492,8 @@ struct Film {
 impl Film {
     fn run(mut self, stop: &Signal) -> Option<End> {
         // A tutorial needs samples even while the desktop is still.
-        let mut grace = patience(self.constant,self.guide.is_some(),self.options.fps);
+        let mut regular = patience(self.constant,self.guide.is_some(),self.options.fps,self.depth);
+        let mut burst=self.depth+1;
         let (mut second, mut fresh, mut bytes) = (now() + SECOND, 0u64, 0u64);
         loop {
             if stop.is_set() {
@@ -504,6 +522,10 @@ impl Film {
                 self.stats.force_keyframe.store(1,Ordering::Release);
                 second=now()+SECOND;
             }
+            // Prime the encoder at startup and after a record/resume
+            // command. Ordinary still periods coalesce duplicate frames.
+            if !self.constant && self.stats.force_keyframe.load(Ordering::Acquire)!=0{burst=self.depth+1;}
+            let grace=if !self.constant && (burst>0||self.rendered||self.pending){regular.min(SECOND/200)}else{regular};
             let mut until = self.pacer.deadline(grace);
             if let Some(guide)=self.guide.as_mut(){
                 let enabled=!self.live.guide_off.load(Ordering::Relaxed);
@@ -521,6 +543,7 @@ impl Film {
                         if self.constant {
                             self.repeat(slot - missing..slot);
                         }
+                        burst=burst.saturating_sub(1);
                         self.take(slot)
                     }
                     Take::Gap => return Some(End::Changed),
@@ -528,10 +551,8 @@ impl Film {
                 Ok(Got::Nothing) => {
                     let t = now();
                     if self.pacer.gap(t) { return Some(End::Changed); }
-                    let mut slots = self.pacer.fill(t, grace);
-                    if !self.constant && !slots.is_empty() {
-                        slots = slots.end - 1..slots.end;
-                    }
+                    let mut slots = due(&mut self.pacer,t,grace,self.constant);
+                    if !slots.is_empty(){burst=burst.saturating_sub(1);}
                     let mut done = Ok(());
                     if self.pending
                         && let Some(first) = slots.next()
@@ -571,7 +592,7 @@ impl Film {
                         self.stats.saturated.store(true,Ordering::Relaxed);
                     }else{
                         log!("Encoder saturation ({l} of {n} dropped), adjusting capture to {rate} FPS in the existing time base.");
-                        grace=patience(self.constant,self.guide.is_some(),rate as f64);
+                        regular=patience(self.constant,self.guide.is_some(),rate as f64,self.depth);
                         self.stats.sampling.store(rate,Ordering::Relaxed);
                     }
                 }
@@ -795,6 +816,28 @@ mod tests {
         let displays=[Some(((1,2),(2560,1440))),Some(((1,3),(3840,2160))),None,Some(((1,2),(1080,1920)))];
         assert_eq!(load_by_adapter(&displays,Size::Native),[1080*1920,0,0,2560*1440]);
         assert_eq!(load_by_adapter(&displays,Size::Height(720)),[1280*720,0,0,1280*720]);
+    }
+
+    #[test]
+    fn sparse_idle_timeouts_skip_old_slots_and_keep_the_tail(){
+        for (rate,depth) in [(5,3),(30,3),(60,3),(120,6),(500,16)]{
+            let mut p=Pacer::new(rate,1,0);
+            let wait=patience(false,false,rate as f64,depth);
+            let mut slots=vec![];
+            while p.deadline(wait)<3*SECOND{
+                let at=p.deadline(wait);
+                assert!(due(&mut p,at-1,wait,false).is_empty());
+                let frame=due(&mut p,at,wait,false);
+                assert_eq!(frame.end-frame.start,1);
+                assert!(at-p.time_of(frame.start)<=SECOND/i64::from(rate));
+                slots.push(frame.start);
+            }
+            if rate>=30{assert!((slots.len() as u32)<2*rate);}
+            assert!(3*SECOND-p.time_of(*slots.last().unwrap())<=SECOND/4);
+            assert!(slots.windows(2).all(|a|a[1]>a[0]));
+        }
+        let mut p=Pacer::new(60,1,0);
+        assert_eq!(due(&mut p,SECOND/10,SECOND/20,true),0..4);
     }
 
     #[test]
