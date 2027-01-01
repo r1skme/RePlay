@@ -207,7 +207,13 @@ impl Clips {
             star(s, &picked.positions.iter().map(|&n| &all[n]).collect::<Vec<_>>(), !all_star);
             ui.s.again = true;
         }
-        if picked.videos > 0 {
+        if picked.videos == 0 {
+            line.take_right(8.);
+            let label=tr("Обработать","Process images");
+            if ui.button(id("choose images",0),line.take_right(ui.button_width(label,Some(' '))),label,Some('\u{e91b}'),Kind::Primary){
+                crate::images::show(s,picked.paths(all));
+            }
+        } else {
             line.take_right(8.0);
             let label = tr("Смонтировать", "Edit together");
             let w = ui.button_width(label, Some(' '));
@@ -419,6 +425,7 @@ fn open(s: &mut Shared, c: &Clip) {
 #[derive(Clone, Copy, PartialEq)]
 enum Item {
     Edit,
+    Process,
     Play,
     Copy,
     Small,
@@ -437,6 +444,7 @@ fn items(s: &Shared, c: &Clip) -> Vec<(Item, &'static str)> {
         list.push((Item::Edit, tr("Смонтировать", "Edit")));
     } else {
         list.push((Item::Edit, tr("Разметить снимок", "Annotate screenshot")));
+        list.push((Item::Process,tr("Размер и оформление","Resize and frame")));
     }
     list.push((Item::Notes, tr("Теги и заметка", "Tags and note")));
     list.push((Item::Play, tr("Открыть в другой программе", "Open in another program")));
@@ -463,6 +471,7 @@ pub fn menu(ui: &mut Ui, s: &mut Shared) {
     let Some((item, _)) = items(s, &c).get(n).copied() else { return };
     match item {
         Item::Edit => open(s, &c),
+        Item::Process => crate::images::show(s,vec![c.path]),
         Item::Play => launch(&c.path),
         Item::Copy => copy_file(s, &c.path),
         Item::Small => small_copy(s, c.path, c.title),

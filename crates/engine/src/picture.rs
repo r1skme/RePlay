@@ -19,8 +19,8 @@ fn factory() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
 }
 
-/// Encodes BGRA. Everything becomes opaque.
-unsafe fn encode(to: &IStream, format: &GUID, width: u32, height: u32, pixels: &mut [u8]) -> Result<()> {
+/// Encode opaque captures or explicitly premultiplied artwork.
+unsafe fn encode(to: &IStream, format: &GUID, width: u32, height: u32, pixels: &mut [u8], alpha: bool, quality: f32) -> Result<()> {
     unsafe {
         let f = factory()?;
         let e = f.CreateEncoder(format, std::ptr::null())?;
@@ -32,14 +32,15 @@ unsafe fn encode(to: &IStream, format: &GUID, width: u32, height: u32, pixels: &
         if jpeg && let Some(o) = &options {
             let mut name: Vec<u16> = "ImageQuality".encode_utf16().chain([0]).collect();
             let about = PROPBAG2 { pstrName: windows::core::PWSTR(name.as_mut_ptr()), ..Default::default() };
-            o.Write(1, &about, &VARIANT::from(0.94f32))?;
+            o.Write(1, &about, &VARIANT::from(quality))?;
         }
         frame.Initialize(options.as_ref())?;
         frame.SetSize(width, height)?;
-        // 24 bits: smaller files, and nothing can come out transparent by accident.
-        let mut kind = GUID_WICPixelFormat24bppBGR;
+        let alpha = alpha && !jpeg;
+        let mut kind = if alpha { GUID_WICPixelFormat32bppBGRA } else { GUID_WICPixelFormat24bppBGR };
         frame.SetPixelFormat(&mut kind)?;
-        let source = f.CreateBitmapFromMemory(width, height, &GUID_WICPixelFormat32bppBGR, width * 4, pixels)?;
+        let input = if alpha { GUID_WICPixelFormat32bppPBGRA } else { GUID_WICPixelFormat32bppBGR };
+        let source = f.CreateBitmapFromMemory(width, height, &input, width * 4, pixels)?;
         let c = f.CreateFormatConverter()?;
         c.Initialize(&source, &kind, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         frame.WriteSource(&c, std::ptr::null())?;
@@ -57,14 +58,37 @@ type HRESULT = windows::core::HRESULT;
 
 /// A PNG or a JPEG, whatever the name says.
 pub fn save(path: &Path, width: u32, height: u32, pixels: &mut [u8]) -> Result<()> {
+    save_image(path, width, height, pixels, false, 94)
+}
+
+/// Preserve premultiplied transparency when converting images to PNG.
+/// JPEG uses a white matte, independent of the user's window theme.
+pub fn save_image(path: &Path, width: u32, height: u32, pixels: &mut [u8], alpha: bool, quality: u8) -> Result<()> {
     unsafe {
         if !valid_size(width, height) || pixels.len() != width as usize * height as usize * 4 {
             return Err(Error(E_INVALIDARG));
         }
         let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+        if jpeg && alpha {
+            for pixel in pixels.chunks_exact_mut(4) {
+                let white = 255 - pixel[3];
+                for c in &mut pixel[..3] {
+                    *c = c.saturating_add(white);
+                }
+                pixel[3] = 255;
+            }
+        }
         let to = factory()?.CreateStream()?;
         to.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
-        encode(&to.into(), if jpeg { &GUID_ContainerFormatJpeg } else { &GUID_ContainerFormatPng }, width, height, pixels)
+        encode(
+            &to.into(),
+            if jpeg { &GUID_ContainerFormatJpeg } else { &GUID_ContainerFormatPng },
+            width,
+            height,
+            pixels,
+            alpha,
+            quality.clamp(1, 100) as f32 / 100.,
+        )
     }
 }
 
@@ -153,7 +177,7 @@ impl Drop for Clipboard {
 pub fn copy_picture(width: u32, height: u32, pixels: &mut [u8]) -> Result<()> {
     unsafe {
         let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
-        encode(&stream, &GUID_ContainerFormatPng, width, height, pixels)?;
+        encode(&stream, &GUID_ContainerFormatPng, width, height, pixels, false, 0.94)?;
         let mut about = STATSTG::default();
         stream.Stat(&mut about, STATFLAG_NONAME)?;
         let memory = GetHGlobalFromStream(&stream)?;
@@ -204,6 +228,25 @@ pub fn copy_text(text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artwork_preserves_transparency_in_png_and_uses_a_white_matte_for_jpeg() {
+        let root = std::env::temp_dir().join(format!("replay-alpha-{}-{}", std::process::id(), replay_core::files::unix_ms()));
+        std::fs::create_dir(&root).unwrap();
+        for (ext, expected) in [("png", [10u8, 50, 100, 128]), ("jpg", [137, 177, 227, 255])] {
+            let path = root.join(format!("image.{ext}"));
+            let mut data = [10u8, 50, 100, 128].repeat(64 * 64);
+            save_image(&path, 64, 64, &mut data, true, 90).unwrap();
+            let (_, _, pixels) = load(&path).unwrap();
+            assert!(
+                pixels.chunks_exact(4).all(|p| p.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= if ext == "png" { 1 } else { 3 })),
+                "{ext}: {:?}",
+                &pixels[..4]
+            );
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn pictures_survive_a_file() {

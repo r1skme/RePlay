@@ -328,6 +328,8 @@ pub fn from_path(path: &Path) -> Result<(), String> {
         c.output.folder = parent.into();
     }
     c.output.by_game = false;
+    // Existing files already have a destination, possibly Screenshots itself.
+    c.shots.subfolder=false;
     start(Shot { width, height, pixels }, title, c, None)
 }
 pub fn run(shot: Shot, title: String) -> Result<(), String> {

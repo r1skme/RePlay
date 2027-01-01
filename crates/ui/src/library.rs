@@ -52,7 +52,7 @@ pub fn kind_of(path: &Path) -> Option<Kind> {
     }
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "mp4" | "mkv" | "mov" | "webm" => Some(Kind::Video),
-        "png" | "jpg" | "jpeg" | "gif" => Some(Kind::Picture),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "tif" | "tiff" | "webp" => Some(Kind::Picture),
         _ => None,
     }
 }

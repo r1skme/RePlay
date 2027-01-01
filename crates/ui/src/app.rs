@@ -49,6 +49,7 @@ pub enum Dialog {
     CloseJobs,
     Relink(Box<crate::editor::Relink>),
     Loading(Box<crate::editor::Loading>),
+    Images(Box<crate::images::Pictures>),
     Source{next:config::Target, saving:Option<i64>, error:Option<String>},
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
@@ -404,6 +405,7 @@ impl Main {
             Dialog::Notes{..}=>(540.,310.),
             Dialog::Welcome => (540.0, 372.0),
             Dialog::Loading(_)=>(454.,164.),
+            Dialog::Images(_)=>((area.w-56.).clamp(780.,1040.),(area.h-64.).clamp(520.,656.)),
             Dialog::Relink(_)=>(558.,252.),
             Dialog::CloseJobs => (584., 201.),
             Dialog::Source{..}=>(592.,218.),
@@ -418,6 +420,7 @@ impl Main {
         let mut keep = !(ui.i.key(VK_ESCAPE) && free);
         let line = rect(inner.x, r.bottom() - 58.0, inner.w, 34.0);
         match &mut d {
+            Dialog::Images(panel)=>keep=keep&&panel.panel(ui,&mut self.s,inner,line),
             Dialog::Loading(task)=>keep=task.panel(ui,&mut self.s,&mut self.editor,inner,line),
             Dialog::Relink(relink)=>keep=relink.panel(ui,&mut self.s,&mut self.editor,inner,line),
             Dialog::Ask { title, text, button, danger, act } => {
@@ -679,6 +682,12 @@ impl App for Main {
                 let files: Vec<PathBuf> = words[1..].iter().map(PathBuf::from).filter(|f| f.exists()).collect();
                 if let Some(Dialog::Relink(relink))=&mut self.s.dialog{
                     if let [file]=files.as_slice(){relink.dropped(file.clone());self.s.waker.wake();}
+                    return;
+                }
+                if files.len()>1 && files.iter().all(|f|crate::library::kind_of(f)==Some(crate::library::Kind::Picture)){
+                    if self.s.dialog.is_none() || matches!(self.s.dialog,Some(Dialog::Images(_))){
+                        crate::images::show(&mut self.s,files);
+                    }
                     return;
                 }
                 let videos: Vec<PathBuf> = files.iter().filter(|f| crate::library::kind_of(f) == Some(crate::library::Kind::Video)).cloned().collect();

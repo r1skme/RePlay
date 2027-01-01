@@ -799,3 +799,88 @@ fn multi_file_import_is_cancellable_and_transactional(){
     until(&mut stage,&mut m,"load project",|m|m.s.dialog.is_none());
     assert_eq!(m.editor.parts().iter().map(|p|p.path.clone()).collect::<Vec<_>>(),files);
 }
+
+fn picture_examples(p:&Place)->Vec<String>{
+    use replay_ui::canvas::*;
+    let mut files=vec!["--clip".into()];
+    for (name,evening) in [("Утро",false),("Закат",true)]{
+        let f=p.folder.join(format!("{name}.png"));
+        let c=Canvas::new(None,(720,620),1.).unwrap();
+        let sky=if evening{hex(0x513f74)}else{hex(0x65aff4)};
+        let base=if evening{hex(0xffb07d)}else{hex(0xf8f3c4)};
+        c.begin(sky);
+        for y in 0..480{c.fill(rect(0.,y as f32,720.,1.),0.,sky.mix(base,(y as f32/430.).min(1.)));}
+        let sun=if evening{(470.,280.)}else{(270.,176.)};
+        for n in 0..42{c.disc(sun,160.-n as f32*2.,hex(0xffec94).fade(0.012));}
+        c.disc(sun,68.,hex(if evening{0xffe1a1}else{0xffffe7}));
+        for i in 0..5{
+            let mut points=vec![(0.,620.)];
+            for x in 0..=180 {
+                let u=x as f32/180.;
+                let k=i as f32;
+                let h=302.+44.*k+53.*(u*6.5+k*1.7).sin()+29.*(u*14.+k*3.5).cos()+13.*(u*38.+k*2.).sin();
+                points.push((x as f32*4.,h));
+            }
+            points.push((720.,620.));
+            let ink=if evening{[0xc57b79,0x96506c,0x773f63,0x482c54,0x2e2446][i]}else{[0x85b6c2,0x6099a6,0x397c90,0x25516c,0x172f51][i]};
+            c.shape(&points,hex(ink));
+        }
+        c.end().unwrap();
+        replay_engine::picture::save(&f,720,620,&mut c.read().unwrap()).unwrap();
+        files.push(f.to_string_lossy().into());
+    }
+    files
+}
+
+#[test]
+fn images_join_compare_and_resize_local_originals(){
+    use replay_ui::window::App;
+    let p=clips("image-tools");
+    let files=picture_examples(&p);
+    let original:Vec<_>=files[1..].iter().map(|f|std::fs::read(f).unwrap()).collect();
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    m.s.c.shots.subfolder=true;
+    let open=|stage:&mut Stage,m:&mut Main|{
+        m.open(files.clone());
+        until(stage,m,"prepare images",|m|matches!(&m.s.dialog,Some(Dialog::Images(t)) if t.loaded()));
+        settle(stage,m);
+    };
+    open(&mut stage,&mut m);
+    keep(&stage,"images-join");
+    let publish=|stage:&mut Stage,m:&mut Main|{
+        stage.click(m,936.,646.);
+        assert!(m.s.dialog.is_none());
+        until(stage,m,"save copies",|m|m.s.jobs.list.lock().unwrap().last().is_some_and(|j|j.result.is_some()));
+        m.s.jobs.list.lock().unwrap().last().unwrap().result.clone().unwrap().unwrap().path.unwrap()
+    };
+    let out=publish(&mut stage,&mut m);
+    let read=|path:&std::path::Path|replay_engine::picture::load(path).unwrap();
+    let (w,h,_)=read(&out);
+    assert_eq!((w,h),(1540,700));
+    assert_eq!(out.parent().unwrap(),p.folder.join("Screenshots"));
+    open(&mut stage,&mut m);
+    stage.click(&mut m,803.,70.);
+    stage.press(&mut m,600.,220.);
+    stage.point(&mut m,653.,270.);
+    stage.release(&mut m);
+    settle(&mut stage,&mut m);
+    keep(&stage,"images-compare");
+    let (w,h,split)=read(&publish(&mut stage,&mut m));
+    assert_eq!((w,h),(720,620));
+    let a=read(files[1].as_ref()).2;
+    let b=read(files[2].as_ref()).2;
+    assert_eq!(&split[0..400],&a[0..400]);
+    assert_eq!(&split[620*4..720*4],&b[620*4..720*4]);
+    open(&mut stage,&mut m);
+    stage.click(&mut m,959.,70.);
+    stage.click(&mut m,135.,296.);
+    stage.click(&mut m,233.,368.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"images-convert");
+    let converted=publish(&mut stage,&mut m);
+    assert_eq!(converted.extension().unwrap(),"jpg");
+    let (w,h,_)=read(&converted);
+    assert_eq!((w,h),(620,720));
+    assert_eq!(std::fs::read_dir(p.folder.join("Screenshots")).unwrap().count(),4);
+    for (f,before) in files[1..].iter().zip(original){assert_eq!(std::fs::read(f).unwrap(),before);}
+}

@@ -6,6 +6,7 @@ pub mod canvas;
 pub mod clips;
 pub mod editor;
 pub mod home;
+pub mod images;
 pub mod library;
 pub mod link;
 pub mod player;
