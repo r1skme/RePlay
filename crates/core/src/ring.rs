@@ -91,7 +91,7 @@ pub struct Packet<'a> {
     pub dts: i64,
     pub data: &'a [u8],
     /// Optional local guide data. Never passed as payload to a media muxer.
-    pub pointer: Option<crate::guide::Point>,
+    pub pointer: Option<crate::guide::Trace>,
 }
 
 const HEAD: usize = 22;
@@ -99,15 +99,16 @@ const MAGIC: &[u8; 8] = b"RePlay\x00\x01";
 pub const EXTENSION: &str = "rpchunk";
 
 fn put(out: &mut Vec<u8>, p: &Packet) {
-    let size = p.data.len() + if p.pointer.is_some() { 5 } else { 0 };
+    let count=p.pointer.map_or(0,|p|p.earlier().len()as u8);
+    let size = p.data.len() + if p.pointer.is_some() { crate::guide::Trace::packed_size(count) } else { 0 };
     out.reserve(HEAD + size);
     out.push(p.stream);
-    out.push(p.key as u8 | (u8::from(p.pointer.is_some()) << 1));
+    out.push(p.key as u8 | (u8::from(p.pointer.is_some()) << 1) | (count<<2));
     out.extend_from_slice(&(size as u32).to_le_bytes());
     out.extend_from_slice(&p.pts.to_le_bytes());
     out.extend_from_slice(&p.dts.to_le_bytes());
     out.extend_from_slice(p.data);
-    if let Some(point) = p.pointer { out.extend_from_slice(&point.bytes()); }
+    if let Some(trace) = p.pointer {trace.pack(out);}
 }
 
 enum Body {
@@ -524,9 +525,10 @@ fn cut(data: &[u8]) -> Option<(Packet<'_>, &[u8])> {
     let body = data.get(HEAD..HEAD + size)?;
     let number = |at: usize| i64::from_le_bytes(head[at..at + 8].try_into().unwrap());
     let (body, pointer) = if head[1] & 2 != 0 {
-        let (payload, tag) = body.split_at(size.checked_sub(5)?);
-        (payload, Some(crate::guide::Point::decode(tag.try_into().ok()?)?))
-    } else { (body, None) };
+        let count=head[1]>>2;
+        let (payload, tag) = body.split_at(size.checked_sub(crate::guide::Trace::packed_size(count))?);
+        (payload, Some(crate::guide::Trace::unpack(count,tag)?))
+    } else if head[1]&!1==0 { (body, None) } else {return None};
     Some((Packet { pointer, stream: head[0], key: head[1] & 1 != 0, pts: number(6), dts: number(14), data: body }, &data[HEAD + size..]))
 }
 
@@ -653,7 +655,7 @@ mod tests {
     fn optional_pointer_round_trips_without_changing_encoded_packets() {
         let mut bytes = Vec::new();
         let plain = Packet { stream:0, key:true, pts:18, dts:18, data:b"frame", pointer:None };
-        let guided = Packet { pointer:Some(crate::guide::Point::at(0.8,0.12,2)), ..plain };
+        let guided = Packet { pointer:Some(crate::guide::Point::at(0.8,0.12,2).into()), ..plain };
         put(&mut bytes, &plain);
         put(&mut bytes, &guided);
         let (a, rest) = cut(&bytes).unwrap();
@@ -663,6 +665,20 @@ mod tests {
         let mut short = rest.to_vec();
         short[2..6].copy_from_slice(&3u32.to_le_bytes());
         assert!(cut(&short).is_none());
+        let mut trace=guided.pointer.unwrap();
+        for age in [62,33,17,7]{
+            assert!(trace.add(age,crate::guide::Point::at(0.7,0.13,0)));
+        }
+        assert!(!trace.add(3,crate::guide::Point::HIDDEN));
+        let sub=Packet{pointer:Some(trace),..plain};
+        let mut bytes=vec![];
+        put(&mut bytes,&sub);
+        assert_eq!(cut(&bytes).unwrap(),(sub,&[][..]));
+        bytes[1]|=0x80;
+        assert!(cut(&bytes).is_none());
+        bytes[1]&=!0x80;
+        bytes[HEAD+plain.data.len()]=0;
+        assert!(cut(&bytes).is_none());
     }
 
 

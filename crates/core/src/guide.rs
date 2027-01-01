@@ -32,6 +32,8 @@ impl Point {
         Self { x: unit(x), y: unit(y), state: VISIBLE | (down & (LEFT | RIGHT)) }
     }
 
+    pub fn same_state(self,other:Self)->bool{self.state==other.state}
+
     pub fn position(self) -> Option<[f32; 2]> {
         (self.state & VISIBLE != 0).then_some([self.x as f32 / 65535., self.y as f32 / 65535.])
     }
@@ -53,6 +55,51 @@ impl Point {
     }
 }
 
+/// Mouse motion and short clicks between video frames. Intermediates stay
+/// in the local ring until the corresponding video packet is actually
+/// saved. Relative times survive encoder latency and replay trimming.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub struct Trace {
+    current:Point,
+    before:[(u16,Point);4],
+    count:u8,
+}
+
+impl From<Point> for Trace{
+    fn from(current:Point)->Self{Self{current,..Self::default()}}
+}
+
+impl Trace {
+    pub const MAX:usize=4;
+    pub fn current(self)->Point{self.current}
+    /// Add the oldest sample first. The current point is always last.
+    pub fn add(&mut self,age_ms:u16,p:Point)->bool{
+        let n=self.count as usize;
+        if n>=Self::MAX || !(1..=1000).contains(&age_ms) || n>0 && self.before[n-1].0<=age_ms{return false}
+        self.before[n]=(age_ms,p);
+        self.count+=1;
+        true
+    }
+    pub fn earlier(&self)->&[(u16,Point)]{&self.before[..self.count as usize]}
+    pub(crate) fn packed_size(n:u8)->usize{5+n as usize*7}
+    pub(crate) fn pack(&self,buffer:&mut Vec<u8>){
+        for &(age,point) in self.earlier(){
+            buffer.extend_from_slice(&age.to_le_bytes());
+            buffer.extend_from_slice(&point.bytes());
+        }
+        buffer.extend_from_slice(&self.current.bytes());
+    }
+    pub(crate) fn unpack(n:u8,bytes:&[u8])->Option<Self>{
+        if n as usize>Self::MAX || bytes.len()!=Self::packed_size(n){return None}
+        let (early,current)=bytes.split_at(n as usize*7);
+        let mut trace=Self::from(Point::decode(current.try_into().ok()?)?);
+        for item in early.chunks_exact(7){
+            if !trace.add(u16::from_le_bytes([item[0],item[1]]),Point::decode(item[2..].try_into().ok()?)?){return None}
+        }
+        Some(trace)
+    }
+}
+
 pub fn sidecar(clip: &Path) -> PathBuf {
     let mut name = clip.as_os_str().to_owned();
     name.push(".replay-cursor");
@@ -70,6 +117,17 @@ pub struct Writer {
 }
 
 impl Writer {
+    /// Exactly the same on-disk format as a frame-only track. Ignore
+    /// anything before the first frame or from the paused interval.
+    pub fn push_trace(&mut self,clip:&Path,micros:i64,trace:Option<Trace>,resume:bool){
+        let Some(trace)=trace else{return};
+        if resume{
+            self.push(clip,micros-1000,Some(Point::HIDDEN));
+        }else{
+            for &(age,point) in trace.earlier(){self.push(clip,micros-1000*age as i64,Some(point));}
+        }
+        self.push(clip,micros,Some(trace.current));
+    }
     pub fn push(&mut self, clip: &Path, micros: i64, point: Option<Point>) {
         let Some(point) = point else { return };
         if self.failed || micros < 0 {
@@ -227,10 +285,20 @@ impl Track {
     }
 
     fn filtered(&self, t: f64, radius: f64, fallback: [f32; 2]) -> [f32; 2] {
+        // Smoothing must not draw a sweep across a cut or across another
+        // window. A hidden interval can be shorter than a filter tap.
+        let time=t*1000.;
+        let mid=self.samples.partition_point(|s|s.ms as f64<=time+0.0001);
+        if mid==0 || self.samples[mid-1].p==Point::HIDDEN{return fallback;}
+        let visible=|s:&Sample|s.p==Point::HIDDEN;
+        let lo=self.samples[..mid].iter().rev().take_while(|s|s.ms as f64>=time-radius*1000.).find(|s|visible(s)).map_or(-1.,|s|s.ms as f64);
+        let hi=self.samples[mid..].iter().take_while(|s|s.ms as f64<=time+radius*1000.).find(|s|visible(s)).map_or(f64::INFINITY,|s|s.ms as f64);
         let mut centre = [0., 0.];
         let mut weight = 0.;
         for k in -4i32..=4 {
-            let Some(at) = self.raw(t + k as f64 * radius / 4.) else { continue };
+            let sample=t+k as f64*radius/4.;
+            if sample*1000.<=lo || sample*1000.>=hi{continue}
+            let Some(at) = self.raw(sample) else { continue };
             let w = (5 - k.abs()) as f32;
             weight += w;
             centre[0] += at[0] * w;
@@ -520,6 +588,32 @@ impl Style {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_short_hidden_interval_stops_smoothing_and_pause_drops_intermediate_clicks(){
+        let a=Point::at(0.05,0.2,0);
+        let b=Point::at(0.95,0.3,0);
+        let mut track=Track::default();
+        track.add(0,a).unwrap();
+        track.add(200,Point::HIDDEN).unwrap();
+        track.add(204,b).unwrap();
+        assert!(track.pointer(0.19,1.).unwrap()[0]<0.051);
+        assert!(track.pointer(0.21,1.).unwrap()[0]>0.949);
+        let path=std::env::temp_dir().join(format!("replay-resume-cursor-{}.mp4",std::process::id()));
+        assert!(!sidecar(&path).exists());
+        drop(std::fs::File::create_new(&path).unwrap());
+        let mut writer=Writer::default();
+        writer.push_trace(&path,0,Some(a.into()),false);
+        let mut trace=Trace::from(b);
+        assert!(trace.add(27,Point::at(0.73,0.44,LEFT)));
+        assert!(!trace.add(40,a));
+        writer.push_trace(&path,100_000,Some(trace),true);
+        writer.finish(0).unwrap();
+        let loaded=Track::read(&path).unwrap();
+        assert!(loaded.clicks().is_empty());
+        assert!(loaded.pointer(0.101,1.).unwrap()[0]>0.949);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(sidecar(&path)).unwrap();
+    }
     #[test]
     fn proposals_respect_trims_manual_zooms_and_short_intervals(){
         let track=mouse();

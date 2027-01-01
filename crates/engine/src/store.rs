@@ -15,7 +15,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub struct Owned {
-    pub pointer: Option<replay_core::guide::Point>,
+    pub pointer: Option<replay_core::guide::Trace>,
     pub stream: u8,
     pub key: bool,
     pub pts: i64,
@@ -449,7 +449,7 @@ fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64
         }
         let m = muxer.as_mut().unwrap();
         if p.stream == 0 {
-            guide.push(&path, s.format.streams[0].micros(p.pts) - m.base, p.pointer);
+            guide.push_trace(&path, s.format.streams[0].micros(p.pts) - m.base, p.pointer,false);
         }
         Ok(m.write(&p)?)
     });
@@ -626,6 +626,7 @@ impl<E: Fn(Event)> Tape<E> {
         let Some(stream) = format.streams.get(p.stream as usize) else { return Ok(()) };
         let t = stream.micros(p.pts);
         let video = stream.is_video();
+        let resume=matches!(self.state,State::WaitsForKey);
         match self.state {
             State::Paused => return Ok(()),
             State::WaitsForKey if video && p.key => {
@@ -655,7 +656,7 @@ impl<E: Fn(Event)> Tape<E> {
         }
         m.write(&Packet { pts: p.pts - cut, dts: p.dts - cut, ..*p })?;
         if video {
-            self.guide.push(path, t - self.cut - m.base, p.pointer);
+            self.guide.push_trace(path, t - self.cut - m.base, p.pointer,resume);
             self.last = self.last.max(t + 1_000_000 * stream.fps.1 as i64 / stream.fps.0.max(1) as i64);
             // Sampling once per GOP leaves the timer at zero for short clips.
             if p.key || p.pts % (stream.fps.0.max(1) as i64 / stream.fps.1.max(1) as i64 / 5).max(1)==0 {

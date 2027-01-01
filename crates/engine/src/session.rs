@@ -100,7 +100,7 @@ fn shrink((w, h): (u32, u32), longest: u32) -> (u32, u32) {
 
 struct Job {
     picture: Frame,
-    pointer: Option<replay_core::guide::Point>,
+    pointer: Option<replay_core::guide::Trace>,
     slot: i64,
 }
 
@@ -289,7 +289,11 @@ impl Film {
             if stop.is_set() {
                 return None;
             }
-            let until = self.pacer.deadline(grace);
+            let mut until = self.pacer.deadline(grace);
+            if let Some(guide)=self.guide.as_mut(){
+                let enabled=!self.live.guide_off.load(Ordering::Relaxed);
+                until=guide.deadline(&self.source.look(),now(),enabled,until);
+            }
             let result = match self.source.wait(self.pacer.earliest(), until, stop) {
                 Ok(Got::New(t)) => match self.pacer.offer(t) {
                     Take::Early if self.source.keeps() => {
@@ -405,20 +409,21 @@ impl Film {
         }
     }
 
-    fn send(&self, picture: Frame, slot: i64) {
+    fn send(&mut self, picture: Frame, slot: i64) {
+        let at=self.pacer.time_of(slot);
         let slot=self.rate.pts(&self.pacer,slot);
         self.stats.total.fetch_add(1, Ordering::Relaxed);
         // Waiting here would only make the next pictures late too.
         let pointer = self.guide.as_ref().map(|g| {
             if self.live.guide_off.load(Ordering::Relaxed) {
-                replay_core::guide::Point::HIDDEN
+                replay_core::guide::Trace::default()
             } else {
-                g.sample(&self.source.look())
+                g.trace(at)
             }
         });
         if let Err(TrySendError::Full(_)) = self.send.try_send(Job { picture, pointer, slot }) {
             self.stats.lost.fetch_add(1, Ordering::Relaxed);
-        }
+        }else if let Some(guide)=self.guide.as_mut(){guide.sent(at);}
     }
 }
 
@@ -427,7 +432,7 @@ fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, sta
     let mut first = true;
     let mut previous_key=0;
     let max_distance=(encoder.wish.fps.0 as f64/encoder.wish.fps.1.max(1) as f64*encoder.wish.gop as f64).round().max(1.) as i64;
-    type Points = std::collections::VecDeque<(i64,replay_core::guide::Point)>;
+    type Points = std::collections::VecDeque<(i64,replay_core::guide::Trace)>;
     let mut pointers = Points::new();
     let mut packets = Vec::with_capacity(4);
     let mut collect = |encoder: &mut VideoEncoder, format: &mut Option<Format>, pointers: &mut Points| {
