@@ -48,6 +48,7 @@ pub enum Msg {
     Quit,
 }
 
+#[derive(Clone)]
 pub struct Save {
     pub ticket: Option<i64>,
     pub seconds: Option<f64>,
@@ -58,6 +59,7 @@ pub struct Save {
     pub audio: Audio,
 }
 
+#[derive(Clone)]
 pub struct Record {
     pub title: String,
     pub output: Output,

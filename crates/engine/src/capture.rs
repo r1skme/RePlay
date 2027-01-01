@@ -23,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindow}
 use windows::core::{Error, Interface, Result, factory};
 
 /// A Windows event that closes itself.
+#[derive(Debug)]
 pub struct Signal(pub HANDLE);
 
 unsafe impl Send for Signal {}
@@ -37,6 +38,9 @@ impl Signal {
         let _ = unsafe { SetEvent(self.0) };
     }
 
+    pub(crate) fn wait_or_stop(&self,stop:&Signal)->bool{
+        unsafe{WaitForMultipleObjects(&[stop.0,self.0],false,INFINITE).0==WAIT_OBJECT_0.0+1}
+    }
     pub fn is_set(&self) -> bool {
         unsafe { WaitForSingleObject(self.0, 0) == WAIT_OBJECT_0 }
     }
@@ -175,7 +179,10 @@ impl Source {
         if options.method==Method::Auto && !options.cursor{
             let first=d.wait(0,now()+SECOND/10,&Signal::new(true)?)?;
             let Got::New(t)=first else{return Err(Error::new(E_NOTIMPL,"desktop cursor status unavailable"))};
-            if !d.pointer_visible{return Err(Error::new(E_NOTIMPL,"no separate desktop pointer"));}
+            // A secondary display with no cursor must not force every
+            // output onto WGC. Recheck on each delivered frame, including
+            // the first frame after the pointer crosses displays.
+            if d.may_have_pointer(){return Err(Error::new(E_NOTIMPL,"no separate desktop pointer"));}
             d.first=Some(t);
         }
         replay_core::log!("Screen capture: duplication{why}");

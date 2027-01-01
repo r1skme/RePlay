@@ -117,6 +117,9 @@ pub enum Target {
     Game,
     /// A certain screen, by its device path.
     Screen(String),
+    /// Independent full-display files. Order determines the file numbers.
+    /// Missing or duplicate devices fail closed, never resolve as Auto.
+    Screens(Vec<String>),
     /// Physical pixels relative to one monitor, never the virtual desktop.
     Region { screen: String, crop: Crop },
     /// One window instance. Titles and paths are not kept in settings.
@@ -127,6 +130,7 @@ impl Target {
     pub fn screen(&self)->Option<&str>{
         match self{
             Self::Region{screen,..}|Self::Screen(screen)=>Some(screen),
+            Self::Screens(ids)=>ids.first().map(String::as_str),
             _=>None
         }
     }

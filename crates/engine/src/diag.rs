@@ -123,7 +123,7 @@ fn settings(c:&Config)->String{
     use replay_core::config::Target;
     let v=&c.video;
     let source=match &v.target{
-        Target::Auto=>"automatic",Target::Screen(_)=>"display",Target::Window(_)=>"window",
+        Target::Auto=>"automatic",Target::Screen(_)=>"display",Target::Screens(_)=>"displays",Target::Window(_)=>"window",
         Target::Region{..}=>"region",Target::Game=>"game",
     };
     let r=&c.replay;

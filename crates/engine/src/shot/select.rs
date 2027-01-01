@@ -42,12 +42,12 @@ pub(super) fn selected(s: &Selection) -> Result<HMONITOR, String> {
     Ok(monitor)
 }
 
-type Busy<'a> = Option<(HMONITOR, &'a std::path::Path)>;
+type Busy<'a> = Option<(&'a [Wanted], &'a std::path::Path)>;
 
 fn snapshot(wanted: Wanted, cursor: bool, active: Busy<'_>) -> Result<Shot, String> {
     if !matches!(wanted, Wanted::Window(_))
         && let Some((monitor, exe)) = active
-        && monitor == wanted.monitor()
+        && monitor.iter().any(|busy|busy.monitor()==wanted.monitor())
     {
         return super::separate::request(exe, wanted, cursor);
     }

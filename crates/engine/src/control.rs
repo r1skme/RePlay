@@ -1,6 +1,7 @@
 //! Decides what is filmed and when. Everything that happens comes here as an `Act`, one after the other.
 
 mod resources;
+mod screens;
 use crate::capture::Wanted;
 use crate::game::{self, Game};
 use crate::gpu::{self, now};
@@ -100,6 +101,7 @@ pub struct Control {
     outside: Outside,
     handle: Handle,
     store: Store,
+    group:screens::Group,
     live: Arc<Live>,
     session: Option<Session>,
     replay: bool,
@@ -157,6 +159,7 @@ impl Control {
             outside,
             handle,
             store,
+            group:Default::default(),
             live,
             session: None,
             replay,
@@ -240,14 +243,16 @@ impl Control {
         self.session = None;
         self.finish_highlight();
         if self.recording {
-            self.store(Msg::StopRecord);
+            self.group.set_recording(false);
+                    self.store(Msg::StopRecord);
         }
+        self.group.stop();
         self.store.stop();
         (self.outside.quit)();
     }
 
     fn store(&self, m: Msg) {
-        let _ = self.store.send.send(m);
+        self.group.send(&self.store,m);
     }
 
     fn act(&mut self, a: Act) {
@@ -303,14 +308,14 @@ impl Control {
                 self.update();
             }
             Act::Screens => {
-                self.display.invalidate();
+                self.display.invalidate();self.group.invalidate();
                 self.last_region=None;
                 self.shot_timer=None;
                 self.alert_until = now() + 6 * SECOND;
                 self.update();
             }
             Act::Sleep(on) => {
-                self.display.invalidate();
+                self.display.invalidate();self.group.invalidate();
                 self.shot_timer=None;
                 if on {self.last_region=None;}
                 self.asleep = on;
@@ -357,6 +362,7 @@ impl Control {
             Target::Auto=>Ok(None),
             Target::Game=>self.game.as_ref().map(|g|Some(Wanted::Window(g.window)))
                 .ok_or_else(||tr("Игра не найдена. Выбран режим «Только игра».","No game found in Game only mode.")),
+            Target::Screens(ids)=>self.group.resolve(ids,&self.handle),
             Target::Screen(id)=>self.display.get(id).map(Some).ok_or_else(disconnected),
             Target::Region{screen,crop}=>{
                 let m=self.display.get(screen).ok_or_else(disconnected)?.monitor();
@@ -398,20 +404,21 @@ impl Control {
     /// Brings everything into the state it should have.
     fn update(&mut self) {
         let t = now();
-        self.plan_ring();
         self.check_session(t);
         let wanted = self.wanted();
+        self.plan_ring();
         if let Some(s) = &self.session
-            && Some(s.wanted) != wanted
+            && (Some(s.wanted) != wanted||self.group.changed(s))
         {
             self.end_session();
         }
         // A closed window will never refer to a new instance. Finalize
         // the existing file instead of continuing to report a running take.
-        if self.recording && !self.asleep && wanted.is_none() && matches!(self.c.video.target,Target::Window(_)|Target::Region{..}) {
+        if self.recording && !self.asleep && wanted.is_none() && matches!(self.c.video.target,Target::Window(_)|Target::Region{..}|Target::Screens(_)|Target::Screen(_)) {
             self.recording=false;
             self.paused=false;
-            self.store(Msg::StopRecord);
+            self.group.set_recording(false);
+                    self.store(Msg::StopRecord);
             self.notice(Mark::Stopped,tr("Источник недоступен","Source unavailable"),self.unavailable,None);
             self.apply_pending();
         }
@@ -421,6 +428,7 @@ impl Control {
         {
             self.begin(w);
         }
+        self.group.sync(self.session.as_ref(),self.replay);
         if self.session.is_none() && self.forget_at == i64::MAX && self.ring.is_some() {
             // Ten minutes are enough to remember that something was worth keeping.
             self.forget_at = t + 600 * SECOND;
@@ -440,10 +448,16 @@ impl Control {
 
     fn plan_ring(&mut self) {
         if !self.replay{self.finish_highlight();}
-        let wanted = self.replay.then(|| store::plan(&self.c, self.bits()));
+        let wanted = self.replay.then(||{
+            let mut settings=store::plan(&self.c,self.bits());
+            let count=self.group.count() as u64;
+            // The quota is for all displays combined.
+            if settings.max_bytes>0{settings.max_bytes=(settings.max_bytes/count).max(1);}
+            settings
+        });
         let key = |s: &Option<Settings>| s.as_ref().map(|s| (s.keep_secs, s.place.clone(), s.max_bytes));
         // With Auto the place depends on the bit rate, which is only known once something is filmed.
-        if key(&self.ring) != key(&wanted) {
+        if std::mem::take(&mut self.group.refresh)||key(&self.ring) != key(&wanted) {
             self.ring = wanted.as_ref().map(|s| Settings { keep_secs: s.keep_secs, place: s.place.clone(), max_bytes: s.max_bytes });
             self.store(Msg::Ring(wanted));
         }
@@ -451,7 +465,7 @@ impl Control {
 
     fn bits(&self) -> i64 {
         let video = match &self.session {
-            Some(s) => s.about.bits,
+            Some(s) => s.displays().map(|(_,about,_)|about.bits).sum(),
             None => match &self.c.video.target {
                 Target::Region{crop,..} if crop.valid_for(crop.display)=>crate::session::preview(&self.c,(crop.area.2,crop.area.3)).1,
                 Target::Window(id)=>crate::capture::window::size(*id).map_or(30_000_000,|size|crate::session::preview(&self.c,size).1),
@@ -461,17 +475,19 @@ impl Control {
                 },
             },
         };
-        video + sound::titles(&self.c.audio).len() as i64 * self.c.audio.kbps as i64 * 1000
+        let count=self.group.count() as i64;
+        let video=if self.session.is_some(){video}else{video*count};
+        video+count*sound::titles(&self.c.audio).len() as i64 * self.c.audio.kbps as i64 * 1000
     }
 
     fn check_session(&mut self, t: i64) {
         let Some(s) = &self.session else { return };
         // A manual take must stay in one file. Its sampler has already
         // slowed down in-place. A more invasive size change may wait.
-        let saturated=s.stats.saturated.load(Relaxed);
+        let saturated=s.displays().any(|(_,_,st)|st.saturated.load(Relaxed));
         match s.ended().or_else(||(saturated && !self.recording && self.easier<5).then_some(End::Slow)) {
             None => {
-                let actual=s.stats.sampling.load(Relaxed);
+                let actual=s.displays().map(|(_,_,st)|st.sampling.load(Relaxed)).min().unwrap_or(s.about.fps);
                 if actual<s.about.fps && !self.slow_told{
                     self.slow_told=true;
                     let text=if i18n::is_russian(){
@@ -538,10 +554,10 @@ impl Control {
             c.video.method = Method::Duplication;
         }
         let game = self.game.as_ref().map(|g| g.name.clone()).unwrap_or_default();
-        match Session::start(&c, w, &game, self.easier, self.store.send.clone(), self.live.clone()) {
+        match Session::start_many(&c,self.group.outputs(w,&self.store),&game,self.easier,self.live.clone()) {
             Ok(s) => {
                 self.problem.clear();
-                if s.about.note == Some(Note::Software) && self.failures == 0 && !self.slow_told {
+                if s.displays().any(|(_,a,_)|a.note == Some(Note::Software)) && self.failures == 0 && !self.slow_told {
                     self.slow_told = true;
                     let text = tr("Видеокарта не кодирует видео, работает процессор", "The graphics card can't encode, so the CPU does");
                     self.notice(Mark::Info, tr("Запись без видеокарты", "Recording without the graphics card"), text, None);
@@ -581,13 +597,20 @@ impl Control {
         }
     }
 
-    fn save(&mut self, seconds: Option<f64>, title: String,ticket:Option<i64>) {
+    fn save_request(&self, seconds: Option<f64>, title:String,ticket:Option<i64>)->Save {
         let mut output = self.c.output.clone();
         // The folder is that of the game, whatever this one clip is called.
         if std::mem::take(&mut output.by_game) {
             output.folder = output.folder.join(files::clean(&self.title()));
         }
-        self.store(Msg::Save(Save { ticket,seconds: Some(seconds.unwrap_or(self.c.replay.seconds as f64)), at: now(), title, output, audio: self.c.audio.clone() }));
+        Save { ticket,seconds: Some(seconds.unwrap_or(self.c.replay.seconds as f64)), at: now(), title, output, audio: self.c.audio.clone() }
+    }
+    fn save(&mut self, seconds: Option<f64>, title: String,ticket:Option<i64>) {
+        if let Some(t)=ticket{self.group.checkpoint(t);}
+        self.store(Msg::Save(self.save_request(seconds,title,ticket)));
+    }
+    fn record_request(&self)->Record{
+        Record { title:self.title(),output:self.c.output.clone(),audio:self.c.audio.clone(),lead_in:if self.replay{self.c.replay.lead_in as f64}else{0.} }
     }
 
     fn command(&mut self, c: Command) -> Answer {
@@ -616,6 +639,7 @@ impl Control {
                     self.save(Some(self.c.buffer_seconds() as f64),self.title(),Some(ticket));
                 }
             }
+            Command::Display{id,action}=>return self.display_action(id,action),
             Command::Record => {
                 if self.recording {
                     self.recording = false;
@@ -624,6 +648,7 @@ impl Control {
                         // Lets the encoder finish its last pictures.
                         self.end_session();
                     }
+                    self.group.set_recording(false);
                     self.store(Msg::StopRecord);
                     self.apply_pending();
                     self.tone(Tone::Stop);
@@ -632,13 +657,16 @@ impl Control {
                     if let Err(why)=self.fixed_source(false){return failed(why);}
                     self.recording = true;
                     self.next_try = 0;
-                    let lead_in = if self.replay { self.c.replay.lead_in as f64 } else { 0.0 };
-                    self.store(Msg::Record(Record { title: self.title(), output: self.c.output.clone(), audio: self.c.audio.clone(), lead_in }));
+                    self.group.set_recording(true);
+                    let request=self.record_request();
+                    let lead_in=request.lead_in;
+                    self.store(Msg::Record(request));
                     if lead_in<=0. && let Some(session)=&self.session { session.keyframe(); }
                     self.update();
                     if self.session.is_none() {
                         self.recording = false;
-                        self.store(Msg::StopRecord);
+                        self.group.set_recording(false);
+                    self.store(Msg::StopRecord);
                         return Answer::Failed { why: if self.problem.is_empty() { tr("Запись не началась", "Recording did not start").into() } else { self.problem.clone() } };
                     }
                     self.tone(Tone::Start);
@@ -650,7 +678,9 @@ impl Control {
                     return failed(tr("Запись не идёт", "Nothing is being recorded"));
                 }
                 self.paused = !self.paused;
+                self.group.pause(self.paused);
                 self.store(Msg::Pause(self.paused));
+                self.group.sync(self.session.as_ref(),self.replay);
                 if !self.paused && let Some(session)=&self.session {session.keyframe();}
                 self.tone(if self.paused { Tone::Stop } else { Tone::Start });
                 let (mark, text) = if self.paused { (Mark::Stopped, tr("Запись на паузе", "Recording paused")) } else { (Mark::Recording, tr("Запись продолжается", "Recording goes on")) };
@@ -753,9 +783,10 @@ impl Control {
         self.shot_timer=None;
         self.unavailable="";
         self.ring=None;
-        self.display.invalidate();
+        self.display.invalidate();self.group.invalidate();
         self.problem.clear();
         self.store(Msg::SourceChanged);
+        self.group=Default::default();
     }
 
     fn apply_pending(&mut self) {
@@ -807,14 +838,16 @@ impl Control {
         }else{None};
         let (c,title,frame,handle)=(self.c.clone(),self.title(),self.outside.frame,self.handle.clone());
         let previous=self.last_region;
-        let active=self.session.as_ref().filter(|s|s.stats.source().0=="DXGI")
-            .and_then(|s| self.outside.capture_exe.clone().map(|exe|(s.wanted,exe)));
+        let active=self.session.as_ref().and_then(|session|{
+            let busy:Vec<_>=session.displays().filter(|(_,_,stats)|stats.source().0=="DXGI").map(|(w,_,_)|w).collect();
+            self.outside.capture_exe.clone().map(|exe|(busy,exe))
+        });
         let guard=self.shot_workers.clone();
         std::thread::Builder::new().name("shot".into()).spawn(move||{
             let _limit=guard;
             crate::keep_com();
             let fail=|why:String| handle.tell(Act::Store(Event::Failed{what:tr("Скриншот не получился","No screenshot"),why}));
-            let (mut s,origin)=match shot::capture_on(mode,target,previous,c.shots.cursor,active.as_ref().map(|(w,p)|(w.monitor(),p.as_path()))){
+            let (mut s,origin)=match shot::capture_on(mode,target,previous,c.shots.cursor,active.as_ref().map(|(w,p)|(w.as_slice(),p.as_path()))){
                 Ok(answer)=>answer,
                 Err(why)=>return fail(why),
             };
@@ -847,7 +880,7 @@ impl Control {
 
     fn event(&mut self, e: Event) {
         match e {
-            Event::Checkpoint(ticket,why)=>self.checkpoint=Some((ticket,why)),
+            Event::Checkpoint(ticket,why)=>if let Some(done)=self.group.complete(ticket,why){self.checkpoint=Some(done)},
             Event::Recoverable(seconds)=>self.recoverable+=seconds,
             Event::Saved { path, seconds, bytes } => {
                 self.clips += 1;
@@ -874,6 +907,8 @@ impl Control {
                 if self.recording && what == tr("Запись остановлена", "Recording stopped") {
                     self.recording = false;
                     self.paused = false;
+                    self.group.set_recording(false);
+                    self.store(Msg::StopRecord);
                     self.apply_pending();
                 }
                 self.trouble(what, &why);
@@ -1011,6 +1046,7 @@ impl Control {
             s.lost = x.stats.lost.load(Relaxed);
             s.total = x.stats.total.load(Relaxed);
         }
+        self.display_status(&mut s);
         let (busy, memory) = crate::usage();
         let t = now();
         if t - self.usage.0 > SECOND / 2 {

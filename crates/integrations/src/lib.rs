@@ -302,7 +302,12 @@ impl Shared {
             "/v1/mic" => Command::Mic,
             _ => return (404, r#"{"error":"unknown command"}"#.into()),
         };
-        let answer = self.recorder.ask(command);
+        let mut answer = self.recorder.ask(command);
+        if let Answer::Status(status)=&mut answer{
+            // Device paths are for the local UI. Connected apps only
+            // need the number that appears in the recording filenames.
+            for (n,display) in status.displays.iter_mut().enumerate(){display.id=(n+1).to_string();}
+        }
         let status = if matches!(answer, Answer::Failed { .. }) { 409 } else { 200 };
         (status, serde_json::to_string(&answer).unwrap_or_default())
     }

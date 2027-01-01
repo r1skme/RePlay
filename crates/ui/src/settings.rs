@@ -328,7 +328,7 @@ impl Settings {
         {
             targets.push((target.clone(), tr("Отключённый экран", "A screen that is not connected").into()));
         }
-        if matches!(target,Target::Window(_)|Target::Region{..}){targets.push((target.clone(),s.source_name(&target)));}
+        if matches!(target,Target::Window(_)|Target::Region{..}|Target::Screens(_)){targets.push((target.clone(),s.source_name(&target)));}
         let note = match target {
             Target::Window(_)=>tr("После закрытия окна выберите новое. Звук настраивается отдельно.","Choose another window if this one closes. Set audio separately."),
             Target::Region{..}=>tr("Попадёт всё видимое в рамке. Звук настраивается отдельно.","Includes everything visible in the rectangle. Set audio separately."),

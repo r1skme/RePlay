@@ -63,6 +63,7 @@ impl Shared {
         match next {
             Target::Game => tr("Только окно игры", "Game window only").into(),
             Target::Auto => tr("Весь экран · авто", "Full screen · auto").into(),
+            Target::Screens(ids)=>format!("{} · {}",tr("Отдельные экраны","Separate displays"),ids.len()),
             Target::Screen(id) => self
                 .link
                 .seen

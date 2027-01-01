@@ -49,6 +49,9 @@ pub enum Command {
     KeepBeforeSwitch { ticket: i64 },
     Record,
     Pause,
+    /// The persistent id, never the enumeration index. Stale buttons must
+    /// not control a different output if a display is reconnected.
+    Display { id:String, action:DisplayAction },
     Replay,
     Marker { text: Option<String> },
     Shot { region: bool },
@@ -82,6 +85,7 @@ pub enum Answer {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 #[serde(default)]
 pub struct Status {
+    pub displays:Vec<DisplayStatus>,
     pub replay: bool,
     /// Replay is on but waits for its source.
     pub waiting: bool,
@@ -136,6 +140,30 @@ pub struct Status {
     pub checkpoint: Option<(i64, Option<String>)>,
     pub can_repeat: bool,
     pub capture_in_ms: u32,
+}
+
+#[derive(Serialize,Deserialize,Clone,Copy,PartialEq,Eq,Debug)]
+#[serde(rename_all="snake_case")]
+pub enum DisplayAction { Start, Finish, Pause, Resume, Save }
+#[derive(Serialize,Deserialize,Clone,Default,PartialEq,Debug)]
+#[serde(default)]
+pub struct DisplayStatus {
+    pub id:String,
+    pub recording:bool,
+    pub paused:bool,
+    pub recorded_secs:f64,
+    pub recorded_bytes:u64,
+    pub held_secs:f64,
+    pub held_bytes:u64,
+    pub width:u32,
+    pub height:u32,
+    pub fps:u32,
+    pub encoder:String,
+    pub source:String,
+    pub lost:u64,
+    pub repeated:u64,
+    pub total:u64,
+    pub mbps:f32,
 }
 
 #[derive(Serialize,Deserialize,Clone,Copy,Default,PartialEq,Eq,Debug)]

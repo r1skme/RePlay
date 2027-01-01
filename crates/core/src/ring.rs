@@ -146,6 +146,7 @@ pub enum Place {
     Disk(PathBuf),
 }
 
+#[derive(Clone)]
 pub struct Settings {
     pub keep_secs: u32,
     pub place: Place,
@@ -159,7 +160,11 @@ const WRITE_AT: usize = 1 << 20;
 /// A quiet screen makes little data. A crash still must not cost more than these microseconds.
 const WRITE_AFTER: i64 = 2_000_000;
 
+// Parallel displays can share both the process and exact start timestamp.
+// Sorting by this id keeps every recovered take contiguous on disk.
+static NEXT_RING:std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1);
 pub struct Ring {
+    id:u32,
     settings: Settings,
     format: Option<Arc<Format>>,
     session: u32,
@@ -193,7 +198,7 @@ impl Ring {
         if let Place::Disk(folder) = &settings.place {
             std::fs::create_dir_all(folder)?;
         }
-        Ok(Ring { settings, format: None, session: 0, done: VecDeque::new(), open: None, sealed_bytes: 0, sealed_micros:0,rotate:false,usual: 1 << 20, counter: 0 })
+        Ok(Ring { id:NEXT_RING.fetch_add(1,Ordering::Relaxed), settings, format: None, session: 0, done: VecDeque::new(), open: None, sealed_bytes: 0, sealed_micros:0,rotate:false,usual: 1 << 20, counter: 0 })
     }
 
     /// Existing chunks own their storage. Switch only at the next keyframe,
@@ -250,7 +255,7 @@ impl Ring {
                 // Never truncate an older live snapshot or a recoverable file.
                 let (file,path)=loop{
                     self.counter=self.counter.checked_add(1).ok_or(io::ErrorKind::InvalidData)?;
-                    let path=folder.join(format!("{:013}-{}-{:06}.{EXTENSION}",format.began.max(0),std::process::id(),self.counter));
+                    let path=folder.join(format!("{:013}-{}-{:08X}-{:06}.{EXTENSION}",format.began.max(0),std::process::id(),self.id,self.counter));
                     match OpenOptions::new().read(true).write(true).create_new(true).share_mode(1).open(&path){
                         Ok(file)=>break (file,path),
                         Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>continue,

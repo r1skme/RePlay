@@ -19,7 +19,9 @@ use std::thread::JoinHandle;
 pub struct Stats {
     /// Single snapshot, even if a mode change coincides with a status request.
     display: AtomicU64,
-    force_keyframe: AtomicBool,
+    force_keyframe: AtomicU64,
+    idle:AtomicBool,
+    wake:Option<Signal>,
     pub sampling: AtomicU32,
     pub saturated: AtomicBool,
     pub fresh: AtomicU64,
@@ -34,6 +36,10 @@ pub struct Stats {
 }
 
 impl Stats {
+    pub(crate) fn idle(&self)->bool{self.idle.load(Ordering::Acquire)}
+    pub(crate) fn rest(&self,on:bool){
+        if let Some(event)=&self.wake && self.idle.swap(on,Ordering::AcqRel)&&!on{event.set();}
+    }
     fn refresh(&self,source:&Source){
         let (w,h)=source.size();
         let code=u64::from(source.name()=="DXGI")<<63 | (w as u64)<<32 | h as u64;
@@ -80,7 +86,30 @@ pub enum Note {
     OtherCodec,
 }
 
+/// A display has its own device, converter, encoder and file sink. The
+/// group only shares the clock, audio mixer, and lifetime of the capture.
+pub(crate) struct DisplayStream {
+    pub wanted:Wanted,
+    pub about:About,
+    pub stats:Arc<Stats>,
+}
+
+struct Prepared {
+    wanted:Wanted,
+    options:Options,
+    gpu:Gpu,
+    source:Source,
+    converter:Converter,
+    encoder:VideoEncoder,
+    output:Sender<Msg>,
+    about:About,
+    stats:Arc<Stats>,
+    hz:u32,
+}
+
 pub struct Session {
+    pub(crate) other:Vec<DisplayStream>,
+    origin:i64,
     stop: Arc<Signal>,
     threads: Vec<JoinHandle<()>>,
     pub about: About,
@@ -121,9 +150,8 @@ struct Job {
     slot: i64,
 }
 
-impl Session {
-    /// `faster` makes the encoder work less per picture, after it was too slow.
-    pub fn start(c: &Config, wanted: Wanted, game: &str, faster: u32, store: Sender<Msg>, live: Arc<Live>) -> Result<Self, String> {
+impl Prepared{
+    fn open(c:&Config,wanted:Wanted,faster:u32,output:Sender<Msg>)->Result<Self,String>{
         let _coordinates=crate::gpu::physical_pixels();
         let text = |step: &'static str| move |e: windows::core::Error| format!("{step}: {} ({:#010x})", e.message(), e.code().0);
         let gpu = Gpu::open(wanted.monitor()).map_err(text("Direct3D"))?;
@@ -181,10 +209,6 @@ impl Session {
         let size = (wish.width, wish.height);
         let converter = Converter::new(&gpu, size, v.fit == Fit::Stretch, encoder.ten_bit(), hdr, !encoder.hardware).map_err(text("shaders"))?;
 
-        let titles = sound::titles(&c.audio);
-        let sounds: Vec<SoundEncoder> = titles.iter().map(|_| SoundEncoder::open(c.audio.codec, c.audio.kbps, 0)).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
-        let streams = sounds.iter().zip(&titles).map(|(s, t)| s.stream(t)).collect::<Vec<_>>();
-
         let about = About {
             source: source.name().into(),
 
@@ -197,21 +221,50 @@ impl Session {
             bits: wish.limit(encoder.codec),
             note,
         };
-        log!("Recording {}x{} at {} FPS with {} on {} ({}), {} sound tracks", size.0, size.1, v.fps, about.encoder, about.card, about.source, titles.len());
-
-        let _ = store.send(Msg::Start);
-        let stop = Arc::new(Signal::new(true).map_err(text("event"))?);
-        let stats = Arc::new(Stats::default());
+        let stats=Arc::new(Stats{wake:matches!(&c.video.target,replay_core::config::Target::Screens(_))
+            .then(||Signal::new(false)).transpose().map_err(text("wake"))?,..Default::default()});
         stats.refresh(&source);
         stats.sampling.store(v.fps,Ordering::Relaxed);
         let hz=crate::gpu::info(wanted.monitor()).map_or(0,|(_,name,_)|crate::gpu::refresh_of(&name));
-        let end = Arc::new(Mutex::new(None));
-        let start = now();
-        let began = files::unix_ms();
-        // A short hiccup of the encoder may not cost pictures, but every one waiting here takes memory of the card.
-        let (send, receive) = sync_channel((v.fps as usize / 20).clamp(8, 24));
-        let mut threads = Vec::new();
+        Ok(Self{wanted,options,gpu,source,converter,encoder,output,about,stats,hz})
+    }
+}
 
+pub(crate) fn display_title(n:usize,title:&str)->String{
+    let name=replay_core::tr("Экран","Screen");
+    let tag=format!("{name} {}",n+1);
+    if title.is_empty(){tag}else{format!("{tag} - {title}")}
+}
+
+impl Session {
+    /// `faster` makes the encoder work less per picture, after it was too slow.
+    pub fn start(c: &Config, wanted: Wanted, game: &str, faster: u32, store: Sender<Msg>, live: Arc<Live>) -> Result<Self, String> {
+        Self::start_many(c,vec![(wanted,store)],game,faster,live)
+    }
+    pub(crate) fn start_many(c:&Config,outputs:Vec<(Wanted,Sender<Msg>)>,game:&str,faster:u32,live:Arc<Live>)->Result<Self,String>{
+        let _coordinates=crate::gpu::physical_pixels();
+        let v=&c.video;
+        let count=outputs.len();
+        let mut prepared=Vec::with_capacity(count);
+        // Open every device before committing any frames. Never fall back to
+        // combining the virtual desktop or to recording a different screen.
+        for (n,(wanted,output)) in outputs.into_iter().enumerate(){
+            let item=Prepared::open(c,wanted,faster,output)
+                .map_err(|e|if count>1{display_title(n,&e)}else{e})?;
+            prepared.push(item);
+        }
+        let first=prepared.first().ok_or_else(||replay_core::tr("Экран не выбран","Select a display").to_owned())?;
+        let titles = sound::titles(&c.audio);
+        let sounds: Vec<SoundEncoder> = titles.iter().map(|_| SoundEncoder::open(c.audio.codec, c.audio.kbps, 0)).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        let streams = sounds.iter().zip(&titles).map(|(s, t)| s.stream(t)).collect::<Vec<_>>();
+
+        let writers=prepared.iter().map(|p|p.output.clone()).collect::<Vec<_>>();
+        let mut session=Session{
+            wanted:first.wanted,stats:first.stats.clone(),about:first.about.clone(),
+            other:prepared.iter().skip(1).map(|p|DisplayStream{wanted:p.wanted,stats:p.stats.clone(),about:p.about.clone()}).collect(),
+            stop:Arc::new(Signal::new(true).map_err(|e|e.message())?),
+            end:Arc::new(Mutex::new(None)),threads:vec![],origin:0,
+        };
         let finish = |end: &Arc<Mutex<Option<End>>>, stop: &Arc<Signal>| {
             let (end, stop) = (end.clone(), stop.clone());
             move |why: End| {
@@ -219,10 +272,25 @@ impl Session {
                 stop.set();
             }
         };
+        for prepared in &prepared{
+        log!("Recording {}x{} at {} FPS with {} on {} ({}), {} sound tracks", prepared.about.width, prepared.about.height, v.fps, prepared.about.encoder, prepared.about.card, prepared.about.source, titles.len());
+
+            let _=prepared.output.send(Msg::Start);
+        }
+        let start=now();
+        session.origin=start;
+        let began=files::unix_ms();
+        for (n,p) in prepared.into_iter().enumerate(){
+            let Prepared{wanted,options,gpu,source,converter,encoder,output,stats,hz,about}=p;
+            let size=(about.width,about.height);
+            let game=if count>1{display_title(n,game)}else{game.to_owned()};
+            let format=Format{streams:streams.clone(),began,game};
+        // A short hiccup of the encoder may not cost pictures, but every one waiting here takes memory of the card.
+        let (send, receive) = sync_channel((v.fps as usize / 20).clamp(8, 24));
         let guide = v.guide.then(|| crate::cursor::Guide::new(wanted,size,v.fit == Fit::Stretch));
         let film = Film { rate:rate::Rate::new(start,v.fps,hz), live:live.clone(),guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
-        let (s, done) = (stop.clone(), finish(&end, &stop));
-        threads.push(spawn("film", move || {
+        let (s, done) = (session.stop.clone(), finish(&session.end, &session.stop));
+        session.threads.push(spawn("film", move || {
             let _coordinates=crate::gpu::physical_pixels();
             let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
             let _class = crate::task_class("Capture");
@@ -230,31 +298,47 @@ impl Session {
                 done(why);
             }
         })?);
-        let (s, done, st, game) = (store.clone(), finish(&end, &stop), stats.clone(), game.to_string());
-        threads.push(spawn("encode", move || {
+        let (s, done, st) = (output, finish(&session.end, &session.stop), stats);
+        session.threads.push(spawn("encode", move || {
             let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
             let _class = crate::task_class("Capture");
-            let format = Format { streams, began, game };
+
             if let Err(e) = encode(encoder, receive, format, start, &s, &st) {
                 done(End::Failed(e.to_string()));
             }
         })?);
+        }
         if !sounds.is_empty() {
-            let (s, audio) = (stop.clone(), c.audio.clone());
+            let (s, audio) = (session.stop.clone(), c.audio.clone());
             let selected=match c.video.target {replay_core::config::Target::Window(id)=>Some(id),_=>None};
-            threads.push(spawn("sound", move || {
+            session.threads.push(spawn("sound", move || {
+                // Capture and encode audio once, even with several monitors.
                 sound::run(&audio, selected,sounds, start, &s, &live, |n, p| {
-                    let _ = store.send(Msg::Packet(Owned { pointer: None, stream: n as u8 + 1, key: true, pts: p.pts, dts: p.dts, data: p.data.to_vec() }));
+                    for store in &writers{
+                        let _ = store.send(Msg::Packet(Owned { pointer: None, stream: n as u8 + 1, key: true, pts: p.pts, dts: p.dts, data: p.data.to_vec() }));
+                    }
                 });
             })?);
         }
-        Ok(Session { stop, threads, about, stats, wanted, end })
+        Ok(session)
     }
 
-    /// Give the next recording a decodable start without waiting for the
-    /// regular GOP boundary. Also used immediately after unpausing.
+    pub(crate) fn displays(&self)->impl Iterator<Item=(Wanted,&About,&Stats)> {
+        std::iter::once((self.wanted,&self.about,self.stats.as_ref()))
+            .chain(self.other.iter().map(|p|(p.wanted,&p.about,p.stats.as_ref())))
+    }
+
+    /// Force every output on the same source PTS, even if one encoder is
+    /// several frames behind another one when a hotkey is pressed.
     pub fn keyframe(&self) {
-        self.stats.force_keyframe.store(true, Ordering::Release);
+        let slot=self.boundary();
+        for (_,_,stats) in self.displays(){stats.force_keyframe.store(slot,Ordering::Release);}
+    }
+    fn boundary(&self)->u64{
+        if self.other.is_empty(){1}else{((now()-self.origin).max(0)as u64*self.about.fps as u64).div_ceil(SECOND as u64)+1}
+    }
+    pub(crate) fn keyframe_at(&self,n:usize){
+        if let Some((_,_,stats))=self.displays().nth(n){stats.force_keyframe.store(self.boundary(),Ordering::Release);}
     }
 
     pub fn ended(&self) -> Option<End> {
@@ -306,6 +390,28 @@ impl Film {
         loop {
             if stop.is_set() {
                 return None;
+            }
+            if self.stats.idle() && let Some(wake)=&self.stats.wake{
+                // A stopped output without a replay doesn't keep duplicating
+                // the monitor. Give its surface back to Windows while idle.
+                drop(self.source);
+                self.last=None;
+                self.pending=false;
+                if let Some(guide)=self.guide.as_mut(){guide.discard_samples();}
+                self.stats.mbits.store(0,Ordering::Relaxed);
+                self.stats.rate.store(0,Ordering::Relaxed);
+                while self.stats.idle(){
+                    if !wake.wait_or_stop(stop){return None;}
+                }
+                if stop.is_set(){return None;}
+                self.source=match Source::open(&self.gpu,self.wanted,&self.options){
+                    Ok(s)=>s,
+                    Err(e)=>return Some(End::Failed(e.message()))
+                };
+                self.stats.refresh(&self.source);
+                self.pacer.resume_at(now());
+                self.stats.force_keyframe.store(1,Ordering::Release);
+                second=now()+SECOND;
             }
             let mut until = self.pacer.deadline(grace);
             if let Some(guide)=self.guide.as_mut(){
@@ -473,7 +579,9 @@ fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, sta
     };
     for job in receive {
         // Sparse or rate-limited frames keep seeking intervals short as well.
-        let key = stats.force_keyframe.swap(false, Ordering::AcqRel) || first || job.slot-previous_key>=max_distance;
+        let at=stats.force_keyframe.load(Ordering::Acquire);
+        let force=at!=0 && job.slot as u64+1>=at && stats.force_keyframe.compare_exchange(at,0,Ordering::AcqRel,Ordering::Relaxed).is_ok();
+        let key = force || first || job.slot-previous_key>=max_distance;
         if key {previous_key=job.slot;}
         match encoder.send(&job.picture, job.slot, key) {
             Ok(()) => {}

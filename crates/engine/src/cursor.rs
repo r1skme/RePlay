@@ -92,6 +92,7 @@ impl Guide {
         Self { readings:Readings::default(),target, origin, size, stretch }
     }
 
+    pub fn discard_samples(&mut self){self.readings=Readings::default();}
     pub fn deadline(&mut self,look:&Look,now:i64,enabled:bool,frame:i64)->i64{
         if !enabled{
             if self.readings.due!=0{self.readings=Readings::default();}

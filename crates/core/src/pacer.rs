@@ -54,6 +54,14 @@ impl Pacer {
         t - self.time_of(self.next) > LONGEST
     }
 
+    /// Resume a previously unused output on the original clock without
+    /// synthesizing the intervening frames or treating them as lost.
+    pub fn resume_at(&mut self,t:i64){
+        self.next=self.next.max(self.place(t).ceil() as i64);
+        self.spacing=1.;
+        self.last=None;
+    }
+
     pub fn offer(&mut self, t: i64) -> Take {
         if let Some(last) = self.last {
             let step = self.place(t) - self.place(last);
@@ -175,5 +183,15 @@ mod tests {
     fn fractional_rates_stay_exact_for_a_day() {
         let p = Pacer::new(60000, 1001, 5);
         assert_eq!(p.time_of(60000 * 24), 5 + 1001 * 24 * SECOND);
+    }
+
+    #[test]
+    fn waking_up_an_idle_display_keeps_the_shared_clock(){
+        let mut p=Pacer::new(120,1,1000);
+        assert_eq!(p.offer(1000),Take::Slot{slot:0,missing:0});
+        p.resume_at(1000+SECOND*23+SECOND/4);
+        assert_eq!(p.offer(1000+SECOND*23+SECOND/4),Take::Slot{slot:2790,missing:0});
+        p.resume_at(1000);
+        assert_eq!(p.offer(p.time_of(2791)),Take::Slot{slot:2791,missing:0});
     }
 }
