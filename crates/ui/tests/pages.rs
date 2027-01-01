@@ -33,7 +33,7 @@ fn the_first_page_and_the_library() {
     m.s.rivals.clear();
 
     // Choose two, open the menu of one.
-    stage.click(&mut m, 170.0, 22.0);
+    stage.click(&mut m, 253.0, 22.0);
     assert_eq!(m.page, Page::Clips);
     settle(&mut stage, &mut m);
     until(&mut stage, &mut m, "the thumbnails", |m| m.s.thumbs.are_quiet());

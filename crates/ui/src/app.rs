@@ -106,6 +106,7 @@ pub struct Main {
     pub page: Page,
     saved: Config,
     clips: Clips,
+    home:home::Home,
     pub editor: Editor,
     pub settings: Settings,
     seen_clips: u32,
@@ -139,7 +140,7 @@ impl Main {
         if c.updates && crate::updates::is_possible() {
             s.aside(crate::updates::check, |s, n| s.news = n);
         }
-        Main { editor: Editor::new(waker), s, page: Page::Home, saved: c, clips: Clips::default(), settings: Settings::default(), seen_clips: 0, changed: None }
+        Main { editor: Editor::new(waker), s, page: Page::Home, saved: c, home:home::Home::default(), clips: Clips::default(), settings: Settings::default(), seen_clips: 0, changed: None }
     }
 
     pub fn wants_a_key(&self) -> bool {
@@ -195,9 +196,11 @@ impl Main {
 
     fn bar(&mut self, ui: &mut Ui) {
         let t = ui.t;
-        ui.c.logo((24.0, BAR / 2.0), 9.5, t.text, t.accent);
-        let mut x = 48.0;
-        let tabs = [(Page::Home, tr("Главная", "Home")), (Page::Clips, tr("Клипы", "Clips")), (Page::Editor, tr("Монтаж", "Editor")), (Page::Settings, tr("Настройки", "Settings"))];
+        ui.c.logo((26.,BAR/2.),10.,t.accent,t.text);
+        ui.text(rect(45.,0.,75.,BAR),"RePlay",Style::Heading,t.text);
+        ui.c.hair(114.,13.,0.,18.,t.line);
+        let mut x=126.;
+        let tabs = [(Page::Home, tr("Главная", "Home")), (Page::Clips, tr("Библиотека", "Library")), (Page::Editor, tr("Монтаж", "Editor")), (Page::Settings, tr("Настройки", "Settings"))];
         for (n, (page, name)) in tabs.into_iter().enumerate() {
             let w = ui.c.measure(name, Style::Strong) + 28.0;
             let r = rect(x, 0.0, w, BAR);
@@ -422,7 +425,7 @@ impl App for Main {
         self.bar(ui);
         let r = rect(0.0, BAR + 1.0, area.w, area.h - BAR - 1.0);
         match self.page {
-            Page::Home => home::page(ui, &mut self.s, r),
+            Page::Home => self.home.page(ui, &mut self.s, r),
             Page::Clips => self.clips.page(ui, &mut self.s, r),
             Page::Editor => self.editor.page(ui, &mut self.s, r),
             Page::Settings => self.settings.page(ui, &mut self.s, r),

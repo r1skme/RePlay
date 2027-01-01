@@ -791,15 +791,23 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
         }
     }
 
-    f.heading(tr("Лишние рекордеры", "Recorders you don't need"));
-    if s.rivals.is_empty() {
-        f.remark(tr("Других рекордеров не видно, кадры никто не отнимает дважды.", "No other recorder is there, so nobody takes frames twice."), f.ui.t.muted);
-    } else if f.button(id("rivals", 0), &s.rivals.join(", "), tr("Вместе с RePlay они снимают игру второй раз.", "Together with RePlay they film the game a second time."), tr("Закрыть", "Close")) {
-        let names = std::mem::take(&mut s.rivals);
-        s.aside(move || replay_engine::game::close_recorders(&names), |_, _| {});
+    f.heading(tr("Другие программы записи","Other capture apps"));
+    let names=if s.rivals.is_empty(){tr("Другие программы не обнаружены","No other recorder detected").to_string()}else{s.rivals.join(", ")};
+    if f.button(id("rivals",0),&names,tr("Если FPS снизился, проверьте, не включена ли запись в двух местах.","If your frame rate drops, check for simultaneous recordings."),tr("Проверить","Check again")){
+        s.aside(|| (replay_engine::game::recorders(), replay_engine::game::has_nvidia_overlay()),|s,(r,n)|{s.rivals=r;s.nvidia=n;});
+    }
+    if s.rivals.iter().any(|v|*v!="Xbox Game Bar") && f.button(id("close other",0),tr("Закрыть другие рекордеры","Close other recorders"),tr("Настройки Windows и Xbox останутся прежними.","Windows and Xbox settings will stay unchanged."),tr("Выбрать…","Review…")){
+        let names=s.rivals.iter().copied().filter(|v|*v!="Xbox Game Bar").collect::<Vec<_>>();
+        let apps=names.join(", ");
+        s.dialog=Some(crate::app::Dialog::Ask{
+            title:tr("Закрыть другие программы?","Close other applications?").into(),
+            text:if i18n::is_russian(){format!("Программы {apps} получат запрос на закрытие. Сначала сохраните открытые записи.")}else{format!("RePlay will ask {apps} to close. Save any open recordings first.")},
+            danger:true,button:tr("Закрыть","Close apps").into(),
+            act:Some(Box::new(move|s|s.aside(move||replay_engine::game::close_recorders(&names),|s,_|s.rivals.clear()))),
+        });
     }
     if s.nvidia {
-        f.remark(tr("Работает оверлей NVIDIA. Если в нём включён мгновенный повтор, выключите его: Alt+Z, «Мгновенный повтор».", "The NVIDIA overlay is running. If its Instant Replay is on, turn it off: Alt+Z, «Instant Replay»."), f.ui.t.muted);
+        f.remark(tr("Оверлей NVIDIA активен. Статус мгновенного повтора можно проверить через Alt+Z.", "The NVIDIA overlay is running. Press Alt+Z to check Instant Replay."), f.ui.t.muted);
     }
 
     f.heading(tr("Если что-то не так", "If something is wrong"));

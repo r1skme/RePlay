@@ -248,10 +248,7 @@ mod xbox {
         value(w!("HistoricalCaptureEnabled")) == Some(1) && value(w!("AppCaptureEnabled")) != Some(0)
     }
 
-    /// The same as the switch "Record in the background while I'm playing a game" in the settings of Windows.
-    pub fn turn_off() {
-        let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, KEY, w!("HistoricalCaptureEnabled"), REG_DWORD.0, Some(&0u32 as *const u32 as _), 4) };
-    }
+
 }
 
 /// Asks them to close, as the X of their window does.
@@ -265,9 +262,6 @@ pub fn close_recorders(names: &[&str]) {
             }
         }
         true.into()
-    }
-    if names.contains(&xbox::NAME) {
-        xbox::turn_off();
     }
     let files: Vec<&str> = RECORDERS.iter().filter(|r| names.contains(&r.0)).flat_map(|r| r.1.iter().copied()).collect();
     let ids: Vec<u32> = programs().into_iter().filter(|p| files.contains(&p.2.as_str())).map(|p| p.0).collect();
