@@ -1,7 +1,9 @@
 //! Lightweight screenshot editor. The captured image and all marks stay local.
 //! One scene renders the preview, file, pin and explicit clipboard copies.
+mod extract;
 mod filters;
 mod pin;
+mod read;
 mod sheet;
 mod tools;
 mod view;
@@ -49,6 +51,7 @@ struct Finished {
 }
 type Job = Receiver<Result<Finished, String>>;
 struct Editor {
+    panel: Option<extract::Panel>,
     source: Arc<Shot>,
     title: String,
     config: Config,
@@ -82,6 +85,7 @@ impl Editor {
         let sheet = Sheet::new(&source);
         let weight = (source.width.max(source.height) as f32 / 480.).round().clamp(3., 8.);
         Self {
+            panel: None,
             source: Arc::new(source),
             title,
             config,
@@ -256,7 +260,7 @@ impl App for Editor {
         self.poll();
         let r = ui.c.area();
         let was = ui.enabled;
-        ui.enabled &= !self.ask_close;
+        ui.enabled &= !self.ask_close && self.panel.is_none();
         if ui.enabled {
             self.keys(ui);
         }
@@ -269,6 +273,8 @@ impl App for Editor {
         ui.enabled = was;
         if self.ask_close {
             self.confirm(ui, r);
+        } else {
+            self.panel(ui, r);
         }
         if self.busy.is_some() {
             ui.s.later = Some(250);
@@ -301,6 +307,7 @@ impl App for Editor {
         if self.sheet == self.saved || self.discard {
             return true;
         }
+        self.panel = None;
         self.ask_close = true;
         self.waker.wake();
         false
@@ -320,12 +327,18 @@ pub fn from_path(path: &Path) -> Result<(), String> {
         c.output.folder = parent.into();
     }
     c.output.by_game = false;
-    start(Shot { width, height, pixels }, title, c)
+    start(Shot { width, height, pixels }, title, c, None)
 }
 pub fn run(shot: Shot, title: String) -> Result<(), String> {
-    start(shot, title, Config::load())
+    start(shot, title, Config::load(), None)
 }
-fn start(shot: Shot, title: String, c: Config) -> Result<(), String> {
+pub fn recognize(shot: Shot, title: String) -> Result<(), String> {
+    start(shot, title, Config::load(), Some(extract::Mode::Text))
+}
+pub fn new_qr() -> Result<(), String> {
+    start(Shot { width: 640, height: 440, pixels: vec![255; 640 * 440 * 4] }, "QR".into(), Config::load(), Some(extract::Mode::Create))
+}
+fn start(shot: Shot, title: String, c: Config, mode: Option<extract::Mode>) -> Result<(), String> {
     i18n::set(c.lang);
     let look = Look {
         class: "RePlayAnnotate",
@@ -335,7 +348,14 @@ fn start(shot: Shot, title: String, c: Config) -> Result<(), String> {
         resizable: true,
         cover: None,
     };
-    window::run(look, move |waker| Box::new(Editor::new(shot, title, c, waker))).map_err(|e| e.message())
+    window::run(look, move |waker| {
+        let mut editor = Editor::new(shot, title, c, waker);
+        if let Some(mode) = mode {
+            editor.extract(mode);
+        }
+        Box::new(editor)
+    })
+    .map_err(|e| e.message())
 }
 
 #[cfg(test)]

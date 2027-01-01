@@ -48,6 +48,7 @@ fn main() {
                 _=>replay_ui::annotate::run(s,word(1)),
             })
         }
+        "--qr" => replay_ui::annotate::new_qr(),
         "--annotate" => replay_ui::annotate::from_path(Path::new(&word(1))),
         "--share" => share(Path::new(&word(1))),
         "--folder" => {

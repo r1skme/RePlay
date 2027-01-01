@@ -64,7 +64,9 @@ fn fixture() -> Shot {
 #[test]
 fn draw_navigate_crop_redo_and_save_new_copy() {
     // Render documentation in a dedicated, single-test invocation only.
-    if std::env::var_os("REPLAY_RENDER_RU").is_some() { i18n::set(config::Lang::Ru); }
+    if std::env::var_os("REPLAY_RENDER_RU").is_some() {
+        i18n::set(config::Lang::Ru);
+    }
     let home = std::env::temp_dir().join(format!("replay-edit-image-{}", std::process::id()));
     let mut cfg = Config::default();
     cfg.theme = config::Theme::Dark;
@@ -185,4 +187,30 @@ fn resize_move_and_undo_at_150_percent() {
         assert_eq!(a.a, app.sheet.marks[1].a);
         assert_ne!(a.b, app.sheet.marks[1].b);
     }
+}
+
+#[test]
+fn code_panel_saves_a_new_png_and_keeps_the_editor_open() {
+    let mut cfg = Config::default();
+    cfg.theme = config::Theme::Dark;
+    cfg.output.folder = std::env::temp_dir().join(format!("replay-qr-output-{}", std::process::id()));
+    let mut e = Editor::new(fixture(), "Demo".into(), cfg, Waker::NONE);
+    let mut s = Stage::new((1200., 780.), 1.).unwrap();
+    s.frame(&mut e);
+    s.key(&mut e, VK_Q, false);
+    assert!(e.panel.is_some());
+    s.click(&mut e, 788., 218.);
+    s.input.text = "https://example.org/replay".to_string();
+    s.frame(&mut e);
+    s.point(&mut e, 0., 0.);
+    snap(&s, "qr");
+    s.click(&mut e, 797., 613.);
+    let path = e.last.as_ref().expect("save generated code");
+    let (width, height, pixels) = picture::load(path).unwrap();
+    assert_eq!(read::qr(&Shot { width, height, pixels }).unwrap().text, "https://example.org/replay");
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(&e.config.output.folder).unwrap();
+    s.key(&mut e, VK_ESCAPE, false);
+    assert!(e.panel.is_none());
+    assert!(e.sheet.marks.is_empty());
 }

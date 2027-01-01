@@ -91,7 +91,9 @@ impl Editor {
         if ui.is_editing() {
             return;
         }
-        if i.ctrl_key('C') {
+        if i.key(VK_Q) && !i.ctrl {
+            self.extract(extract::Mode::Text);
+        } else if i.ctrl_key('C') {
             self.finish(Action::Copy);
         } else if i.ctrl_key('P') {
             self.finish(Action::Pin);
@@ -133,7 +135,12 @@ impl Editor {
         ui.c.logo((26., 22.), 11., ui.t.accent, ui.t.text);
         let label = tr("Разметка", "Annotate");
         ui.text(rect(48., 0., 106., 44.), label, Style::Heading, ui.t.text);
-        ui.text(rect(162., 0., (r.w - 590.).max(20.), 44.), &self.title, Style::Body, ui.t.muted);
+        ui.text(rect(162., 0., (r.w - 710.).max(20.), 44.), &self.title, Style::Body, ui.t.muted);
+        let read = rect(r.w - 524., 6., 98., 32.);
+        ui.s.solid.push(read);
+        if ui.button(id("text and codes", 0), read, "OCR · QR", None, Kind::Plain) {
+            self.extract(extract::Mode::Text);
+        }
         let mut controls = rect(r.w - 414., 6., 256., 32.);
         ui.s.solid.push(controls);
         let undo = controls.take_left(34.);
