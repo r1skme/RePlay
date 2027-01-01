@@ -90,6 +90,21 @@ pub fn free(folder: &Path, name: &str, extension: &str) -> PathBuf {
     path
 }
 
+/// Replace a small application document with a fully written sibling.
+    /// A failed write leaves the original document and other writers alone.
+pub fn replace_document(to:&Path, bytes:&[u8])->std::io::Result<()> {
+    use std::io::Write;
+    let mut temp=Pending::stage(to)?;
+    {
+        let mut file=std::fs::OpenOptions::new().truncate(true).write(true).open(temp.path())?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(temp.path(),to)?;
+    temp.published=true;
+    Ok(())
+}
+
 /// Stage a new file next to its destination. A cancelled or failed job can
 /// remove only its own temporary file, never a clip owned by another job.
 pub struct Pending {
@@ -101,11 +116,16 @@ pub struct Pending {
 impl Pending {
     pub fn new(to: &Path) -> std::io::Result<Self> {
         use std::io::{Error, ErrorKind};
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static ID: AtomicU64 = AtomicU64::new(0);
         if to.try_exists()? {
             return Err(Error::from(ErrorKind::AlreadyExists));
         }
+        Self::stage(to)
+    }
+
+    fn stage(to:&Path)->std::io::Result<Self> {
+        use std::io::{Error,ErrorKind};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static ID: AtomicU64 = AtomicU64::new(0);
         for _ in 0..128 {
             let id = ID.fetch_add(1, Ordering::Relaxed);
             let ext = to.extension().and_then(|s| s.to_str()).filter(|s| s.len() <= 8 && s.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("tmp");

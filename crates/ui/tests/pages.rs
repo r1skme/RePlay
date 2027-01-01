@@ -308,3 +308,56 @@ fn repeated_close_never_abandons_an_export(){
     assert!(m.s.jobs.list.lock().unwrap()[0].result.as_ref().unwrap().is_ok());
     assert!(m.closing());
 }
+
+#[test]
+fn recovery_survives_switching_videos_and_never_overwrites_the_source(){
+    use replay_ui::window::App;
+    use replay_ui::app::Go;
+    let p=clips("recover");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let files=m.s.library.list();
+    let source=files[0].path.clone();
+    let another=files[1].path.clone();
+    let original=std::fs::read(&source).unwrap();
+    m.s.go=Some(Go::Edit(vec![source.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    assert!(m.editor.recovery_path().is_none());
+    stage.key(&mut m,VK_D,true);
+    assert_eq!(m.editor.parts().len(),2);
+    until(&mut stage,&mut m,"autosave",|m|m.editor.recovery_path().is_some());
+    let recovery=m.editor.recovery_path().unwrap().to_owned();
+    assert!(recovery.is_file() && recovery.metadata().unwrap().len()<64*1024);
+    stage.key(&mut m,VK_D,true);
+    assert_eq!(m.editor.parts().len(),3);
+    m.s.go=Some(Go::Edit(vec![another.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    assert_eq!(m.editor.parts()[0].path,another);
+    assert!(recovery.is_file());
+    m.open(vec!["--clip".into(),recovery.display().to_string()]);
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    assert_eq!(m.editor.parts().len(),3);
+    assert!(m.editor.parts().iter().all(|p|p.path==source));
+    stage.key(&mut m,VK_S,true);
+    assert!(m.editor.recovery_path().is_none());
+    assert!(!recovery.exists());
+    m.s.c.remember_edits=false;
+    stage.key(&mut m,VK_D,true);
+    assert_eq!(m.editor.parts().len(),4);
+    assert!(!m.closing());
+    assert!(!m.closing());
+    assert!(matches!(m.s.dialog,Some(Dialog::Project{..})));
+    stage.key(&mut m,VK_ESCAPE,false);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.editor.parts().len(),4);
+    m.s.go=Some(Go::Edit(vec![another.clone()]));
+    stage.frame(&mut m);
+    settle(&mut stage,&mut m);
+    keep(&stage,"leave-project");
+    assert!(matches!(m.s.dialog,Some(Dialog::Project{..})));
+    stage.click(&mut m,708.,433.);
+    assert_eq!(m.editor.parts()[0].path,another);
+    assert_eq!(std::fs::read(&source).unwrap(),original);
+}

@@ -99,6 +99,7 @@ fn matches(query: &str) -> Vec<Hit> {
         "Recording diagnostics",
         "нагрузка потеря кадров ошибки отчет видеокарта диагностика тест test gpu support",
     );
+    entry(General,"drafts",false,"Черновики монтажа","Editor recovery","автосохранение проект сохранить черновик восстановление drafts autosave project");
     results
 }
 

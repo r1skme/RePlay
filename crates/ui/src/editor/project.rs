@@ -49,9 +49,11 @@ pub(super) struct Snapshot {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Document {
-    version: u32,
-    montage: Snapshot,
+pub(super) struct Document {
+    pub(super) version: u32,
+    pub(super) montage: Snapshot,
+    #[serde(default)]
+    pub(super) position: f64,
 }
 
 static OPEN: std::sync::LazyLock<Arc<Mutex<Option<PathBuf>>>> = std::sync::LazyLock::new(Default::default);
@@ -129,6 +131,7 @@ impl Editor {
             }
         }
         self.future.clear();
+        self.draft.changed();
     }
 
     pub(super) fn undo(&mut self, back: bool, t: f64) {
@@ -137,6 +140,7 @@ impl Editor {
         if let Some(snapshot) = from.pop() {
             to.push(before);
             self.restore(snapshot, t);
+            self.draft.changed();
         }
     }
 
@@ -203,9 +207,9 @@ impl Editor {
         );
     }
 
-    pub(super) fn save_project(&mut self, s: &mut Shared) {
+    pub(crate) fn save_project(&mut self, s: &mut Shared) -> bool {
         let Some(first) = self.parts.first() else {
-            return;
+            return false;
         };
         let parent = first.path.parent().unwrap_or(Path::new("."));
         let name = files::clean(&first.path.file_stem().unwrap_or_default().to_string_lossy());
@@ -214,7 +218,7 @@ impl Editor {
         let mut state = self.snapshot();
         state.map_sources(|path| if path.parent() == dest.parent() { PathBuf::from(path.file_name().unwrap_or_default()) } else { path.to_owned() });
         let store = || -> std::io::Result<()> {
-            let bytes = serde_json::to_vec_pretty(&Document { version: 1, montage: state })?;
+            let bytes = serde_json::to_vec_pretty(&Document { version: 1, montage: state,position:self.time() })?;
             if bytes.len() > 8 * 1024 * 1024 {
                 return Err(std::io::Error::other(tr("Слишком большой проект", "Project too large")));
             }
@@ -239,8 +243,10 @@ impl Editor {
                 self.loaded_project = modified(&dest);
                 s.say(format!("{} · {}", tr("Проект сохранён", "Project saved"), dest.file_name().unwrap_or_default().to_string_lossy()));
                 self.project = Some(dest);
+                self.saved_document();
+                true
             }
-            Err(e) => s.complain(e.to_string()),
+            Err(e) => {s.complain(e.to_string());false},
         }
     }
 
@@ -256,18 +262,26 @@ impl Editor {
         let parent = path.parent().unwrap_or(Path::new("."));
         doc.montage.map_sources(|source| if source.is_absolute() { source.to_owned() } else { parent.join(source) });
         let sources = doc.montage.validate()?;
-        self.load(s, sources, false);
+        self.open_sources(s, sources, false);
         if doc.montage.parts.iter().any(|part| !self.infos.contains_key(&part.path)) {
             return Err(problem());
         }
-        self.restore(doc.montage, 0.);
+        let position=doc.position.clamp(0.,length(&doc.montage.parts));
+        self.restore(doc.montage,position);
         self.loaded_project = modified(path);
         self.project = Some(path.to_owned());
+        self.begin_draft(Some(path));
         Ok(())
     }
 }
 
 impl Snapshot {
+    pub(super) fn same_edits(&self,other:&Snapshot)->bool{
+        if self.chosen==other.chosen{return self==other;}
+        let mut comparable=self.clone();
+        comparable.chosen=other.chosen;
+        &comparable==other
+    }
     fn map_sources(&mut self, map: impl Fn(&Path) -> PathBuf) {
         self.volumes.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
         self.styles.retain(|k, _| self.parts.iter().any(|p| p.path == *k));

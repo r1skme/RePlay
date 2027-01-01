@@ -44,6 +44,7 @@ pub enum Dialog {
     Rename { clip: Box<Clip>, name: String },
     Welcome,
     CloseJobs,
+    Project{next:Option<(Vec<PathBuf>,bool)>,why:String},
     DiscardSettings(String),
 }
 
@@ -394,6 +395,7 @@ impl Main {
             Dialog::Rename { .. } => (440.0, 172.0),
             Dialog::Welcome => (540.0, 372.0),
             Dialog::CloseJobs=> (584.,201.),
+            Dialog::Project{..}=>(576.,225.),
             Dialog::DiscardSettings(_)=> (500.,197.),
         };
         let r = area.centred(w, h);
@@ -433,6 +435,26 @@ impl Main {
                 let wn = ui.button_width(no, None);
                 if ui.button(id("dialog no", 1), rect(line.right() - w - wn - 8.0, line.y, wn, line.h), no, None, Kind::Plain) {
                     keep = false;
+                }
+            }
+            Dialog::Project{next,why}=>{
+                ui.text(rect(inner.x,inner.y,inner.w,28.),tr("Сохранить изменения в монтаже?","Save edits to a project?"),Style::Heading,t.text);
+                let message=if why.is_empty(){tr("Черновики выключены. Сохраните проект, чтобы вернуться к монтажу. Исходные файлы останутся без изменений.","Drafts are off. Save a project to continue editing later. Your source files will stay intact.").into()}
+                    else {format!("{} · {}",tr("Не удалось сохранить черновик","Draft could not be saved"),why.chars().take(160).collect::<String>())};
+                ui.c.paragraph(inner.x,inner.y+36.,inner.w,&message,Style::Body,t.muted);
+                let mut actions=line;
+                let save_label=tr("Сохранить проект","Save project");
+                let save=ui.button(id("save before leaving",0),actions.take_right(ui.button_width(save_label,None)),save_label,None,Kind::Primary);
+                actions.take_right(8.);
+                let stay=tr("Отмена","Cancel");
+                if ui.button(id("stay editing",0),actions.take_right(ui.button_width(stay,None)),stay,None,Kind::Plain){keep=false;}
+                let drop_label=tr("Не сохранять","Discard changes");
+                let discard=ui.button(id("discard edits",0),actions.take_left(ui.button_width(drop_label,None)),drop_label,None,Kind::Danger);
+                if discard || (save && self.editor.save_project(&mut self.s)){
+                    if discard{self.editor.discard_edits();}
+                    if let Some((files,best))=next.take(){self.editor.replace_media(&mut self.s,files,best);}
+                    else{self.s.waker.close();}
+                    keep=false;
                 }
             }
             Dialog::CloseJobs=>{
@@ -503,6 +525,7 @@ impl App for Main {
         self.news(ui);
         self.dialog(ui, free);
         self.go(ui);
+        self.editor.autosave(&mut self.s,ui);
         self.save_settings(ui);
     }
 
@@ -528,6 +551,7 @@ impl App for Main {
             self.s.waker.wake();
             return false;
         }
+        if !self.editor.protect(&mut self.s,None){return false;}
         if self.s.c != self.saved && !self.discard_settings {
             self.s.c.repair();
             if let Err(e)=self.s.c.save(){
@@ -564,7 +588,9 @@ impl App for Main {
             Some("--clip") => {
                 let files: Vec<PathBuf> = words[1..].iter().map(PathBuf::from).filter(|f| f.exists()).collect();
                 let videos: Vec<PathBuf> = files.iter().filter(|f| crate::library::kind_of(f) == Some(crate::library::Kind::Video)).cloned().collect();
-                if !videos.is_empty() {
+                if let [file]=files.as_slice() && Editor::is_document(file){
+                    self.s.go=Some(Go::Edit(vec![file.clone()]));
+                }else if !videos.is_empty() {
                     self.s.go = Some(Go::Edit(videos));
                 } else if let Some(f) = files.iter().find(|f| crate::library::kind_of(f) == Some(crate::library::Kind::Picture)) {
                     crate::annotate::launch(f);

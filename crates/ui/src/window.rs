@@ -636,6 +636,8 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
             WM_CLOSE => {
                 if with(|win| win.app.closing()).unwrap_or(true) {
                     let _ = DestroyWindow(h);
+                }else if IsIconic(h).as_bool(){
+                    let _=ShowWindow(h,SW_RESTORE);
                 }
             }
             WM_DESTROY => PostQuitMessage(0),

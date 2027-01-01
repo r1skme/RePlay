@@ -168,6 +168,8 @@ impl State {
     pub fn has_popup(&self) -> bool {
         self.popup.is_some()
     }
+
+    pub fn has_choice(&self) -> bool {self.chosen.is_some()}
 }
 
 #[derive(Clone, Copy, PartialEq)]

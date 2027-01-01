@@ -12,6 +12,8 @@ pub struct Config {
     pub theme: Theme,
     pub autostart: bool,
     pub first_run_done: bool,
+    /// Local recovery documents contain edit decisions and paths, never video.
+    pub remember_edits: bool,
     /// Look for a newer version once a day, when the window is opened.
     pub updates: bool,
     pub replay: Replay,
@@ -32,6 +34,7 @@ impl Default for Config {
             theme: Theme::System,
             autostart: false,
             first_run_done: false,
+            remember_edits: true,
             updates: true,
             replay: Replay::default(),
             video: Video::default(),
@@ -406,10 +409,7 @@ impl Config {
     pub fn save(&self) -> std::io::Result<()> {
         let path = paths::config_file();
         std::fs::create_dir_all(path.parent().unwrap())?;
-        // A power cut in the middle must not cost the settings.
-        let temporary = path.with_extension("new");
-        std::fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(temporary, path)
+        crate::files::replace_document(&path, &serde_json::to_vec_pretty(self)?)
     }
 
     /// Numbers from a file edited by hand, and everything that a newer version added.

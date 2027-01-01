@@ -116,6 +116,7 @@ impl Editor {
         {
             self.pick_project(s);
         }
+        self.drafts_menu(ui,s,top.take_right(32.),true);
         let name = self.project.as_ref().unwrap_or(&first.path).file_stem().unwrap_or_default().to_string_lossy();
         ui.text(top.pad(4., 0.), crate::library::without_date(name.trim_end_matches(".replay")), Style::Strong, theme.text);
         let tabs = r.take_top(38.);
@@ -151,7 +152,7 @@ impl Editor {
             self.gesture = Some(self.snapshot());
         }
         let keyboard = (ui.is_editing() || ui.has_key_focus()) && (!ui.i.text.is_empty() || !ui.i.keys.is_empty());
-        let before = (keyboard || ui.i.released || ui.i.pressed || ui.i.down || ui.s.has_popup()).then(|| self.snapshot());
+        let before = (keyboard || ui.i.released || ui.i.pressed || ui.i.down || ui.s.has_popup() || ui.s.has_choice()).then(|| self.snapshot());
         match self.panel {
             Panel::Clip => self.clip_panel(ui, &mut col),
             Panel::Audio => self.audio_panel(ui, &mut col, time),

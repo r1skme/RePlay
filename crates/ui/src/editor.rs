@@ -8,6 +8,7 @@ use crate::player::{Cmd, Mix, Player, length, locate};
 mod inspector;
 mod preview;
 mod project;
+mod recovery;
 use crate::ui::*;
 use crate::window::Waker;
 use project::{Graphic, GraphicKind, Snapshot, default_levels, mixed};
@@ -59,6 +60,7 @@ const PEAKS: u32 = 20;
 const SHORTEST: f64 = 0.1;
 
 pub struct Editor {
+    draft:recovery::Draft,
     player: Player,
     waker: Waker,
     parts: Vec<Part>,
@@ -111,6 +113,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(waker: Waker) -> Self {
         Editor {
+            draft:Default::default(),
             player: Player::start(waker),
             waker,
             parts: Vec::new(),
@@ -178,6 +181,13 @@ impl Editor {
 
     /// Opens clips. With `best` only what lies around their markers stays.
     pub fn load(&mut self, s: &mut Shared, files: Vec<PathBuf>, best: bool) {
+        if !self.protect(s,Some((files.clone(),best))){return;}
+        self.replace_media(s,files,best);
+    }
+
+    pub(crate) fn is_document(path:&Path)->bool{project::is_project(path)}
+
+    pub(crate) fn replace_media(&mut self,s:&mut Shared,files:Vec<PathBuf>,best:bool){
         if let [path] = files.as_slice()
             && project::is_project(path)
         {
@@ -186,6 +196,15 @@ impl Editor {
             }
             return;
         }
+        self.open_sources(s,files,best);
+        self.send(0.0);
+        self.begin_draft(None);
+        if best || self.parts.len()>1 {
+            self.draft.new_assembly();
+        }
+    }
+
+    fn open_sources(&mut self,s:&mut Shared,files:Vec<PathBuf>,best:bool){
         self.pause();
         self.parts.clear();
         self.infos.clear();
@@ -231,7 +250,6 @@ impl Editor {
                 self.panel = Panel::Zoom;
             }
         }
-        self.send(0.0);
     }
 
     fn look(&mut self, path: &Path) -> Result<Arc<Info>, String> {
@@ -282,7 +300,7 @@ impl Editor {
 
     fn send(&self, t: f64) {
         self.player.tell(Cmd::Gains(self.mix()));
-        self.player.tell(Cmd::Parts(self.parts.clone(), t));
+        self.player.set_parts(self.parts.clone(),t);
     }
 
     fn split(&mut self, t: f64) {
@@ -404,6 +422,7 @@ impl Editor {
         ) {
             self.pick_project(s);
         }
+        self.drafts_menu(ui,s,rect(m.0-118.,m.1+190.,236.,36.),false);
     }
 
     /// The shape of the finished video.
@@ -706,7 +725,7 @@ impl Editor {
             None => {}
         }
         if let Some(t) = change {
-            self.player.tell(Cmd::Parts(self.parts.clone(), t));
+            self.player.set_parts(self.parts.clone(),t);
             self.player.tell(Cmd::Drag(t));
         }
         if matches!(self.drag, Some(Drag::Left(..) | Drag::Right(..))) && (ui.i.released || !ui.i.down) {

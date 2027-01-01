@@ -31,7 +31,7 @@ impl Mix {
 pub enum Cmd {
     Shutdown,
     /// New parts, and where to be in them, in seconds of the montage.
-    Parts(Vec<Part>, f64),
+    Parts(Vec<Part>, f64, u64),
     Gains(Arc<Mix>),
     /// Exactly there.
     Seek(f64),
@@ -46,6 +46,7 @@ pub enum Cmd {
 
 #[derive(Default)]
 pub struct View {
+    revision:u64,
     pub picture: Option<(u32, u32, Vec<u8>)>,
     /// Seconds of the montage.
     pub time: f64,
@@ -65,9 +66,21 @@ impl Player {
         let view: Arc<Mutex<View>> = Default::default();
         let shared = view.clone();
         let worker = std::thread::Builder::new().name("player".into()).spawn(move || {
-            Work { waker, view: shared, parts: Vec::new(), gains: Arc::new(Mutex::new(Arc::new(Mix::default()))), open: None, gpu: None, most: (1280, 720), time: 0.0, step: 1.0 / 60.0 }.run(receive);
+            Work { waker, revision:0,view: shared, parts: Vec::new(), gains: Arc::new(Mutex::new(Arc::new(Mix::default()))), open: None, gpu: None, most: (1280, 720), time: 0.0, step: 1.0 / 60.0 }.run(receive);
         }).ok();
         Player { worker, send, view }
+    }
+
+    /// Publish the new playhead synchronously. A frame decoded for a
+    /// previous edit list must never reset the position of a reopened project.
+    pub fn set_parts(&self,parts:Vec<Part>,time:f64) {
+        let mut view=self.view.lock().unwrap();
+        view.revision=view.revision.wrapping_add(1);
+        view.time=time.clamp(0.,length(&parts));
+        view.playing=false;
+        view.picture=None;
+        view.problem.clear();
+        let _=self.send.send(Cmd::Parts(parts,view.time,view.revision));
     }
 
     pub fn tell(&self, c: Cmd) {
@@ -120,6 +133,7 @@ struct Open {
 }
 
 struct Work {
+    revision:u64,
     waker: Waker,
     view: Arc<Mutex<View>>,
     parts: Vec<Part>,
@@ -155,7 +169,8 @@ impl Work {
             for c in list {
                 match c {
                     Cmd::Shutdown => return,
-                    Cmd::Parts(p, t) => {
+                    Cmd::Parts(p, t,revision) => {
+                        self.revision=revision;
                         self.parts = p;
                         go = Some((t, true));
                     }
@@ -163,7 +178,11 @@ impl Work {
                     Cmd::Seek(t) => go = Some((t, true)),
                     Cmd::Drag(t) => go = Some((t, false)),
                     Cmd::Play(on) => play = on,
-                    Cmd::Step(n) => go = Some((go.map_or(self.time, |g| g.0) + n as f64 * self.step, true)),
+                    Cmd::Step(n) => {
+                        let t=go.map_or(self.time,|g|g.0);
+                        let speed=locate(&self.parts,t).map_or(1.,|(i,_)|self.parts[i].speed);
+                        go=Some((t+n as f64*self.step/speed.max(0.25),true));
+                    },
                     Cmd::Size(w, h) => {
                         if (w, h) != self.most {
                             self.most = (w.max(64), h.max(64));
@@ -193,6 +212,7 @@ impl Work {
 
     fn report(&self, r: replay_av::Result<()>) {
         let mut v = self.view.lock().unwrap();
+        if v.revision!=self.revision{return;}
         v.time = self.time;
         v.problem = match r {
             Ok(()) => String::new(),
@@ -208,6 +228,7 @@ impl Work {
     fn show(&mut self, s: Shown, t: f64) {
         self.time = t;
         let mut v = self.view.lock().unwrap();
+        if v.revision!=self.revision{return;}
         v.picture = Some((s.width, s.height, s.pixels));
         v.time = t;
         drop(v);
@@ -256,7 +277,11 @@ impl Work {
     fn play(&mut self, commands: &Receiver<Cmd>, early: &mut Vec<Cmd>) -> replay_av::Result<()> {
         let total = length(&self.parts);
         let Some((mut n, _)) = locate(&self.parts, self.time) else { return Ok(()) };
-        self.view.lock().unwrap().playing = true;
+        {
+            let mut v=self.view.lock().unwrap();
+            if v.revision!=self.revision{return Ok(());}
+            v.playing=true;
+        }
         self.waker.wake();
         let speaker = Speaker::start(self.parts.clone(), self.time, self.gains.clone());
         let mut clock = Clock { from: self.time, begun: Instant::now(), shift: 0.0 };

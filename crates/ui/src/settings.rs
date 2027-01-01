@@ -1142,6 +1142,7 @@ fn general(f: &mut Form, s: &mut Shared) {
         tr("В трее, без окна. Ждёт и почти ничего не тратит.", "In the tray, without a window. It waits and needs next to nothing."),
         &mut s.c.autostart,
     );
+    f.toggle(id("drafts",0),tr("Черновики монтажа","Editor recovery"),tr("Сохранять правки и пути к файлам на этом ПК. Открыть черновики можно в разделе «Монтаж».","Store edits and file paths on this PC. Find drafts in the editor."),&mut s.c.remember_edits);
     if crate::updates::is_possible() {
         f.toggle(
             id("updates", 0),
