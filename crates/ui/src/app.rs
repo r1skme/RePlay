@@ -9,6 +9,7 @@ mod activity;
 pub(crate) mod find;
 mod source;
 mod screens;
+mod help;
 use crate::link::{Jobs, Link};
 use crate::settings::{self, Settings};
 use crate::ui::*;
@@ -55,6 +56,7 @@ pub enum Dialog {
     Find(Box<find::Find>),
     Displays{selected:Vec<String>,live:bool},
     ShotTools,
+    Reference(usize),
     Source{next:config::Target, saving:Option<i64>, error:Option<String>},
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
@@ -416,6 +418,7 @@ impl Main {
             Dialog::Relink(_)=>(558.,252.),
             Dialog::CloseJobs => (584., 201.),
             Dialog::ShotTools=>(716.,456.),
+            Dialog::Reference(_)=>(788.,512.),
             Dialog::Displays{live,..}=>(572.,screens::height(&self.s,*live)),
             Dialog::Source{..}=>(592.,218.),
             Dialog::Queue { note } => (552., activity::height(ui, &self.s, note)),
@@ -531,6 +534,7 @@ impl Main {
                     keep = false;
                 }
             }
+            Dialog::Reference(tab)=>keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&help::panel(ui,self,inner,tab),
             Dialog::ShotTools=>keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&self.home.shot_menu(ui,&mut self.s,inner),
             Dialog::Displays{selected,live}=>{
                 keep=keep&&!(ui.i.pressed&&!r.has(ui.i.mouse))&&screens::panel(ui,&mut self.s,inner,selected,live);
@@ -611,6 +615,15 @@ impl App for Main {
         self.take_news();
         self.s.thumbs.collect(ui.c);
         let free = ui.enabled;
+        if free && ui.i.key(VK_F1)&&!self.settings.is_waiting_for_key(){
+            if matches!(self.s.dialog,Some(Dialog::Reference(_))){
+                self.s.dialog=None;
+            }else if self.s.dialog.is_none(){
+                if self.page==Page::Editor{self.editor.pause();}
+                self.s.dialog=Some(Dialog::Reference(help::topic(self.page,self.settings.section)));
+            }
+            ui.s.again=true;
+        }
         ui.enabled = free && self.s.dialog.is_none();
         let area = ui.c.area();
         self.bar(ui);
@@ -728,6 +741,7 @@ impl App for Main {
             }
             Some("--clips") => self.s.go = Some(Go::Page(Page::Clips)),
             Some("--settings") => self.s.go = Some(Go::Page(Page::Settings)),
+            Some("--help") if self.s.dialog.is_none()=>self.s.dialog=Some(Dialog::Reference(0)),
             Some("--tools") if self.s.dialog.is_none()=>self.s.dialog=Some(Dialog::ShotTools),
             Some("--displays") if self.s.dialog.is_none()=>self.s.choose_displays(false),
             _ => {}

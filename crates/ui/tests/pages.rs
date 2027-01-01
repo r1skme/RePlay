@@ -1478,3 +1478,37 @@ fn tray_choices_do_not_dismiss_an_open_dialog(){
     stage.frame(&mut m);
     assert!(matches!(m.s.dialog,Some(Dialog::Displays{live:false,..})));
 }
+
+#[test]
+fn help_shows_real_bindings_without_running_the_commands(){
+    use config::{Action,Key};
+    let p=clips("help");
+    let (mut stage,mut m,link)=window(&p,Lang::Ru);
+    m.s.c.keys.insert(Action::Record,Some(Key{mods:config::CTRL|config::ALT,code:VK_F5.0 as u32}));
+    link.seen.lock().unwrap().status=Some(Status{busy_keys:vec![Action::Record],..status()});
+    stage.key(&mut m,VK_F1,false);
+    settle(&mut stage,&mut m);
+    assert!(matches!(m.s.dialog,Some(Dialog::Reference(0))));
+    keep(&stage,"help-record");
+    stage.key(&mut m,VK_RIGHT,false);
+    assert!(matches!(m.s.dialog,Some(Dialog::Reference(1))));
+    keep(&stage,"help-shots");
+    stage.key(&mut m,VK_RIGHT,false);
+    assert!(matches!(m.s.dialog,Some(Dialog::Reference(2))));
+    keep(&stage,"help-edit");
+    stage.key(&mut m,VK_F1,false);
+    assert!(m.s.dialog.is_none());
+    stage.key(&mut m,VK_F1,false);
+    stage.click(&mut m,312.,370.);
+    settle(&mut stage,&mut m);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.page,Page::Settings);
+    assert_eq!(m.settings.section,Section::Keys);
+    keep(&stage,"help-target");
+    stage.click(&mut m,80.,650.);
+    assert!(matches!(m.s.dialog,Some(Dialog::Reference(0))));
+    stage.key(&mut m,VK_ESCAPE,false);
+    stage.key(&mut m,VK_3,true);
+    stage.key(&mut m,VK_F1,false);
+    assert!(matches!(m.s.dialog,Some(Dialog::Reference(2))));
+}

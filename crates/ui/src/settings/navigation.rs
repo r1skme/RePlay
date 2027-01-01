@@ -107,6 +107,10 @@ pub(crate) fn matches(query: &str) -> Vec<Hit> {
 }
 
 impl Settings {
+    pub(crate) fn reveal_key(&mut self,action:Action){
+        self.select(Section::Keys);
+        self.seek=Action::ALL.iter().position(|a|*a==action).map(|n|id("key",n));
+    }
     pub(crate) fn reveal(&mut self,hit:Hit){
         self.select(hit.section);
         if hit.advanced{self.details[hit.section as usize]=true;}
@@ -118,7 +122,7 @@ impl Settings {
         self.seek = None;
     }
 
-    pub(super) fn sidebar(&mut self, ui: &mut Ui, s: &Shared, side: Rect) {
+    pub(super) fn sidebar(&mut self, ui: &mut Ui, s: &mut Shared, side: Rect) {
         let t = ui.t;
         let search = id("find settings", 0);
         let mut field = rect(side.x + 12., side.y + 16., side.w - 24., 34.);
@@ -166,6 +170,18 @@ impl Settings {
                 ui.scroll_to(id("settings", n), 0.);
                 self.stop_waiting(s);
                 ui.s.again = true;
+            }
+        }
+        if side.h>510.{
+            let help=rect(side.x+12.,side.bottom()-88.,side.w-24.,35.);
+            let t0=ui.control(id("settings reference",0),help);
+            if t0.hot||t0.focused{ui.c.fill(help,7.,t.raised);}
+            ui.c.icon(rect(help.x+12.,help.y,20.,help.h),'\u{e897}',Style::Icon,t.muted);
+            ui.text(rect(help.x+41.,help.y,108.,help.h),tr("Справка","Help"),Style::Body,t.muted);
+            ui.c.text(help.pad(13.,0.),"F1",Style::Small,t.muted,Align::Right);
+            if t0.clicked{
+                self.stop_waiting(s);
+                s.dialog=Some(Dialog::Reference(usize::from(self.section==Section::Shots)));
             }
         }
         if side.h > 510. {
