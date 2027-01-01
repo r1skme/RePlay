@@ -103,6 +103,11 @@ fn show(mut words: Vec<String>) -> Result<(), String> {
     if words.first().is_some_and(|w| !w.starts_with("--")) {
         words.insert(0, "--clip".into());
     }
+    if std::env::var_os("REPLAY_HOME").is_some() && std::env::var_os("REPLAY_TEST_HIDDEN").is_some() && std::env::var_os("REPLAY_TEST_SILENT").is_some() {
+        // Never activate a pre-existing window or register real hotkeys when
+        // running a hidden native integration test.
+        return app::run(words,|_|{}).map_err(|e|e.message());
+    }
     if window::pass_on(app::CLASS, &words) {
         return Ok(());
     }

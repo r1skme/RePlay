@@ -8,7 +8,14 @@ use std::path::PathBuf;
 /// Every user of a PC has a pipe of their own.
 pub fn pipe_name() -> String {
     let user: String = std::env::var("USERNAME").unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
-    let test = if std::env::var_os("REPLAY_HOME").is_some() { "-test" } else { "" };
+    // Isolated workspaces must not send commands to one another during
+    // concurrent test runs. The pipe ACL still enforces access control.
+    let test=std::env::var_os("REPLAY_HOME").map(|path|{
+        use std::hash::{DefaultHasher,Hash,Hasher};
+        let mut id=DefaultHasher::new();
+        path.hash(&mut id);
+        format!("-test-{:016x}",id.finish())
+    }).unwrap_or_default();
     format!(r"\\.\pipe\RePlay-{user}{test}")
 }
 

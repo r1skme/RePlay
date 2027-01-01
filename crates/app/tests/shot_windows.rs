@@ -104,3 +104,50 @@ fn frame_pipe_and_window_handoff() {
         assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|p| matches!(p.path().extension().and_then(|s| s.to_str()), Some("raw" | "png" | "jpg"))));
     }
 }
+
+#[path = "../../ui/tests/common/mod.rs"]
+mod common;
+
+#[test]
+fn close_the_native_preview_via_the_caption_button() {
+    let root = std::env::temp_dir().join(format!("replay-caption-{}-{}", std::process::id(), replay_core::files::unix_ms()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup = cleanup::Owned(root.clone());
+    let path = root.join("clips").join("Demo.mp4");
+    common::clip(&path, 1, 3, &[]);
+    std::fs::write(root.join("config.json"), r#"{"first_run_done":true,"updates":false,"output":{"folder":"./clips"}}"#).unwrap();
+    for delay in [0, 40, 150, 360, 550] {
+        let mut child = Task(
+            Command::new(env!("CARGO_BIN_EXE_replay"))
+                .arg("--clip")
+                .arg(&path)
+                .env("REPLAY_HOME", &root)
+                .env("REPLAY_NO_CLIPBOARD", "1")
+                .env("REPLAY_TEST_SILENT", "1")
+                .env("REPLAY_TEST_HIDDEN", "1")
+                .current_dir(&root)
+                .spawn()
+                .unwrap(),
+        );
+        let h = window(&mut child, "RePlayWindow");
+        unsafe {
+            assert!(!IsWindowVisible(h).as_bool());
+            PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_SPACE.0 as usize), LPARAM(0)).unwrap();
+            PostMessageW(Some(h), WM_KEYUP, WPARAM(VK_SPACE.0 as usize), LPARAM(0)).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(delay));
+        let begin = Instant::now();
+        unsafe {
+            for command in [WM_NCLBUTTONDOWN, WM_NCLBUTTONUP] {
+                PostMessageW(Some(h), command, WPARAM(HTCLOSE as usize), LPARAM(0)).unwrap();
+            }
+        }
+        until(|| child.0.try_wait().unwrap().is_some());
+        assert!(child.0.wait().unwrap().success());
+        println!("Closed after {delay} ms of preview: {:?}", begin.elapsed());
+        assert!(begin.elapsed() < Duration::from_secs(3));
+        assert!(replay_av::Reader::open(&path).is_ok());
+    }
+}
+#[path = "../../engine/tests/cleanup/mod.rs"]
+mod cleanup;

@@ -55,7 +55,43 @@ pub struct View {
     pub problem: String,
 }
 
+/// Commands pass the decoder queue, audio cancellation does not. In particular
+/// this also covers a device which is still opening when the user closes the UI.
+#[derive(Default)]
+struct Playback {
+    allowed: bool,
+    active: std::sync::Weak<AtomicBool>,
+}
+
+impl Playback {
+    fn command(&mut self, c: &Cmd) {
+        match c {
+            Cmd::Play(true) => {
+                self.allowed = true;
+                return;
+            }
+            Cmd::Gains(_) | Cmd::Size(..) => return,
+            Cmd::Seek(_) | Cmd::Drag(_) => {} // resume from a new position
+            Cmd::Parts(..) | Cmd::Step(_) | Cmd::Shutdown | Cmd::Play(false) => self.allowed = false,
+        }
+        if let Some(stop) = std::mem::take(&mut self.active).upgrade() {
+            stop.store(true, Ordering::Release);
+        }
+    }
+    fn attach(&mut self) -> Option<Arc<AtomicBool>> {
+        if !self.allowed {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(old) = std::mem::replace(&mut self.active, Arc::downgrade(&stop)).upgrade() {
+            old.store(true, Ordering::Release);
+        }
+        Some(stop)
+    }
+}
+
 pub struct Player {
+    playback: Arc<Mutex<Playback>>,
     worker: Option<JoinHandle<()>>,
     send: Sender<Cmd>,
     pub view: Arc<Mutex<View>>,
@@ -66,10 +102,13 @@ impl Player {
         let (send, receive) = channel();
         let view: Arc<Mutex<View>> = Default::default();
         let shared = view.clone();
+        let playback = Arc::new(Mutex::new(Playback::default()));
+        let activity = playback.clone();
         let worker = std::thread::Builder::new()
             .name("player".into())
             .spawn(move || {
                 Work {
+                    playback: activity,
                     waker,
                     revision: 0,
                     view: shared,
@@ -84,7 +123,7 @@ impl Player {
                 .run(receive);
             })
             .ok();
-        Player { worker, send, view }
+        Player { playback, worker, send, view }
     }
 
     /// Publish the new playhead synchronously. A frame decoded for a
@@ -96,10 +135,11 @@ impl Player {
         view.playing = false;
         view.picture = None;
         view.problem.clear();
-        let _ = self.send.send(Cmd::Parts(parts, view.time, view.revision));
+        self.tell(Cmd::Parts(parts, view.time, view.revision));
     }
 
     pub fn tell(&self, c: Cmd) {
+        self.playback.lock().unwrap_or_else(|e| e.into_inner()).command(&c);
         let _ = self.send.send(c);
     }
 }
@@ -121,7 +161,7 @@ fn finish_worker(worker: &mut Option<JoinHandle<()>>, timeout_ms: u64) {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        let _ = self.send.send(Cmd::Shutdown);
+        self.tell(Cmd::Shutdown);
         finish_worker(&mut self.worker, 550);
     }
 }
@@ -149,6 +189,7 @@ struct Open {
 }
 
 struct Work {
+    playback: Arc<Mutex<Playback>>,
     revision: u64,
     waker: Waker,
     view: Arc<Mutex<View>>,
@@ -299,6 +340,7 @@ impl Work {
     fn play(&mut self, commands: &Receiver<Cmd>, early: &mut Vec<Cmd>) -> replay_av::Result<()> {
         let total = length(&self.parts);
         let Some((mut n, _)) = locate(&self.parts, self.time) else { return Ok(()) };
+        let Some(stop) = self.playback.lock().unwrap_or_else(|e| e.into_inner()).attach() else { return Ok(()) };
         {
             let mut v = self.view.lock().unwrap();
             if v.revision != self.revision {
@@ -307,7 +349,7 @@ impl Work {
             v.playing = true;
         }
         self.waker.wake();
-        let speaker = Speaker::start(self.parts.clone(), self.time, self.gains.clone());
+        let speaker = Speaker::start(self.parts.clone(), self.time, self.gains.clone(), stop);
         let mut clock = Clock { from: self.time, begun: Instant::now(), shift: 0.0 };
         let mut next = self.time;
         let mut coming = self.prepare(n + 1);
@@ -414,11 +456,11 @@ struct Speaker {
 
 impl Speaker {
     /// Comes back when the sound begins. None without a device.
-    fn start(parts: Vec<Part>, from: f64, gains: Arc<Mutex<Arc<Mix>>>) -> Option<Self> {
+    fn start(parts: Vec<Part>, from: f64, gains: Arc<Mutex<Arc<Mix>>>, stop: Arc<AtomicBool>) -> Option<Self> {
         if std::env::var_os("REPLAY_TEST_SILENT").is_some() {
             return None;
         }
-        let (stop, heard) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicI64::new(-1)));
+        let heard = Arc::new(AtomicI64::new(-1));
         let (s, h) = (stop.clone(), heard.clone());
         let (begun, wait) = channel();
         let worker = std::thread::Builder::new()
@@ -435,8 +477,15 @@ impl Speaker {
         // Own the stop signal before waiting. A slow endpoint can otherwise start playing
         // after this function has given up and lost its last way to stop the worker.
         let speaker = Speaker { worker: Some(worker), stop, heard };
-        wait.recv_timeout(Duration::from_millis(800)).ok()?;
-        Some(speaker)
+        let by = Instant::now() + Duration::from_millis(800);
+        while !speaker.stop.load(Ordering::Acquire) && Instant::now() < by {
+            match wait.recv_timeout(Duration::from_millis(12)) {
+                Ok(()) => return Some(speaker),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => break,
+            }
+        }
+        None
     }
 
     fn heard(&self) -> Option<f64> {
@@ -469,8 +518,11 @@ impl Drop for OutputStream {
         unsafe {
             if self.1 {
                 if let Ok(volume) = self.0.GetService::<IAudioStreamVolume>() {
+                    // Never raise a quiet or already muted channel on exit.
+                    let mut before = [0., 0.];
+                    let _ = volume.GetAllVolumes(&mut before);
                     for gain in [0.60, 0.25, 0.06, 0.0] {
-                        if volume.SetAllVolumes(&[gain, gain]).is_err() {
+                        if volume.SetAllVolumes(&attenuate(before, gain)).is_err() {
                             break;
                         }
                         std::thread::sleep(Duration::from_millis(4));
@@ -483,10 +535,17 @@ impl Drop for OutputStream {
     }
 }
 
+fn attenuate(channels: [f32; 2], factor: f32) -> [f32; 2] {
+    channels.map(|v| if v.is_finite() { v.clamp(0., 1.) * factor.clamp(0., 1.) } else { 0. })
+}
+
 fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, heard: &AtomicI64, begun: &Sender<()>) -> Result<(), String> {
     let text = |e: windows::core::Error| e.message();
     let words = |e: replay_av::Error| e.to_string();
     unsafe {
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(text)?;
         let client: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole).map_err(text)?.Activate(CLSCTX_ALL, None).map_err(text)?;
         let format =
@@ -495,6 +554,9 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
         client
             .Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1_500_000, 0, &format, None)
             .map_err(text)?;
+        if stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let room = client.GetBufferSize().map_err(text)?;
         let render: IAudioRenderClient = client.GetService().map_err(text)?;
         let (mut n, at) = locate(parts, from).ok_or("nothing to play")?;
@@ -553,7 +615,11 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
                 let dip = if volumes.joins.empty() { 1. } else { volumes.joins.level(from + index as f64 / RATE as f64) };
                 *to.add(i) = preview_level(*s * fade * dip, index, total - index - 1);
             }
-            render.ReleaseBuffer(count, 0).map_err(text)?;
+            let discard = stop.load(Ordering::Acquire);
+            render.ReleaseBuffer(count, if discard { AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 } else { 0 }).map_err(text)?;
+            if discard {
+                break;
+            }
             written += count as i64;
             if !stream.1 {
                 if stop.load(Ordering::Acquire) {
@@ -581,6 +647,43 @@ mod tests {
         }
         assert_eq!(preview_level(-0.5, 800, 800), -0.5);
         assert!(preview_level(8.0, 800, 800) < 1.0);
+    }
+
+    #[test]
+    fn cancellation_also_covers_a_busy_decoder_and_a_late_audio_device() {
+        let mut playback = Playback::default();
+        assert!(playback.attach().is_none());
+        for _ in 0..500 {
+            playback.command(&Cmd::Play(true));
+            let first = playback.attach().unwrap();
+            playback.command(&Cmd::Seek(0.5));
+            assert!(first.load(Ordering::Acquire));
+            let moved = playback.attach().unwrap();
+            playback.command(&Cmd::Size(320, 180));
+            assert!(!moved.load(Ordering::Acquire));
+            playback.command(&Cmd::Play(false));
+            assert!(moved.load(Ordering::Acquire));
+            assert!(playback.attach().is_none());
+            playback.command(&Cmd::Play(true));
+            let late = playback.attach().unwrap();
+            playback.command(&Cmd::Shutdown);
+            assert!(late.load(Ordering::Acquire));
+            assert!(playback.attach().is_none());
+        }
+    }
+
+    #[test]
+    fn closing_does_not_increase_stream_volume() {
+        for channels in [[0., 0.], [0.03, 0.05], [1., 0.2], [0., 1.]] {
+            let mut previous = channels;
+            for fraction in [0.60, 0.25, 0.06, 0.] {
+                let current = attenuate(channels, fraction);
+                assert!(current[0] <= previous[0] && current[1] <= previous[1]);
+                previous = current;
+            }
+            assert_eq!(previous, [0., 0.]);
+        }
+        assert_eq!(attenuate([f32::NAN, f32::INFINITY], 0.6), [0., 0.]);
     }
 
     #[test]

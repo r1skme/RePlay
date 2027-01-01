@@ -388,6 +388,15 @@ fn part_at(x: f32, y: f32, width: f32, resizable: bool) -> Part {
     }
 }
 
+fn caption_button(w:WPARAM)->Part{
+match w.0 as u32 {
+                    HTCLOSE => Part::Close,
+                    HTMAXBUTTON => Part::Large,
+                    HTMINBUTTON => Part::Small,
+                    _ => Part::None,
+                }
+}
+
 unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         let point = |l: LPARAM| ((l.0 & 0xFFFF) as i16 as i32, (l.0 >> 16 & 0xFFFF) as i16 as i32);
@@ -434,12 +443,7 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 );
             }
             WM_NCMOUSEMOVE => {
-                let part = match w.0 as u32 {
-                    HTCLOSE => Part::Close,
-                    HTMAXBUTTON => Part::Large,
-                    HTMINBUTTON => Part::Small,
-                    _ => Part::None,
-                };
+                let part=caption_button(w);
                 with(|win| {
                     if win.hot != part || win.input.inside {
                         win.hot = part;
@@ -459,7 +463,8 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
             }
             WM_NCLBUTTONDOWN if matches!(w.0 as u32, HTCLOSE | HTMAXBUTTON | HTMINBUTTON) => {
                 with(|win| {
-                    win.held = win.hot;
+                    // Touch, pen and quick clicks can arrive without any hover message.
+                    win.held = caption_button(w);
                     win.dirty = true;
                 });
                 return LRESULT(0);
@@ -467,7 +472,7 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
             WM_NCLBUTTONUP if matches!(w.0 as u32, HTCLOSE | HTMAXBUTTON | HTMINBUTTON) => {
                 let part = with(|win| {
                     win.dirty = true;
-                    let same = win.held == win.hot;
+                    let same = win.held == caption_button(w);
                     let part = win.held;
                     win.held = Part::None;
                     if same { part } else { Part::None }
@@ -697,13 +702,20 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 return LRESULT(0);
             }
             WM_CLOSE => {
-                if with(|win| win.app.closing()).unwrap_or(true) {
+                // Reentrant close while a native dialog owns the UI must
+                // not bypass the active-export and unsaved-edit checks.
+                if with(|win| win.app.closing()).unwrap_or(false) {
                     let _ = DestroyWindow(h);
                 } else if IsIconic(h).as_bool() {
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
             }
             WM_DESTROY => PostQuitMessage(0),
+            WM_NCDESTROY=>{
+                let p=SetWindowLongPtrW(h,GWLP_USERDATA,0) as *mut (f32,f32,bool);
+                if !p.is_null(){drop(Box::from_raw(p));}
+                return DefWindowProcW(h,message,w,l);
+            }
             _ => return DefWindowProcW(h, message, w, l),
         }
         LRESULT(0)
