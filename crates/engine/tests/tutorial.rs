@@ -58,10 +58,15 @@ fn scene(folder: &Path) -> (PathBuf, Effects) {
     effects.layers.push(Layer {
         from: 0.65,
         to: 1.8,
+        path:Default::default(),
         stamp: Stamp::new(Bitmap::solid([0, 0, 255, 255]), [0.05, 0.1, 0.2, 0.2]),
         fade: 0.,
         animation: Default::default(),
     });
+    let path_of_mask=&mut effects.layers[0].path;
+    for (time,x,width) in [(1.,0.15,0.2),(1.7,0.78,0.12)]{
+        path_of_mask.put(replay_av::motion::Keyframe{at:(time-0.65)/1.15,centre:[x,0.2],size:[width,0.2]},0.);
+    }
     (path, effects)
 }
 
@@ -107,6 +112,8 @@ fn click_zoom_mask_and_return_are_visible_in_export() {
         let mut source = PictureSource::open(&to, 0.).unwrap();
         let start = luma(&mut source, 0.2);
         let focus = luma(&mut source, 1.);
+        let midway=luma(&mut source,1.35);
+        let final_position=luma(&mut source,1.7);
         let end = luma(&mut source, 2.9);
         let side = 190 * 640 + 150;
         let label = 60 * 640 + 80;
@@ -115,6 +122,10 @@ fn click_zoom_mask_and_return_are_visible_in_export() {
         assert!(start[side] < 38 && end[side] < 38 && focus[side] > 160);
         assert!((49..=80).contains(&focus[label]), "stamp missing");
         assert!(focus[centre] > 160);
+        for (image,x) in [(&midway,298),(&final_position,500)] {
+            assert!((49..=80).contains(&image[74*640+x]),"moving mask missing at {x}");
+            assert!(image[label]>160 || image[label]<40,"mask trail");
+        }
         let arrow = (180..212).any(|y| focus[y * 640 + 382..y * 640 + 409].iter().any(|v| *v > 215));
         assert!(arrow, "missing bright mouse pointer");
         if !accelerated {

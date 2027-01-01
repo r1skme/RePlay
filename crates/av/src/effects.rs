@@ -99,11 +99,17 @@ pub struct Layer {
     pub from: f64,
     pub to: f64,
     pub stamp: Stamp,
+    pub path:crate::motion::MotionPath,
     pub fade: f64,
     pub animation: Animation,
 }
 
 impl Layer {
+    pub fn placement(&self,time:f64)->[f32;4]{
+        let Some(k)=self.path.at((time-self.from)/(self.to-self.from).max(0.000001))else{return self.stamp.rect};
+        let [w,h]=k.size;
+        [k.centre[0]-w*0.5,k.centre[1]-h*0.5,w,h]
+    }
     /// Evaluate once in output time for the preview, GPU and CPU renderers.
     /// Short captions always reach full opacity at their midpoint.
     fn sample(&self, time: f64) -> Option<Stamp> {
@@ -111,6 +117,7 @@ impl Layer {
             return None;
         }
         let mut stamp = self.stamp.clone();
+        stamp.rect=self.placement(time);
         let duration = self.fade.min((self.to - self.from) / 2.);
         if self.animation != Animation::Still && duration > 0. {
             let f = ((time - self.from).min(self.to - time) / duration).clamp(0., 1.) as f32;
@@ -470,7 +477,7 @@ mod tests {
     fn short_overlay_reaches_its_requested_opacity_and_keeps_centre() {
         let mut stamp = Stamp::new(Bitmap::solid([10, 20, 30, 255]), [0.3, 0.4, 0.4, 0.2]);
         stamp.opacity = 0.6;
-        let mut layer = Layer { from: 1., to: 1.25, stamp, fade: 0.3, animation: Animation::Pop };
+        let mut layer = Layer { from: 1., to: 1.25, stamp, path:Default::default(),fade: 0.3, animation: Animation::Pop };
         assert!(layer.sample(0.).is_none());
         assert!(layer.sample(1.25).is_none());
         assert_eq!(layer.sample(1.125).unwrap().opacity, 0.6);

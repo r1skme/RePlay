@@ -557,7 +557,9 @@ impl Editor {
     pub(super) fn duplicate_layer(&mut self) {
         let i = self.selected_layer;
         let mut copy = self.graphics[i].clone();
-        copy.centre[1] = if copy.centre[1] > 0.5 { copy.centre[1] - 0.14 } else { copy.centre[1] + 0.14 };
+        let offset=if copy.pose(copy.from).centre[1]>0.5{-0.14}else{0.14};
+        copy.centre[1]=(copy.centre[1]+offset).clamp(0.,1.);
+        copy.path=copy.path.map(|mut k|{k.centre[1]=(k.centre[1]+offset).clamp(0.,1.);k});
         self.graphics.insert(i + 1, copy);
         self.selected_layer = i + 1;
     }
@@ -693,17 +695,28 @@ impl Editor {
             }
             c.y += 7.;
         }
+        g.key_controls(ui,c.row(33.),time,&self.player);
+        c.y+=6.;
+        if !g.path.is_empty(){
+            c.note(ui,tr("Выберите другое время и передвиньте слой на кадре. Ромб на шкале отмечает точку.","Seek, then move the layer on the picture. A diamond marks each key."));
+        }
+        let old=g.pose(time);
+        let mut pose=old;
         if !matches!(g.kind, Title | Picture) {
-            c.percent(ui, "layer w", tr("Ширина", "Width"), &mut g.size[0], 0.02, 1.);
+            c.percent(ui, "layer w", tr("Ширина", "Width"), &mut pose.size[0], 0.02, 1.);
         }
         c.percent(
             ui,
             "layer h",
             if g.kind == Title { tr("Размер текста", "Text size") } else { tr("Высота", "Height") },
-            &mut g.size[1],
+            &mut pose.size[1],
             0.02,
             if g.kind == Title { 0.36 } else { 1. },
         );
+        if pose!=old{
+            self.player.tell(Cmd::Play(false));
+            if !g.set_pose(pose){self.warning=Some(keyframes::limit().into());}
+        }
         if g.kind == Title {
             c.pick(
                 ui,

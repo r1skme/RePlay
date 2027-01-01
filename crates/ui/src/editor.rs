@@ -7,6 +7,7 @@ use crate::link::Outcome;
 use crate::player::{Cmd, Mix, Player, length, locate};
 mod assets;
 mod inspector;
+mod keyframes;
 mod lanes;
 mod loading;
 pub use loading::Loading;
@@ -24,6 +25,7 @@ use crate::window::Waker;
 use project::{Graphic, GraphicKind, Lettering, Snapshot, default_levels, default_mixer, mixed};
 use replay_av::effects::{Animation, AudioMode, Bitmap, Effects, Grade, Guide};
 use replay_av::{Info, Part, Render, Shape};
+use replay_av::motion::{Keyframe, MotionPath};
 use replay_core::config::{CodecWish, Container, Quality};
 use replay_core::guide::{self, Zoom};
 use replay_core::{files, i18n, tr};
@@ -1098,6 +1100,16 @@ impl Editor {
                 VK_RIGHT => self.step(time,many),
                 VK_HOME => self.player.seek(0.0),
                 VK_END => self.player.seek(length(&self.parts)),
+                VK_V if !ctrl && self.panel==Panel::Layers && self.graphics.get(self.selected_layer).is_some_and(|g|(g.from..g.to).contains(&time))=>{
+                    self.pause();
+                    if self.graphics[self.selected_layer].limit_at(time){self.warning=Some(keyframes::limit().into());}
+                    else{
+                        self.remember();
+                        self.graphics[self.selected_layer].toggle_key(time);
+                        self.rebuild_layers();
+                    }
+                    ui.s.again=true;
+                }
                 VK_DELETE | VK_BACK if self.panel == Panel::Layers && self.selected_layer < self.graphics.len() => {
                     self.remember();
                     self.graphics.remove(self.selected_layer);

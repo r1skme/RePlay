@@ -36,6 +36,8 @@ pub(super) struct Graphic {
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub custom: Option<u32>,
     pub centre: [f32; 2],
+    #[serde(default,skip_serializing_if="MotionPath::is_empty")]
+    pub path:MotionPath,
     pub size: [f32; 2],
     pub from: f64,
     pub to: f64,
@@ -61,7 +63,20 @@ impl Graphic {
             Picture => ([0.82, 0.16], [0.26, 0.20], 1),
         };
         let to = if matches!(kind, Mask | Picture) { total } else { (from + 3.).min(total) };
-        Self { kind, text, colour, custom:None,centre, size, from, to, image: None, lettering: Default::default(), opacity: 1., animation: None }
+        Self { kind, text, colour, custom:None,centre, path:Default::default(),size, from, to, image: None, lettering: Default::default(), opacity: 1., animation: None }
+    }
+    pub fn fraction(&self,time:f64)->f64{((time-self.from)/(self.to-self.from).max(0.000001)).clamp(0.,1.)}
+    pub fn absolute(&self,at:f64)->f64{self.from+at*(self.to-self.from)}
+    pub fn pose(&self,time:f64)->Keyframe{
+        let at=self.fraction(time);
+        self.path.at(at).unwrap_or(Keyframe{at,centre:self.centre,size:self.size})
+    }
+    pub fn set_pose(&mut self,key:Keyframe)->bool{
+        if self.path.is_empty(){
+            self.centre=key.centre;
+            self.size=key.size;
+            true
+        }else{self.path.put(key,0.0004/(self.to-self.from).max(0.001))}
     }
     pub fn motion(&self) -> Animation {
         if self.kind == GraphicKind::Mask {
@@ -443,7 +458,7 @@ impl Snapshot {
             }
         }
         for g in &mut self.graphics {
-            if g.from < 0. || g.to <= g.from || g.text.len() > 512 {
+            if g.from < 0. || g.to <= g.from || g.text.len() > 512 || !g.path.valid() {
                 return Err(invalid());
             }
             if g.image.is_some() != (g.kind == GraphicKind::Picture) {

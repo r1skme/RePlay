@@ -119,7 +119,8 @@ impl Editor {
                 self.effects.layers.clear();
                 return;
             };
-            let [mut w, mut h] = g.size;
+            let project=|k:Keyframe|{
+            let [mut w, mut h] = k.size;
             if matches!(g.kind, Title | Picture) {
                 if g.kind == Title {
                     h = (h * (bitmap.height as f32 / 84.)).min(0.88);
@@ -130,14 +131,19 @@ impl Editor {
                     h *= w / raw;
                 }
             }
-            let x = (g.centre[0] - w / 2.).clamp(0., 1. - w);
-            let y = (g.centre[1] - h / 2.).clamp(0., 1. - h);
-            let mut stamp = Stamp::new(bitmap, [x, y, w, h]);
+            let x = (k.centre[0] - w / 2.).clamp(0., 1. - w);
+            let y = (k.centre[1] - h / 2.).clamp(0., 1. - h);
+            Keyframe{at:k.at,centre:[x+w*0.5,y+h*0.5],size:[w,h]}
+            };
+            let key=project(g.pose(g.from));
+            let [w,h]=key.size;
+            let path=g.path.map(project);
+            let mut stamp = Stamp::new(bitmap, [key.centre[0]-w*0.5, key.centre[1]-h*0.5, w,h]);
             if g.kind != Mask {
                 stamp.opacity = g.opacity;
             }
             let animation = g.motion();
-            self.effects.layers.push(Layer { from: g.from, to: g.to, stamp, fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
+            self.effects.layers.push(Layer { from: g.from, to: g.to, stamp, path,fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
         }
     }
 

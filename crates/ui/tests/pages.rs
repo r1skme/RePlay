@@ -1027,3 +1027,52 @@ fn camera_review_is_optional_and_applies_only_chosen_zooms(){
     stage.key(&mut m,VK_S,true);
     assert!(zooms().is_empty());
 }
+
+#[test]
+fn moving_mask_roundtrips_through_the_project_and_movie(){
+    let p=clips("layer-motion");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let clip=m.s.library.list()[0].path.clone();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![clip.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.click(&mut m,1031.,116.);
+    stage.click(&mut m,991.,192.);
+    until(&mut stage,&mut m,"mask",|m|(m.editor.time()-0.2).abs()<0.04);
+    stage.key(&mut m,VK_V,false);
+    stage.key(&mut m,VK_NEXT,false);
+    until(&mut stage,&mut m,"first cut marker",|m|(m.editor.time()-3.).abs()<0.01);
+    stage.press(&mut m,378.,260.);
+    stage.point(&mut m,473.,232.);
+    stage.point(&mut m,570.,184.);
+    stage.release(&mut m);
+    settle(&mut stage,&mut m);
+    keep(&stage,"layer-motion");
+    stage.key(&mut m,VK_S,true);
+    let path=std::fs::read_dir(clip.parent().unwrap()).unwrap().flatten().map(|e|e.path()).find(|p|p.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let points=||{
+        let doc:serde_json::Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        doc["montage"]["graphics"][0]["path"]["keys"].as_array().unwrap().clone()
+    };
+    let keys=points();
+    assert_eq!(keys.len(),2);
+    assert!((keys[1]["centre"][0].as_f64().unwrap()-0.76667).abs()<0.005);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(points().len(),1);
+    stage.key(&mut m,VK_Y,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(points(),keys);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![path.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    let info=save(&mut stage,&mut m);
+    let mut decoder=replay_av::Preview::open(&info.path,None,(640,360)).unwrap();
+    for (time,x,y) in [(0.13,320,180),(1.6,405,146),(3.2,490,112)]{
+        let frame=decoder.at(time,&mut ||true).unwrap().unwrap();
+        let point=|x:usize,y:usize|&frame.pixels[4*(y*640+x)..4*(y*640+x)+3];
+        assert!(point(x,y).iter().all(|v|*v<44),"missing mask at {time}: {:?}",point(x,y));
+        assert!(point(320,80).iter().any(|v|*v>90));
+        if time>3.{assert!(point(320,180).iter().any(|v|*v>90),"old mask left a trail");}
+    }
+}

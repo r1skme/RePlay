@@ -218,7 +218,15 @@ impl Editor {
                 let ink = if ui.t.dark { hex(0xC1A3F5) } else { hex(0x7541BC) };
                 let title = g.label();
                 let span = Span { target: Target::Graphic(i), from: g.from, to: g.to.min(total), min: 0., max: total, origin: 0., source_speed: 1., rate };
-                paint(ui, b, title, ink, span, self.panel == Panel::Layers && self.selected_layer == i);
+                paint(ui, b, if g.path.is_empty(){title}else{""}, ink, span, self.panel == Panel::Layers && self.selected_layer == i);
+                for key in g.path.visible(){
+                    let x=x_of(g.absolute(key.at));
+                    let y=b.middle().1;
+                    if x>=view.x && x<view.right(){
+                        let colour=if (time-g.absolute(key.at)).abs()<0.0004{ui.t.accent}else{ink};
+                        ui.c.shape(&[(x-4.,y),(x,y-5.),(x+4.,y),(x,y+5.)],colour);
+                    }
+                }
             }
             y += rows.count as f32 * 18.;
         }
@@ -304,7 +312,15 @@ impl Editor {
             } else {
                 (0., v.total)
             };
-            self.pause_at((from.max(lo) + to.min(hi)) / 2.);
+            if !motion.moved && let Target::Graphic(i)=span.target
+                && let Some(g)=self.graphics.get(i) && !g.path.is_empty() {
+                let at=((motion.x-v.view.x) as f64+v.left)/v.scale as f64;
+                let key=g.path.visible().map(|k|g.absolute(k.at)).filter(|t|(*t-at).abs()*v.scale as f64<=7.)
+                    .min_by(|a,b|(*a-at).abs().total_cmp(&(*b-at).abs()));
+                self.pause_at(key.unwrap_or(at).clamp(g.from,(g.to-0.0001).max(g.from)));
+            }else{
+                self.pause_at((from.max(lo) + to.min(hi)) / 2.);
+            }
         } else {
             self.lane_drag = Some(motion);
         }
