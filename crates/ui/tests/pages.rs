@@ -564,3 +564,89 @@ fn an_independent_game_track_survives_a_trim_without_being_mixed_twice(){
     assert_eq!(exported.sound.iter().map(|s|s.title.as_str()).collect::<Vec<_>>(),titles);
     assert!((1.9..2.1).contains(&exported.seconds));
 }
+
+#[test]
+fn library_filters_favorites_and_preserves_project_links_on_rename(){
+    use replay_ui::library::{Catalog,Library,scan};
+    use replay_core::guide::sidecar;
+    let p=clips("catalog");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let catalog=p.root.join("library.json");
+    m.s.library.catalog=Catalog::open(catalog.clone());
+    let clips=m.s.library.list();
+    let first=&clips[0];
+    let source=first.path.clone();
+    let original=std::fs::read(&source).unwrap();
+    stage.click(&mut m,253.,22.);
+    stage.click(&mut m,217.,166.);
+    assert!(m.s.library.catalog.favorite(first));
+    stage.input.right=true;
+    stage.point(&mut m,150.,240.);
+    stage.click(&mut m,209.,298.);
+    assert!(matches!(m.s.dialog,Some(Dialog::Notes{..})));
+    stage.input.text="Лучшее, #CS2, лучшее".into();
+    stage.frame(&mut m);
+    stage.click(&mut m,443.,397.);
+    stage.input.text="Последний раунд, дубль 2".into();
+    stage.frame(&mut m);
+    keep(&stage,"clips-note");
+    stage.key(&mut m,VK_RETURN,false);
+    assert!(m.s.dialog.is_none());
+    let label=m.s.library.catalog.get(first).unwrap();
+    assert_eq!(label.tags,["Лучшее","CS2"]);
+    assert_eq!(label.note,"Последний раунд, дубль 2");
+    stage.point(&mut m,135.,220.);
+    until(&mut stage,&mut m,"quiet preview",|m|m.s.thumbs.are_quiet());
+    settle(&mut stage,&mut m);
+    keep(&stage,"clips-preview");
+    stage.click(&mut m,997.,76.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"clips-list");
+    let mut small=Stage::new((900.,600.),1.5).unwrap();
+    settle(&mut small,&mut m);
+    keep(&small,"clips-small");
+    // Ctrl+F searches tags, notes and dates. Ctrl+A outside the field
+    // must select only the single match.
+    stage.key(&mut m,VK_F,true);
+    stage.input.text="#cs2 РАУНД".into();
+    stage.frame(&mut m);
+    stage.key(&mut m,VK_RETURN,false);
+    stage.key(&mut m,VK_A,true);
+    stage.key(&mut m,VK_F2,false);
+    assert!(matches!(&m.s.dialog,Some(Dialog::Rename{clip,..}) if clip.path==source));
+    stage.key(&mut m,VK_ESCAPE,false);
+    stage.key(&mut m,VK_ESCAPE,false);
+
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![source.clone()]));
+    ready(&mut stage,&mut m);
+    stage.key(&mut m,VK_D,true);
+    stage.key(&mut m,VK_S,true);
+    let doc=std::fs::read_dir(source.parent().unwrap()).unwrap().flatten().map(|v|v.path()).find(|v|v.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let project=std::fs::read(&doc).unwrap();
+    std::fs::write(sidecar(&source),b"local test metadata").unwrap();
+    stage.click(&mut m,253.,22.);
+    m.s.dialog=Some(Dialog::Rename{clip:Box::new(first.clone()),name:"Турнир".into()});
+    stage.key(&mut m,VK_RETURN,false);
+    let to=source.with_file_name("Турнир.mp4");
+    assert!(!source.exists()&&to.is_file(),"failed to rename the active clip");
+    assert_eq!(std::fs::read(sidecar(&to)).unwrap(),b"local test metadata");
+    assert!(!sidecar(&source).exists());
+    assert_eq!(std::fs::read(&to).unwrap(),original);
+    assert_eq!(std::fs::read(&doc).unwrap(),project);
+    assert_eq!(m.editor.parts().len(),2);
+    assert!(m.editor.parts().iter().all(|part|part.path==to));
+    m.s.library=Library::fixed(scan(&p.folder));
+    m.s.library.catalog=Catalog::open(catalog);
+    assert_eq!(m.s.library.catalog.resolve(&source),to);
+    let list=m.s.library.list();
+    let item=list.iter().find(|c|c.path==to).unwrap();
+    assert!(m.s.library.catalog.favorite(item));
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![clips[1].path.clone()]));
+    ready(&mut stage,&mut m);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![doc]));
+    ready(&mut stage,&mut m);
+    assert_eq!(m.editor.parts().len(),2);
+    assert!(m.editor.parts().iter().all(|part|part.path==to));
+    std::fs::write(&source,b"new file").unwrap();
+    assert_eq!(m.s.library.catalog.resolve(&source),source);
+}

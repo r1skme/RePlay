@@ -44,6 +44,7 @@ type Later = Arc<Mutex<Vec<Box<dyn FnOnce(&mut Shared) + Send>>>>;
 pub enum Dialog {
     Ask { title: String, text: String, button: String, danger: bool, act: Option<Act> },
     Rename { clip: Box<Clip>, name: String },
+    Notes{clip:Box<Clip>,tags:String,note:String,focus:bool,error:String},
     Welcome,
     CloseJobs,
     Source{next:config::Target, saving:Option<i64>, error:Option<String>},
@@ -352,7 +353,10 @@ impl Main {
         ui.s.again = true;
         let old = self.page;
         match go {
-            Go::Page(p) => self.page = p,
+            Go::Page(p) => {
+                if old!=Page::Editor && p==Page::Editor{self.editor.enter();}
+                self.page=p;
+            }
             Go::Settings(s) => {
                 self.settings.select(s);
                 self.page = Page::Settings;
@@ -389,6 +393,7 @@ impl Main {
         let (w, h) = match &d {
             Dialog::Ask { text, .. } => (420.0, 130.0 + ui.c.height(text, Style::Body, 372.0)),
             Dialog::Rename { .. } => (440.0, 172.0),
+            Dialog::Notes{..}=>(540.,310.),
             Dialog::Welcome => (540.0, 372.0),
             Dialog::CloseJobs => (584., 201.),
             Dialog::Source{..}=>(592.,218.),
@@ -422,6 +427,29 @@ impl Main {
                     keep = false;
                 }
             }
+            Dialog::Notes{clip,tags,note,focus,error}=>{
+                ui.text(rect(inner.x,inner.y,inner.w,26.),tr("Теги и заметка","Tags and note"),Style::Heading,t.text);
+                ui.text(rect(inner.x,inner.y+28.,inner.w,20.),&clip.title,Style::Body,t.muted);
+                let field=id("library tags",0);
+                if std::mem::take(focus){ui.focus_text(field,tags);}
+                ui.text(rect(inner.x,inner.y+62.,inner.w,18.),tr("Теги через запятую","Tags separated by commas"),Style::SmallStrong,t.muted);
+                ui.field(field,rect(inner.x,inner.y+86.,inner.w,34.),tags,tr("Гайд, лучшие моменты","Tutorial, highlights"));
+                ui.text(rect(inner.x,inner.y+130.,inner.w,18.),tr("Заметка","Note"),Style::SmallStrong,t.muted);
+                ui.field(id("library note",0),rect(inner.x,inner.y+154.,inner.w,34.),note,tr("Что запомнить об этом файле","What to remember about this file"));
+                let row=rect(inner.x,inner.y+196.,inner.w,18.);
+                if error.is_empty(){
+                    ui.text(row,tr("Видно только в вашей библиотеке RePlay.","Only visible in your RePlay library."),Style::Small,t.muted);
+                }else{ui.text(row,error,Style::Small,t.red);}
+                let mut actions=line;
+                if ui.button(id("save label",0),actions.take_right(115.),tr("Сохранить","Save"),None,Kind::Primary) || (free&&ui.i.key(VK_RETURN)&&!ui.has_key_focus()){
+                    match self.s.library.catalog.label(clip,tags,note){
+                        Ok(())=>{keep=false;ui.s.again=true;}
+                        Err(e)=>*error=e,
+                    }
+                }
+                actions.take_right(8.);
+                if ui.button(id("discard label",0),actions.take_right(100.),tr("Отмена","Cancel"),None,Kind::Plain){keep=false;}
+            }
             Dialog::Rename { clip, name } => {
                 ui.c.text(rect(inner.x, inner.y, inner.w, 24.0), tr("Новое имя", "New name"), Style::Heading, t.text, Align::Left);
                 ui.field(id("rename", 0), rect(inner.x, inner.y + 38.0, inner.w, 36.0), name, "");
@@ -430,8 +458,13 @@ impl Main {
                 if ui.button(id("dialog yes", 1), rect(line.right() - w, line.y, w, line.h), ok, None, Kind::Primary)
                     || (free && !ui.has_key_focus() && ui.i.key(VK_RETURN))
                 {
-                    clips::rename(&mut self.s, clip, name);
-                    keep = false;
+                    match clips::rename(&mut self.s,clip,name){
+                        Ok(to)=>{
+                            self.editor.renamed(&clip.path,&to);
+                            keep=false;
+                        }
+                        Err(e)=>self.s.complain(e)
+                    }
                 }
                 let no = tr("Отмена", "Cancel");
                 let wn = ui.button_width(no, None);

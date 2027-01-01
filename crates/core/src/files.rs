@@ -90,6 +90,18 @@ pub fn free(folder: &Path, name: &str, extension: &str) -> PathBuf {
     path
 }
 
+/// Rename a file without overwriting a concurrently created destination.
+pub fn move_new(from:&Path,to:&Path)->std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+    let from = wide(from);
+    let to = wide(to);
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Replace a small application document with a fully written sibling.
     /// A failed write leaves the original document and other writers alone.
 pub fn replace_document(to:&Path, bytes:&[u8])->std::io::Result<()> {
@@ -144,15 +156,7 @@ impl Pending {
     }
 
     pub fn publish(mut self) -> std::io::Result<()> {
-        use std::os::windows::ffi::OsStrExt;
-        let wide = |path: &Path| path.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        // MoveFileW refuses to replace an existing destination, even if
-        // another process created it between new() and publish().
-        let from = wide(&self.path);
-        let to = wide(&self.to);
-        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
+        move_new(&self.path, &self.to)?;
         self.published = true;
         Ok(())
     }

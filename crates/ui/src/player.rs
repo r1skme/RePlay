@@ -31,6 +31,8 @@ impl Mix {
 
 pub enum Cmd {
     Shutdown,
+    /// Leave the page without keeping a decoder, source file or GPU surface pool open.
+    Release,
     /// New parts, and where to be in them, in seconds of the montage.
     Parts(Vec<Part>, f64, u64),
     Gains(Arc<Mix>),
@@ -69,7 +71,7 @@ impl Playback {
             }
             Cmd::Gains(_) | Cmd::Size(..) => return,
             Cmd::Seek(..) => {} // resume from a new position
-            Cmd::Parts(..) | Cmd::Shutdown | Cmd::Play(false) => self.allowed = false,
+            Cmd::Release | Cmd::Parts(..) | Cmd::Shutdown | Cmd::Play(false) => self.allowed = false,
         }
         if let Some(stop) = std::mem::take(&mut self.active).upgrade() {
             stop.store(true, Ordering::Release);
@@ -241,6 +243,12 @@ impl Work {
             for c in list {
                 match c {
                     Cmd::Shutdown => return,
+                    Cmd::Release=>{
+                        play=false;
+                        if let Some((t,_))=go.take(){self.time=t;}
+                        self.open=None;
+                        self.gpu=None;
+                    }
                     Cmd::Parts(p, t, revision) => {
                         self.revision = revision;
                         self.parts = p;
@@ -335,7 +343,7 @@ impl Work {
         let shown = if exact {
             let mut alive = || {
                 early.extend(commands.try_iter());
-                !early.iter().any(|c| matches!(c, Cmd::Shutdown | Cmd::Seek(..) | Cmd::Parts(..)))
+                !early.iter().any(|c| matches!(c, Cmd::Shutdown | Cmd::Release | Cmd::Seek(..) | Cmd::Parts(..)))
             };
             p.at(at, &mut alive)?
         } else {

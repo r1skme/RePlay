@@ -214,7 +214,11 @@ impl Editor {
 
     pub fn leave(&mut self) {
         self.peaks.clear();
-        self.pause();
+        self.player.tell(Cmd::Release);
+    }
+
+    pub(crate) fn enter(&self){
+        if !self.parts.is_empty(){self.player.seek(self.time());}
     }
 
     pub fn pause(&self) {

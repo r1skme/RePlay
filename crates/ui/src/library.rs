@@ -1,5 +1,7 @@
 //! The clips on the disk and their small pictures.
 
+mod catalog;
+pub use catalog::{Catalog,Label};
 use crate::canvas::{Canvas, Image};
 use crate::window::Waker;
 use replay_core::files::{self, Moment};
@@ -56,6 +58,7 @@ pub(crate) fn without_date(name: &str) -> &str {
 pub fn read_clip(path: &Path, game: &str) -> Option<Clip> {
     let kind = kind_of(path)?;
     let about = std::fs::metadata(path).ok()?;
+    if !about.is_file() {return None;}
     let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
     let name = path.file_stem()?.to_string_lossy().into_owned();
     let title = without_date(&name).to_string();
@@ -81,6 +84,7 @@ pub fn scan(folder: &Path) -> Vec<Clip> {
 }
 
 pub struct Library {
+    pub catalog:Catalog,
     send: Option<Sender<PathBuf>>,
     pub clips: Arc<Mutex<Arc<Vec<Clip>>>>,
     pub ready: Arc<std::sync::atomic::AtomicBool>,
@@ -108,11 +112,11 @@ impl Library {
                 waker.wake();
             }
         });
-        Library { send: Some(send), clips, ready }
+        Library { catalog:Catalog::open(paths::data().join("library.json")),send: Some(send), clips, ready }
     }
 
     pub fn fixed(list: Vec<Clip>) -> Self {
-        Library { send: None, clips: Arc::new(Mutex::new(Arc::new(list))), ready: Arc::new(true.into()) }
+        Library { catalog:Catalog::default(),send: None, clips: Arc::new(Mutex::new(Arc::new(list))), ready: Arc::new(true.into()) }
     }
 
     pub fn look(&self, folder: &Path) {
@@ -288,6 +292,13 @@ impl Thumbs {
 
     pub fn of(&mut self, clip: &Clip) -> Option<(Option<&Image>, Inside)> {
         self.ask(Want { key: clip.key, path: clip.path.clone(), kind: clip.kind, at: None, width: 480 })
+    }
+
+    /// The source stamp participates in the key so replacing a file
+    /// cannot display stale preview frames in the library.
+    pub fn scrub(&mut self,clip:&Clip,seconds:f64)->Option<&Image>{
+        let key=crate::ui::id("silent card",(clip.key^seconds.to_bits()) as usize);
+        self.ask(Want{key,path:clip.path.clone(),kind:Kind::Video,at:Some((seconds,false)),width:320})?.0
     }
 
     /// For the timeline of the editor.

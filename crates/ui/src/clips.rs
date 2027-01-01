@@ -9,6 +9,9 @@ use replay_core::config::{Action, CodecWish, Container, Quality};
 use replay_core::files::{self, Moment};
 use replay_core::{i18n, paths, tr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+mod browse;
+use browse::{Index,Filter,star,details};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -16,74 +19,106 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 #[derive(Default)]
 pub struct Clips {
-    search: String,
-    game: Option<String>,
-    kind: usize,
-    order: usize,
-    chosen: Vec<PathBuf>,
-    last: usize,
+    filter:Filter,
+    index:Index,
+    rows:bool,
+    chosen:Vec<PathBuf>,
+    last:usize,
 }
 
 const TEXT: f32 = 48.0;
 
 impl Clips {
     pub fn page(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect) {
-        let t = ui.t;
-        let all = s.library.list();
-        self.chosen.retain(|p| all.iter().any(|c| c.path == *p));
-        let mut area = r.pad(32.0, 0.0);
-        let mut head = area.take_top(64.0).pad(0.0, 15.0);
-        ui.field(id("search", 0), head.take_left(220.0), &mut self.search, tr("Найти", "Search"));
-        head.take_left(10.0);
-        let mut games: Vec<&str> = all.iter().map(|c| c.game.as_str()).filter(|g| !g.is_empty()).collect();
-        games.sort_unstable();
-        games.dedup();
-        let names: Vec<String> = std::iter::once(tr("Все игры", "All games").to_string()).chain(games.iter().map(|g| g.to_string())).collect();
-        let current = self.game.as_ref().and_then(|g| names.iter().position(|n| n == g)).unwrap_or(0);
-        if let Some(n) = ui.dropdown(id("game", 0), head.take_left(190.0), &names, current) {
-            self.game = (n > 0).then(|| names[n].clone());
+        let all=s.library.list();
+        self.index.source(&all);
+        let mut area=r.pad(32.,0.);
+        let mut head=area.take_top(64.).pad(0.,15.);
+        let before=self.filter.clone();
+        if ui.enabled && ui.i.ctrl_key('F'){
+            ui.focus_text(id("search",0),&self.filter.search);
         }
-        head.take_left(10.0);
-        let kinds = [tr("Всё", "All"), tr("Видео", "Videos"), tr("Скриншоты", "Screenshots")];
-        let w = ui.segments_width(&kinds);
-        if let Some(n) = ui.segments(id("kind", 0), head.take_left(w), &kinds, self.kind) {
-            self.kind = n;
-        }
-        if ui.icon_button(id("open folder", 0), head.take_right(34.0), '\u{E838}', tr("Открыть папку", "Open the folder")) {
-            let folder = s.c.output.folder.clone();
-            let _ = std::fs::create_dir_all(&folder);
+        if ui.enabled && ui.i.key(VK_F5){s.refresh();}
+        if ui.icon_button(id("open folder",0),head.take_right(34.),'\u{E838}',tr("Открыть папку","Open folder")){
+            let folder=s.c.output.folder.clone();
+            let _=std::fs::create_dir_all(&folder);
             launch(&folder);
         }
-        head.take_right(6.0);
-        let orders = [tr("Сначала новые", "Newest first").to_string(), tr("Сначала старые", "Oldest first").to_string(), tr("Сначала большие", "Largest first").to_string()];
-        if let Some(n) = ui.dropdown(id("order", 0), head.take_right(170.0), &orders, self.order) {
-            self.order = n;
+        if ui.icon_toggle(id("rows",0),head.take_right(34.),if self.rows{'\u{E80A}'}else{'\u{E8FD}'},if self.rows{tr("Плитки","Grid")}else{tr("Список","List")},self.rows){
+            self.rows = !self.rows;
+            ui.scroll_to(id("clips",0),0.);
+        }
+        head.take_right(8.);
+        let orders=[tr("Сначала новые","Newest first"),tr("Сначала старые","Oldest first"),tr("Сначала большие","Largest first"),tr("По названию","By name")].map(String::from);
+        if let Some(n)=ui.dropdown(id("order",0),head.take_right(164.),&orders,self.filter.order){
+            self.filter.order=n;
+        }
+        let kinds=[tr("Всё","All"),tr("Видео","Videos"),tr("Снимки","Screenshots")];
+        let w=ui.segments_width(&kinds);
+        let room=head.w-w-34.-34.;
+        let mut search=head.take_left((room*0.58).clamp(148.,292.));
+        if !self.filter.search.is_empty() {
+            let b=search.take_right(29.);
+            if ui.icon_button(id("clear search",0),b,'\u{E711}',tr("Очистить поиск","Clear search")){
+                self.filter.search.clear();
+                ui.focus_text(id("search",0),"");
+            }
+        }
+        ui.field(id("search",0),search,&mut self.filter.search,tr("Название, игра или тег","Name, game or tag"));
+        head.take_left(10.);
+        let current=self.filter.game.as_ref().and_then(|g|self.index.games.iter().skip(1).position(|v|v==g)).map_or(0,|n|n+1);
+        if current==0 && s.library.is_ready(){self.filter.game=None;}
+        if let Some(n)=ui.dropdown(id("game",0),head.take_left((room*0.42).clamp(96.,200.)),&self.index.games,current){
+            self.filter.game=(n>0).then(||self.index.games[n].clone());
+        }
+        head.take_left(10.);
+        if let Some(n)=ui.segments(id("kind",0),head.take_left(w),&kinds,self.filter.kind){
+            self.filter.kind=n;
+        }
+        head.take_left(6.);
+        if ui.icon_toggle(id("favorite filter",0),head.take_left(34.),if self.filter.stars{'\u{E735}'}else{'\u{E734}'},tr("Только избранное","Favorites only"),self.filter.stars) {
+            self.filter.stars = !self.filter.stars;
         }
 
-        let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(String::from).collect();
-        let mut list: Vec<&Clip> = all
-            .iter()
-            .filter(|c| self.game.as_ref().is_none_or(|g| *g == c.game))
-            .filter(|c| self.kind == 0 || (self.kind == 1) == (c.kind == File::Video))
-            .filter(|c| words.is_empty() || { let n = format!("{} {}", c.title, c.game).to_lowercase(); words.iter().all(|w| n.contains(w.as_str())) })
-            .collect();
-        match self.order {
-            1 => list.reverse(),
-            2 => list.sort_by_key(|c| std::cmp::Reverse(c.bytes)),
-            _ => {}
+        if before!=self.filter{
+            self.chosen.clear();
+            ui.scroll_to(id("clips",0),0.);
         }
-        if list.is_empty() {
-            empty(ui, s, area, all.is_empty());
+        if self.index.apply(&self.filter,&s.library.catalog){
+            self.chosen.retain(|p|self.index.visible.contains_key(p));
+        }
+        let list:Vec<&Clip>=self.index.matches.iter().map(|&n|&all[n]).collect();
+        if list.is_empty(){
+            empty(ui,s,area,all.is_empty());
+            if !all.is_empty(){
+                let reset=rect(area.middle().0-90.,area.middle().1+54.,180.,34.);
+                if ui.button(id("reset filters",0),reset,tr("Сбросить фильтры","Clear filters"),None,Kind::Plain){
+                    self.filter=Filter::default();
+                    ui.s.again=true;
+                }
+            }
             return;
         }
-        let bar = if self.chosen.is_empty() { None } else { Some(area.take_bottom(64.0)) };
-        self.grid(ui, s, area, &list);
-        if let Some(b) = bar {
-            self.selection(ui, s, b, &all);
-        } else if ui.enabled && !ui.is_editing() && ui.i.ctrl_key('A') {
-            self.chosen = list.iter().map(|c| c.path.clone()).collect();
+        let bar=if self.chosen.is_empty(){None}else{Some(area.take_bottom(64.))};
+        if self.rows{self.rows_page(ui,s,area,&list);}else{self.grid(ui,s,area,&list);}
+        if let Some(b)=bar{self.selection(ui,s,b,&all);}
+        if ui.enabled && !ui.is_editing() && ui.i.ctrl_key('A'){
+            self.chosen=list.iter().map(|c|c.path.clone()).collect();
+            ui.s.again=true;
         }
-        let _ = t;
+    }
+
+    fn select(&mut self,ui:&mut Ui,list:&[&Clip],n:usize,on:bool){
+        if ui.i.shift && !self.chosen.is_empty(){
+            let (a,b)=(self.last.min(n),self.last.max(n).min(list.len()-1));
+            let mut already:std::collections::HashSet<_>=self.chosen.iter().cloned().collect();
+            for c in &list[a..=b]{
+                if already.insert(c.path.clone()){self.chosen.push(c.path.clone());}
+            }
+        }else if on{self.chosen.push(list[n].path.clone());}
+        else{self.chosen.retain(|p|*p!=list[n].path);}
+        self.last=n;
+        ui.s.again=true;
     }
 
     fn grid(&mut self, ui: &mut Ui, s: &mut Shared, area: Rect, list: &[&Clip]) {
@@ -94,7 +129,7 @@ impl Clips {
         let w = (inner - GAP * (columns - 1) as f32) / columns as f32;
         let h = w * 9.0 / 16.0 + TEXT;
         // By size there are no days.
-        let by_day = self.order != 2;
+        let by_day = self.filter.order < 2;
         let today = files::now();
         let mut places = Vec::with_capacity(list.len());
         let mut heads = Vec::new();
@@ -137,22 +172,7 @@ impl Clips {
             let mut on = self.chosen.contains(&c.path);
             let was = on;
             card(ui, s, c, b, Some((&mut on, !self.chosen.is_empty())));
-            if on != was {
-                if ui.i.shift && !self.chosen.is_empty() {
-                    let (a, b) = (self.last.min(n), self.last.max(n).min(list.len() - 1));
-                    for c in &list[a..=b] {
-                        if !self.chosen.contains(&c.path) {
-                            self.chosen.push(c.path.clone());
-                        }
-                    }
-                } else if on {
-                    self.chosen.push(c.path.clone());
-                } else {
-                    self.chosen.retain(|p| *p != c.path);
-                }
-                self.last = n;
-                ui.s.again = true;
-            }
+            if on!=was{self.select(ui,list,n,on);}
         }
         ui.end_scroll();
     }
@@ -160,7 +180,11 @@ impl Clips {
     fn selection(&mut self, ui: &mut Ui, s: &mut Shared, r: Rect, all: &[Clip]) {
         let t = ui.t;
         ui.c.hair(r.x - 32.0, r.y, r.w + 64.0, 0.0, t.line);
-        let picked: Vec<&Clip> = self.chosen.iter().filter_map(|p| all.iter().find(|c| c.path == *p)).collect();
+        let picked:Vec<&Clip>=self.chosen.iter().filter_map(|p|self.index.visible.get(p).map(|&n|&all[n])).collect();
+        let shortcuts=ui.enabled && !ui.is_editing();
+        if shortcuts && ui.i.key(VK_F2) && let [c]=&picked[..]{
+            rename_dialog(s,c);
+        }
         let bytes: u64 = picked.iter().map(|c| c.bytes).sum();
         let text = format!("{} · {}", i18n::count(picked.len() as u64, ["файл", "файла", "файлов"], ["file", "files"]), i18n::bytes(bytes));
         let mut line = r.pad(0.0, 15.0);
@@ -172,7 +196,7 @@ impl Clips {
         line.take_right(8.0);
         let label = tr("Удалить", "Delete");
         let w = ui.button_width(label, Some(' '));
-        if ui.button(id("choose delete", 0), line.take_right(w), label, Some('\u{E74D}'), Kind::Danger) || (ui.enabled && ui.i.key(VK_DELETE)) {
+        if ui.button(id("choose delete", 0), line.take_right(w), label, Some('\u{E74D}'), Kind::Danger) || (shortcuts && ui.i.key(VK_DELETE)) {
             delete(s, self.chosen.clone());
         }
         line.take_right(8.0);
@@ -181,6 +205,12 @@ impl Clips {
         if ui.button(id("choose copy", 0), line.take_right(w), label, Some('\u{E8C8}'), Kind::Plain) {
             copy_files(s, self.chosen.clone());
             done = true;
+        }
+        line.take_right(6.);
+        let all_star=picked.iter().all(|c|s.library.catalog.favorite(c));
+        if ui.icon_toggle(id("choose star",0),line.take_right(34.),if all_star{'\u{E735}'}else{'\u{E734}'},if all_star{tr("Убрать из избранного","Remove from favorites")}else{tr("В избранное","Add to favorites")},all_star){
+            star(s,&picked,!all_star);
+            ui.s.again=true;
         }
         // In the order in which they happened.
         let mut videos: Vec<&&Clip> = picked.iter().filter(|c| c.kind == File::Video).collect();
@@ -257,11 +287,16 @@ pub fn card(ui: &mut Ui, s: &mut Shared, c: &Clip, r: Rect, select: Option<(&mut
     let on = select.as_ref().is_some_and(|x| *x.0);
     // Small buttons lie on top, so they are asked first.
     let more = rect(picture.right() - 36.0, picture.y + 6.0, 30.0, 30.0);
+    let favorite=rect(more.x-34.,more.y,30.,30.);
+    let starred=s.library.catalog.favorite(c);
     let tick = rect(picture.x + 8.0, picture.y + 8.0, 24.0, 24.0);
     let over = ui.enabled && ui.i.inside && r.has(ui.i.mouse);
     let menu_open = s.menu.as_ref().is_some_and(|m| m.key == key) && ui.s.has_popup();
     let (more_touch, tick_touch) = (ui.touch(key ^ 1, more), if select.is_some() { ui.touch(key ^ 2, tick) } else { Touch::default() });
-    let touch = if more_touch.hot || tick_touch.hot { Touch::default() } else { ui.touch(key, r) };
+    let star_touch=ui.touch(key^3,favorite);
+    if star_touch.clicked{star(s,&[c],!starred);ui.s.again=true;}
+    ui.tip(key^4,star_touch,favorite,if starred{tr("Убрать из избранного","Remove from favorites")}else{tr("В избранное","Add to favorites")});
+    let touch = if more_touch.hot || tick_touch.hot || star_touch.hot { Touch::default() } else { ui.touch(key, r) };
     let h = ui.ease(key, if over || menu_open { 1.0 } else { 0.0 });
 
     ui.c.fill(picture, 8.0, t.panel);
@@ -272,16 +307,33 @@ pub fn card(ui: &mut Ui, s: &mut Shared, c: &Clip, r: Rect, select: Option<(&mut
         Some((None, _)) => ui.c.icon(picture, '\u{E8B2}', Style::IconLarge, t.muted.fade(0.5)),
         None => {}
     }
+    // Scrub the preview using a limited set of keyframes. Work is
+    // cancellable and never opens a sound device or writes preview files.
+    let mut preview=None;
+    if select.is_some() && touch.hot && picture.has(ui.i.mouse) && h>0.92 && !on && c.kind==File::Video && inside.seconds>0.{
+        let fraction=((ui.i.mouse.0-picture.x)/picture.w).clamp(0.,1.);
+        let steps=inside.seconds.ceil().clamp(2.,32.);
+        let at=((fraction as f64*steps).floor()/steps*inside.seconds).min((inside.seconds-0.03).max(0.));
+        if let Some(image)=s.thumbs.scrub(c,at){
+            ui.c.image(image,picture,8.,1.);
+            preview=Some((at,fraction));
+        }
+    }
     let shade = hex(0x0B0C0D);
     if h > 0.0 {
         ui.c.fill(picture, 8.0, shade.fade(0.28 * h));
         let m = picture.middle();
-        if c.kind == File::Video && !more_touch.hot && !tick_touch.hot {
+        if c.kind == File::Video && !more_touch.hot && !tick_touch.hot && !star_touch.hot && preview.is_none() {
             ui.c.disc(m, 20.0, shade.fade(0.62 * h));
             ui.c.shape(&[(m.0 - 5.5, m.1 - 8.5), (m.0 + 9.0, m.1), (m.0 - 5.5, m.1 + 8.5)], hex(0xFFFFFF).fade(h));
         }
         ui.c.fill(more, 6.0, shade.fade(if more_touch.hot { 0.85 } else { 0.6 } * h));
         ui.c.icon(more, '\u{E712}', Style::Icon, hex(0xFFFFFF).fade(h));
+    }
+    if h>0. || starred{
+        let a=if starred{1.}else{h};
+        ui.c.fill(favorite,6.,shade.fade(if star_touch.hot{0.86}else{0.62}*a));
+        ui.c.icon(favorite,if starred{'\u{E735}'}else{'\u{E734}'},Style::Icon,if starred{t.accent}else{hex(0xFFFFFF).fade(a)});
     }
     if let Some((_, any)) = &select
         && (over || on || *any)
@@ -294,6 +346,12 @@ pub fn card(ui: &mut Ui, s: &mut Shared, c: &Clip, r: Rect, select: Option<(&mut
         }
     }
     let badge = match c.kind {
+        File::Video if preview.is_some()=>{
+            let (at,fraction)=preview.unwrap();
+            ui.c.fill(rect(picture.x+6.,picture.bottom()-5.,picture.w-12.,3.),1.5,shade.fade(0.6));
+            ui.c.fill(rect(picture.x+6.,picture.bottom()-5.,(picture.w-12.)*fraction,3.),1.5,t.accent);
+            format!("{} / {}",i18n::clock(at.floor()),i18n::clock(inside.seconds.round()))
+        }
         File::Video if inside.seconds > 0.0 => i18n::clock(inside.seconds.round()),
         File::Picture if inside.width > 0 => format!("{}×{}", inside.width, inside.height),
         _ => String::new(),
@@ -316,17 +374,16 @@ pub fn card(ui: &mut Ui, s: &mut Shared, c: &Clip, r: Rect, select: Option<(&mut
     ui.text(rect(r.x + 1.0, picture.bottom() + 7.0, r.w - 2.0, 20.0), &c.title, Style::Strong, t.text);
     let today = files::now();
     let day = day_name(&c.when, &today);
-    let about = format!("{day}, {}:{:02} · {}", c.when.hour, c.when.minute, i18n::bytes(c.bytes));
+    let mut about=s.library.catalog.get(c).map(details).unwrap_or_default();
+    if about.is_empty(){about=format!("{day}, {:02}:{:02} · {}", c.when.hour, c.when.minute, i18n::bytes(c.bytes));}
+    else if touch.hot && ui.i.mouse.1>picture.bottom(){ui.tip(key^5,touch,r,&about);}
     ui.text(rect(r.x + 1.0, picture.bottom() + 26.0, r.w - 2.0, 18.0), &about, Style::Small, t.muted);
 
-    if touch.hot || more_touch.hot || tick_touch.hot {
+    if touch.hot || more_touch.hot || tick_touch.hot || star_touch.hot {
         ui.s.pointer = Pointer::Hand;
     }
     if more_touch.clicked || touch.right {
-        let from = if touch.right { rect(ui.i.mouse.0, ui.i.mouse.1, 230.0, 0.0) } else { rect(more.right() - 230.0, more.y, 230.0, more.h) };
-        let items = items(s, c);
-        s.menu = Some(c.clone());
-        ui.open_menu(id("clip menu", 0), from, items.iter().map(|i| i.1.to_string()).collect(), usize::MAX);
+        open_menu(ui,s,c,more,touch.right);
     }
     if let Some((on, any)) = select
         && (tick_touch.clicked || (touch.clicked && (any || ui.i.ctrl)))
@@ -335,6 +392,18 @@ pub fn card(ui: &mut Ui, s: &mut Shared, c: &Clip, r: Rect, select: Option<(&mut
     } else if touch.clicked {
         open(s, c);
     }
+}
+
+fn open_menu(ui:&mut Ui,s:&mut Shared,c:&Clip,more:Rect,right:bool){
+        let from = if right { rect(ui.i.mouse.0, ui.i.mouse.1, 230.0, 0.0) } else { rect(more.right() - 230.0, more.y, 230.0, more.h) };
+        let items = items(s, c);
+        s.menu = Some(c.clone());
+        ui.open_menu(id("clip menu", 0), from, items.iter().map(|i| i.1.to_string()).collect(), usize::MAX);
+}
+
+fn rename_dialog(s:&mut Shared,c:&Clip){
+    let name=c.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    s.dialog=Some(Dialog::Rename{clip:Box::new(c.clone()),name});
 }
 
 fn open(s: &mut Shared, c: &Clip) {
@@ -352,6 +421,7 @@ enum Item {
     Small,
     Discord,
     Show,
+    Notes,
     Rename,
     Delete,
     Line,
@@ -365,6 +435,7 @@ fn items(s: &Shared, c: &Clip) -> Vec<(Item, &'static str)> {
     } else {
         list.push((Item::Edit, tr("Разметить снимок", "Annotate screenshot")));
     }
+    list.push((Item::Notes,tr("Теги и заметка","Tags and note")));
     list.push((Item::Play, tr("Открыть в другой программе", "Open in another program")));
     list.push((Item::Copy, tr("Скопировать", "Copy")));
     if video {
@@ -389,9 +460,10 @@ pub fn menu(ui: &mut Ui, s: &mut Shared) {
         Item::Small => small_copy(s, c.path, c.title),
         Item::Discord => to_discord(s, c),
         Item::Show => reveal(s, &c.path),
-        Item::Rename => {
-            let name = c.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            s.dialog = Some(Dialog::Rename { clip: Box::new(c), name });
+        Item::Rename=>rename_dialog(s,&c),
+        Item::Notes=>{
+            let entry=s.library.catalog.get(&c).cloned().unwrap_or_default();
+            s.dialog=Some(Dialog::Notes{clip:Box::new(c),tags:entry.text(),note:entry.note,focus:true,error:String::new()});
         }
         Item::Delete => delete(s, vec![c.path]),
         Item::Line => {}
@@ -428,27 +500,45 @@ fn copy_files(s: &mut Shared, list: Vec<PathBuf>) {
     }
 }
 
-pub fn rename(s: &mut Shared, c: &Clip, name: &str) {
-    let name = files::clean(name);
-    let extension = c.path.extension().unwrap_or_default().to_string_lossy().into_owned();
-    let to = c.path.with_file_name(format!("{name}.{extension}"));
-    if to == c.path {
-        return;
-    }
-    // Another spelling of the same name is still the same file.
+/// Keep the media file, the optional local pointer track and the catalog
+/// together. Neither the move nor rollback overwrites an existing file.
+fn move_clip(c:&Clip,to:&Path,catalog:&mut crate::library::Catalog)->Result<(),String>{
     let same = to.to_string_lossy().to_lowercase() == c.path.to_string_lossy().to_lowercase();
-    if to.exists() && !same {
-        return s.complain(tr("Такой файл уже есть", "There is such a file already"));
+    let source=replay_core::guide::sidecar(&c.path);
+    let target=replay_core::guide::sidecar(to);
+    if !same && to.exists() { return Err(tr("Такой файл уже есть","A file with this name already exists").into()); }
+    if !same && target.exists() { return Err(tr("Для этого имени уже есть данные курсора","Mouse data already exists for this name").into()); }
+    let Some(actual)=crate::library::read_clip(&c.path,&c.game) else {return Err(tr("Файл недоступен","File unavailable").into());};
+    if actual.key!=c.key{return Err(tr("Файл изменился, обновите библиотеку","File changed. Refresh the library.").into());}
+    let has_track=source.is_file();
+    files::move_new(&c.path,to).map_err(|e|e.to_string())?;
+    let mut moved=false;
+    let result=(||{
+        if has_track {
+            files::move_new(&source,&target).map_err(|e|e.to_string())?;
+            moved=true;
+        }
+        catalog.renamed(c,to)
+    })();
+    if let Err(e)=result{
+        let track=!moved || files::move_new(&target,&source).is_ok();
+        if files::move_new(to,&c.path).is_err() || !track{
+            return Err(tr("Не удалось вернуть исходные имена. Проверьте папку клипа.","Could not restore the original names. Check the clip folder.").into());
+        }
+        return Err(e);
     }
-    let src_mouse=replay_core::guide::sidecar(&c.path);
-    let dst_mouse=replay_core::guide::sidecar(&to);
-    if !same && dst_mouse.exists() { return s.complain(tr("Для этого имени уже есть данные курсора","Mouse data already exists for this name")); }
-    if let Err(e)=std::fs::rename(&c.path,&to) { return s.complain(e.to_string()); }
-    if src_mouse.is_file() && let Err(e)=std::fs::rename(&src_mouse,&dst_mouse) {
-        let _=std::fs::rename(&to,&c.path);
-        s.complain(e.to_string());
-    }
+    Ok(())
+}
+
+pub fn rename(s:&mut Shared,c:&Clip,name:&str)->Result<PathBuf,String>{
+    if name.trim().is_empty(){return Err(tr("Введите имя файла","Enter a file name").into());}
+    let name=files::clean(name);
+    let extension=c.path.extension().unwrap_or_default().to_string_lossy();
+    let to=c.path.with_file_name(format!("{name}.{extension}"));
+    if to==c.path{return Ok(to);}
+    let result=move_clip(c,&to,&mut s.library.catalog);
     s.refresh();
+    result.map(|_|to)
 }
 
 /// Moves files into the recycle bin, after a question.

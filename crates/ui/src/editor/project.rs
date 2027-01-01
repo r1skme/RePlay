@@ -335,6 +335,27 @@ impl Editor {
         }
     }
 
+    /// The library may rename a source while this timeline is in the background.
+    pub(crate) fn renamed(&mut self,from:&Path,to:&Path) {
+        if from==to || !(self.infos.contains_key(from) || self.images.contains_key(from)){return;}
+        let at=self.time();
+        let replace=|path:&Path| if path==from {to.to_owned()} else {path.to_owned()};
+        if let Some(mut info)=self.infos.remove(from){
+            Arc::make_mut(&mut info).path=to.to_owned();
+            self.infos.insert(to.to_owned(),info);
+        }
+        if let Some(image)=self.images.remove(from){self.images.insert(to.to_owned(),image);}
+        if let Some(guide)=self.effects.guides.remove(from){self.effects.guides.insert(to.to_owned(),guide);}
+        for path in &mut self.suggestions{*path=replace(path);}
+        for state in self.past.iter_mut().chain(&mut self.future).chain(&mut self.gesture){state.map_sources(replace);}
+        self.draft.renamed(replace);
+        let mut now=self.snapshot();
+        now.map_sources(replace);
+        self.peaks.clear();
+        self.restore(now,at);
+        self.leave();
+    }
+
     pub(super) fn open_project(&mut self, s: &mut Shared, path: &Path) -> Result<(), String> {
         let problem = || tr("Не удалось прочитать проект RePlay", "Unable to read RePlay project").to_string();
         if !is_project(path) || path.metadata().map_err(|_| problem())?.len() > 8 * 1024 * 1024 {
@@ -345,7 +366,10 @@ impl Editor {
             return Err(problem());
         }
         let parent = path.parent().unwrap_or(Path::new("."));
-        doc.montage.map_sources(|source| if source.is_absolute() { source.to_owned() } else { parent.join(source) });
+        doc.montage.map_sources(|source|{
+            let path=if source.is_absolute(){source.to_owned()}else{parent.join(source)};
+            s.library.catalog.resolve(&path)
+        });
         let sources = doc.montage.validate()?;
         let mut images = HashMap::new();
         for g in &doc.montage.graphics {
@@ -381,7 +405,7 @@ impl Snapshot {
         comparable.chosen = other.chosen;
         &comparable == other
     }
-    fn map_sources(&mut self, map: impl Fn(&Path) -> PathBuf) {
+    pub(super) fn map_sources(&mut self, map: impl Fn(&Path) -> PathBuf) {
         self.included.retain(|k,_|self.parts.iter().any(|p|p.path==*k));
         self.included=std::mem::take(&mut self.included).into_iter().map(|(p,v)|(map(&p),v)).collect();
         self.volumes.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
