@@ -525,3 +525,42 @@ fn a_source_change_waits_for_its_own_successful_save(){
     assert!(m.s.dialog.is_none());
     assert_eq!(m.s.c.video.target,next);
 }
+
+#[test]
+fn an_independent_game_track_survives_a_trim_without_being_mixed_twice(){
+    let p=clips("routing");
+    let input=p.folder.join("Capture.mp4");
+    let titles=["Mix","System","Microphone","Game","Voice chat"];
+    clip_with_tracks(&input,1,4,&[],&titles);
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![input.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.click(&mut m,880.,116.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"editor-routing");
+    stage.key(&mut m,VK_S,true);
+    let project=std::fs::read_dir(&p.folder).unwrap().flatten().map(|v|v.path()).find(|v|v.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let decision=||serde_json::from_slice::<serde_json::Value>(&std::fs::read(&project).unwrap()).unwrap();
+    let doc=decision();
+    let levels=|v:&serde_json::Value,k:&str|v["montage"][k].as_object().unwrap().values().next().unwrap().clone();
+    assert_eq!(levels(&doc,"included"),serde_json::json!([true,true,false,false]));
+    assert_eq!(levels(&doc,"volumes"),serde_json::json!([1.,1.,1.,1.]));
+    // Mute one independent track explicitly. Undo must restore its
+    // inclusion in the file without turning it on in the stereo mix.
+    stage.click(&mut m,787.,450.);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(levels(&decision(),"volumes"),serde_json::json!([1.,1.,1.,0.]));
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(levels(&decision(),"volumes"),serde_json::json!([1.,1.,1.,1.]));
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![project]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.click(&mut m,378.,545.);
+    stage.key(&mut m,VK_O,false);
+    assert!((1.9..2.1).contains(&m.editor.parts()[0].seconds()));
+    let exported=save(&mut stage,&mut m);
+    assert_eq!(exported.sound.iter().map(|s|s.title.as_str()).collect::<Vec<_>>(),titles);
+    assert!((1.9..2.1).contains(&exported.seconds));
+}

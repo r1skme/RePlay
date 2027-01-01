@@ -55,7 +55,8 @@ impl AudioPlan {
                         "Микрофон" => "Microphone".into(),
                         "Система" => "System".into(),
                         "Игра" => "Game".into(),
-                        "Чат" => "Chat".into(),
+                        "Чат"|"Голосовой чат"|"Voice chat" => "Chat".into(),
+                        "Приложение окна"=>"Window app".into(),
                         name => name.chars().take(128).collect(),
                     };
                     let n = seen.entry(title.clone()).or_insert(0);

@@ -331,10 +331,11 @@ impl Editor {
             );
             return;
         }
-        let levels = self.volumes.entry(part.path.clone()).or_insert_with(|| default_levels(&info));
+        let levels=self.volumes.entry(part.path.clone()).or_insert_with(||default_mixer(&info).0);
+        let routes=self.included.entry(part.path.clone()).or_insert_with(||default_mixer(&info).1);
         let mut row = c.row(32.);
         if ui.icon_button(id("reset audio", 0), row.take_right(32.), '\u{E72C}', tr("Вернуть исходный звук", "Restore original sound")) {
-            *levels = default_levels(&info);
+            (*levels,*routes)=default_mixer(&info);
         }
         ui.text(row, tr("Дорожки источника", "Source tracks"), Style::Strong, ui.t.text);
         if levels.is_empty() {
@@ -354,13 +355,22 @@ impl Editor {
                     "Microphone" | "Микрофон" => tr("Микрофон", "Microphone").to_owned(),
                     "System" | "Система" => tr("Система", "System").to_owned(),
                     "Game" | "Игра" => tr("Игра", "Game").to_owned(),
-                    "Chat" | "Чат" => tr("Чат", "Chat").to_owned(),
+                    "Chat" | "Чат" | "Voice chat" | "Голосовой чат" => tr("Чат", "Chat").to_owned(),
+                    "Window app" | "Приложение окна"=>tr("Приложение","Window app").to_owned(),
                     _ => a.title.clone(),
                 })
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| format!("{} {}", tr("Дорожка", "Track"), n + 1));
             let mut head = c.row(28.);
-            ui.c.text(head.take_right(58.), &format!("{:.0} %", *v * 100.), Style::SmallStrong, ui.t.muted, Align::Right);
+            ui.c.text(head.take_right(48.), &format!("{:.0} %", *v * 100.), Style::SmallStrong, ui.t.muted, Align::Right);
+            if let Some(route)=routes.get_mut(n){
+                let label=if *route{tr("В миксе","In mix")}
+                    else if self.effects.audio==AudioMode::Separate{tr("Отдельно","Separate")}
+                    else{tr("Вне микса","Excluded")};
+                if ui.button(id("in mix",n),head.take_right(94.),label,None,if *route{Kind::Plain}else{Kind::Ghost}){
+                    *route = !*route;
+                }
+            }
             if ui.icon_button(
                 id("mute track", n),
                 head.take_left(28.),
@@ -374,14 +384,19 @@ impl Editor {
                 *v = if (*v - 1.).abs() < 0.05 { 1. } else { (*v * 20.).round() / 20. };
             }
         }
+        if info.sound.iter().skip(offset).any(|s|matches!(s.title.as_str(),"System"|"Система"))
+            && info.sound.iter().skip(offset).any(|s|!matches!(s.title.as_str(),"System"|"Система"|"Микрофон"|"Microphone")){
+            c.note(ui,tr("Система уже содержит звуки приложений. Чтобы оставить только игру, исключите систему из микса и включите игру.",
+                "System audio includes the apps. Exclude System from the mix and include Game to hear the game alone."));
+        }
         c.gap(ui);
         c.seconds(ui, id("sound fade", 0), tr("Плавный вход и выход", "Audio fade in and out"), &mut self.fade, 3.);
         c.note(
             ui,
             match self.effects.audio {
                 AudioMode::Separate => tr(
-                    "Первая дорожка — общий звук. За ней сохранятся включённые источники. Ноль исключает источник.",
-                    "The first track is the stereo mix, followed by enabled sources. Set a source to zero to exclude it.",
+                    "«Отдельно» сохраняет дорожку вне общего микса. Нулевая громкость убирает саму дорожку из файла.",
+                    "Separate keeps the track outside the mix. Set volume to zero to remove the track from the file.",
                 ),
                 _ => tr("В файле останется только то, что слышно при просмотре.", "Only the sound you hear in the preview goes into the file."),
             },
@@ -418,7 +433,7 @@ impl Editor {
             if ui.button(id("suggest zooms", 0), c.row(36.), &label, Some('\u{E945}'), Kind::Plain) {
                 style.suggest(&g.track, seconds);
                 if let Some(z) = style.zooms.iter().find(|z| z.to > part.from && z.from < part.to) {
-                    self.player.tell(Cmd::Seek(global((z.from + 0.43).min(z.to))));
+                    self.player.seek(global((z.from + 0.43).min(z.to)));
                 }
             }
             c.y += 8.;
@@ -499,7 +514,7 @@ impl Editor {
                 }
                 let label = format!("{}   –   {}      {}×", fine(global(z.from)), fine(global(z.to)), decimal(z.power));
                 if ui.button(id("zoom choose", i), item, &label, None, if Some(i) == selected { Kind::Plain } else { Kind::Ghost }) {
-                    self.player.tell(Cmd::Seek(global((z.from + 0.45).min((z.from + z.to) / 2.))));
+                    self.player.seek(global((z.from + 0.45).min((z.from + z.to) / 2.)));
                 }
             }
         }
@@ -507,7 +522,7 @@ impl Editor {
 
     pub(super) fn pause_at(&self, seconds: f64) {
         self.pause();
-        self.player.tell(Cmd::Seek(seconds));
+        self.player.seek(seconds);
     }
 
     pub(super) fn duplicate_layer(&mut self) {
@@ -868,8 +883,10 @@ impl Editor {
                     if !mixed(info) {
                         return None;
                     }
+                    let stems=effects.stems.get(path)?;
+                    if stems.iter().any(|g|*g!=0. && *g!=1.){return None;}
                     let mut list = vec![0];
-                    list.extend(effects.stems.get(path)?.iter().enumerate().filter_map(|(i, g)| (*g > 0.).then_some(i)));
+                    list.extend(stems.iter().enumerate().filter_map(|(i,g)|(*g>0.).then_some(i)));
                     Some(list)
                 };
                 tracks(&first.path).filter(|v| parts.iter().all(|part| tracks(&part.path).as_ref() == Some(v) && self.infos[&part.path].sound == first.sound))

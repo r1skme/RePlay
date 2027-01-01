@@ -81,6 +81,8 @@ pub(super) struct Snapshot {
     pub(super) parts: Vec<Part>,
     pub(super) chosen: usize,
     volumes: HashMap<PathBuf, Vec<f32>>,
+    #[serde(default)]
+    included:HashMap<PathBuf,Vec<bool>>,
     frame: Frame,
     blur: bool,
     place: f32,
@@ -145,6 +147,19 @@ pub(super) fn default_levels(info: &Info) -> Vec<f32> {
     tracks.iter().map(|t| if !system || matches!(t.title.as_str(), "System" | "Система" | "Microphone" | "Микрофон") { 1. } else { 0. }).collect()
 }
 
+/// An original isolated track can live outside the stereo mix without
+/// being muted. The system track already contains game and chat audio.
+pub(super) fn default_mixer(info:&Info)->(Vec<f32>,Vec<bool>){
+    let levels=default_levels(info);
+    if mixed(info){
+        let included=levels.iter().map(|v|*v>0.).collect();
+        (vec![1.;levels.len()],included)
+    }else{
+        let included=vec![true;levels.len()];
+        (levels,included)
+    }
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     path.metadata().ok()?.modified().ok()
 }
@@ -155,6 +170,7 @@ impl Editor {
             parts: self.parts.clone(),
             chosen: self.chosen,
             volumes: self.volumes.clone(),
+            included:self.included.clone(),
             frame: self.frame,
             blur: self.blur,
             place: self.place,
@@ -210,6 +226,7 @@ impl Editor {
         self.parts = state.parts;
         self.chosen = state.chosen.min(self.parts.len().saturating_sub(1));
         self.volumes = state.volumes;
+        self.included=state.included;
         self.frame = state.frame;
         self.blur = state.blur;
         self.place = state.place;
@@ -365,6 +382,8 @@ impl Snapshot {
         &comparable == other
     }
     fn map_sources(&mut self, map: impl Fn(&Path) -> PathBuf) {
+        self.included.retain(|k,_|self.parts.iter().any(|p|p.path==*k));
+        self.included=std::mem::take(&mut self.included).into_iter().map(|(p,v)|(map(&p),v)).collect();
         self.volumes.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
         self.styles.retain(|k, _| self.parts.iter().any(|p| p.path == *k));
         self.volumes = std::mem::take(&mut self.volumes).into_iter().map(|(p, v)| (map(&p), v)).collect();
@@ -405,11 +424,19 @@ impl Snapshot {
                     return Err(invalid());
                 }
                 sources.push(path.clone());
-                let initial = default_levels(&info);
+                let (initial,routing)=default_mixer(&info);
+                let known=self.volumes.contains_key(path);
                 let levels = self.volumes.entry(path.clone()).or_insert_with(|| initial.clone());
                 if levels.len() != initial.len() {
-                    *levels = initial;
+                    // A replacement file must not unexpectedly unmute anything.
+                    return Err(invalid());
                 }
+                let included=self.included.entry(path.clone()).or_insert_with(||{
+                    // Old documents stored routing in their gains. Keep all
+                    // zeros excluded, even if the current default differs.
+                    if known{vec![true;levels.len()]}else{routing}
+                });
+                if included.len()!=levels.len(){return Err(invalid());}
                 for v in levels {
                     *v = v.clamp(0., 2.);
                 }

@@ -57,10 +57,14 @@ fn paint(f: &mut Frame, n: i64, mood: usize) {
 }
 
 pub fn clip(path: &Path, mood: usize, seconds: i64, markers: &[f64]) {
+    clip_with_tracks(path,mood,seconds,markers,&["Mix","System","Microphone"]);
+}
+
+pub fn clip_with_tracks(path:&Path,mood:usize,seconds:i64,markers:&[f64],titles:&[&str]){
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let wish = Wish { width: 640, height: 360, fps: (30, 1), quality: Quality::Balanced, ..Default::default() };
     let mut video = VideoEncoder::open_named("h264_mf", Codec::H264, &wish, None).unwrap();
-    let mut sound: Vec<SoundEncoder> = (0..3).map(|_| SoundEncoder::open(config::SoundCodec::Aac, 128, 0).unwrap()).collect();
+    let mut sound: Vec<SoundEncoder> = (0..titles.len()).map(|_| SoundEncoder::open(config::SoundCodec::Aac, 128, 0).unwrap()).collect();
     let mut packets: Vec<(u8, bool, i64, i64, Vec<u8>)> = Vec::new();
     for n in 0..seconds * 30 {
         let mut f = video.picture().unwrap();
@@ -79,7 +83,6 @@ pub fn clip(path: &Path, mood: usize, seconds: i64, markers: &[f64]) {
     video.finish().unwrap();
     video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
     let keyframe = packets.iter().find(|p| p.0 == 0 && p.1).unwrap().4.clone();
-    let titles = ["Mix", "System", "Microphone"];
     let streams = std::iter::once(video.stream(Some(&keyframe))).chain(sound.iter().zip(titles).map(|(e, t)| e.stream(t))).collect();
     let format = Format { streams, began: 0, game: "Test".into() };
     let mut m =

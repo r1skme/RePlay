@@ -17,7 +17,7 @@ use ripple::Edit;
 mod waves;
 use crate::ui::*;
 use crate::window::Waker;
-use project::{Graphic, GraphicKind, Lettering, Snapshot, default_levels, mixed};
+use project::{Graphic, GraphicKind, Lettering, Snapshot, default_levels, default_mixer, mixed};
 use replay_av::effects::{Animation, AudioMode, Bitmap, Effects, Grade, Guide};
 use replay_av::{Info, Part, Render, Shape};
 use replay_core::config::{CodecWish, Container, Quality};
@@ -94,6 +94,7 @@ pub struct Editor {
     future: Vec<Snapshot>,
     gesture: Option<Snapshot>,
     volumes: HashMap<PathBuf, Vec<f32>>,
+    included:HashMap<PathBuf,Vec<bool>>,
     fade: f64,
     transition: f64,
     panel: Panel,
@@ -153,6 +154,7 @@ impl Editor {
             future: Vec::new(),
             gesture: None,
             volumes: HashMap::new(),
+            included:HashMap::new(),
             fade: 0.,
             transition: 0.,
             panel: Panel::Clip,
@@ -256,6 +258,7 @@ impl Editor {
         self.past.clear();
         self.future.clear();
         self.volumes.clear();
+        self.included.clear();
         (self.chosen, self.zoom, self.left, self.picture) = (0, 1.0, 0.0, None);
         self.frame = Frame::Same;
         self.panel = Panel::Clip;
@@ -315,7 +318,9 @@ impl Editor {
         if info.width == 0 || info.seconds <= 0.0 {
             return Err(tr("В этом файле нет видео", "There is no video in this file").into());
         }
-        self.volumes.insert(path.into(), default_levels(&info));
+        let (volumes,routing)=default_mixer(&info);
+        self.volumes.insert(path.into(),volumes);
+        self.included.insert(path.into(),routing);
         if guide::sidecar(path).is_file()
             && let Ok(track) = guide::Track::read(path)
         {
@@ -332,9 +337,14 @@ impl Editor {
             if self.effects.audio == AudioMode::Silent {
                 mix.levels.insert(path.clone(), vec![0.; self.infos[path].sound.len()]);
             } else if let (Some(levels), Some(info)) = (self.volumes.get(path), self.infos.get(path))
-                && *levels != default_levels(info)
             {
                 let mut gains = levels.clone();
+                if let Some(route)=self.included.get(path){
+                    for (volume,enabled) in gains.iter_mut().zip(route){
+                        if !enabled{*volume=0.;}
+                    }
+                }
+                if gains==default_levels(info){continue;}
                 if mixed(info) {
                     gains.insert(0, 0.);
                 }
@@ -432,7 +442,7 @@ impl Editor {
             (self.canvas, self.picture) = (ui.c.serial, None);
             self.textures.clear();
             if picture.is_none() {
-                self.player.tell(Cmd::Seek(time));
+                self.player.seek(time);
             }
         }
         self.receive_asset(s);
@@ -447,7 +457,7 @@ impl Editor {
         ui.c.hair(side.x, side.y, 0.0, side.h, ui.t.line);
         if !self.parts.is_empty() {
             self.side(ui, s, side, time);
-            self.shortcuts(ui, time, playing);
+            self.shortcuts(ui, playing);
         }
     }
 
@@ -755,7 +765,7 @@ impl Editor {
             }
             if body.pressed && !tl.pressed && !tr_.pressed {
                 self.chosen = n;
-                self.player.tell(Cmd::Seek(to_frame(time_at(ui.i.mouse.0))));
+                self.player.seek(to_frame(time_at(ui.i.mouse.0)));
             }
             if body.held && self.drag.is_none() && ui.dragged().0.abs() > 8.0 {
                 if parts.len() > 1 {
@@ -764,7 +774,7 @@ impl Editor {
                     self.drag = Some(Drag::Move(n));
                 } else {
                     let at = to_frame(time_at(ui.i.mouse.0));
-                    self.player.tell(Cmd::Drag(at));
+                    self.player.drag(at);
                     self.scrubbing = Some(at);
                 }
             }
@@ -825,7 +835,7 @@ impl Editor {
         }
         if let Some(t) = change {
             self.player.set_parts(self.parts.clone(), t);
-            self.player.tell(Cmd::Drag(t));
+            self.player.drag(t);
         }
         if matches!(self.drag, Some(Drag::Left(..) | Drag::Right(..))) && (ui.i.released || !ui.i.down) {
             let to = match self.drag {
@@ -870,13 +880,13 @@ impl Editor {
         if scrub.pressed || scrub.held {
             let at = to_frame(time_at(ui.i.mouse.0));
             self.scrubbing = Some(at);
-            self.player.tell(Cmd::Drag(at));
+            self.player.drag(at);
         }
         let at = self.scrubbing.unwrap_or(time);
         if !ui.i.down
             && let Some(last) = self.scrubbing.take()
         {
-            self.player.tell(Cmd::Seek(last));
+            self.player.seek(last);
         }
         let x = x_of(at.min(total)).clamp(view.x - 1., view.right() + 1.);
         ui.c.fill(rect(x - 0.75, ruler.y + 8.0, 1.5, lane_y - ruler.y - 4.0), 0.0, t.text);
@@ -895,7 +905,7 @@ impl Editor {
                 let touch = ui.touch(id("marker", (at * 100.0) as usize), b);
                 ui.tip(id("marker", (at * 100.0) as usize), touch, b, &name);
                 if touch.clicked {
-                    self.player.tell(Cmd::Seek(begin + (at - p.from) / p.speed));
+                    self.player.seek(begin + (at - p.from) / p.speed);
                 }
             }
             begin += p.seconds();
@@ -951,7 +961,9 @@ impl Editor {
         ui.c.fill(wave, 0.0, t.panel);
         if !info.sound.is_empty() && seen.w > 4. {
             // Show the soloed source when exactly one track is active.
-            let mut active = self.volumes.get(&p.path).into_iter().flatten().enumerate().filter(|(_, v)| **v > 0.);
+            let active_in_mix=self.included.get(&p.path);
+            let mut active = self.volumes.get(&p.path).into_iter().flatten().enumerate().filter(|(n,v)|
+                **v>0. && active_in_mix.and_then(|m|m.get(*n)).copied().unwrap_or(true));
             let (track, volume) = match (active.next(), active.next()) {
                 (None, _) => (0, 0.),
                 (Some((n, gain)), None) => (n + usize::from(mixed(&info)), *gain),
@@ -1057,7 +1069,22 @@ impl Editor {
         });
     }
 
-    fn shortcuts(&mut self, ui: &mut Ui, time: f64, playing: bool) {
+    fn step(&self,mut time:f64,frames:i32){
+        self.player.tell(Cmd::Play(false));
+        let total=length(&self.parts);
+        for _ in 0..frames.unsigned_abs(){
+            // At a join the preceding frame can belong to a different
+            // source with its own frame rate and playback speed.
+            let search=if frames<0{(time-1e-9).max(0.)}else{time};
+            let Some((n,_))=locate(&self.parts,search) else{break};
+            let p=&self.parts[n];
+            let period=1./(self.infos[&p.path].rate().clamp(1.,1000.)*p.speed.max(0.25));
+            time=(time+f64::from(frames.signum())*period).clamp(0.,total);
+        }
+        self.player.seek(time);
+    }
+
+    fn shortcuts(&mut self, ui: &mut Ui, playing: bool) {
         if !ui.enabled || ui.is_editing() || self.lane_drag.is_some() || self.drag.is_some() || self.moving_layer.is_some() {
             return;
         }
@@ -1066,16 +1093,17 @@ impl Editor {
             self.player.tell(Cmd::Play(!playing));
         }
         for (code, shift, ctrl) in i.keys.clone() {
+            let time=self.time();
             let many = if shift { 10 } else { 1 };
             match VIRTUAL_KEY(code) {
                 VK_PRIOR => self.jump(time, false),
                 VK_NEXT => self.jump(time, true),
-                VK_LEFT if ctrl => self.player.tell(Cmd::Seek((time - 1.0).max(0.0))),
-                VK_RIGHT if ctrl => self.player.tell(Cmd::Seek(time + 1.0)),
-                VK_LEFT => self.player.tell(Cmd::Step(-many)),
-                VK_RIGHT => self.player.tell(Cmd::Step(many)),
-                VK_HOME => self.player.tell(Cmd::Seek(0.0)),
-                VK_END => self.player.tell(Cmd::Seek(length(&self.parts))),
+                VK_LEFT if ctrl => self.player.seek((time - 1.0).max(0.0)),
+                VK_RIGHT if ctrl => self.player.seek(time + 1.0),
+                VK_LEFT => self.step(time,-many),
+                VK_RIGHT => self.step(time,many),
+                VK_HOME => self.player.seek(0.0),
+                VK_END => self.player.seek(length(&self.parts)),
                 VK_DELETE | VK_BACK if self.panel == Panel::Layers && self.selected_layer < self.graphics.len() => {
                     self.remember();
                     self.graphics.remove(self.selected_layer);

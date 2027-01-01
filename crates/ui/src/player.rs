@@ -34,13 +34,9 @@ pub enum Cmd {
     /// New parts, and where to be in them, in seconds of the montage.
     Parts(Vec<Part>, f64, u64),
     Gains(Arc<Mix>),
-    /// Exactly there.
-    Seek(f64),
-    /// Roughly there, while the mouse moves.
-    Drag(f64),
+    /// Position, exact (false during a drag), view revision.
+    Seek(f64,bool,u64),
     Play(bool),
-    /// One picture forward or back.
-    Step(i32),
     /// The largest size that pictures are shown in.
     Size(u32, u32),
 }
@@ -48,6 +44,7 @@ pub enum Cmd {
 #[derive(Default)]
 pub struct View {
     revision: u64,
+    duration:f64,
     pub picture: Option<(u32, u32, Vec<u8>)>,
     /// Seconds of the montage.
     pub time: f64,
@@ -71,8 +68,8 @@ impl Playback {
                 return;
             }
             Cmd::Gains(_) | Cmd::Size(..) => return,
-            Cmd::Seek(_) | Cmd::Drag(_) => {} // resume from a new position
-            Cmd::Parts(..) | Cmd::Step(_) | Cmd::Shutdown | Cmd::Play(false) => self.allowed = false,
+            Cmd::Seek(..) => {} // resume from a new position
+            Cmd::Parts(..) | Cmd::Shutdown | Cmd::Play(false) => self.allowed = false,
         }
         if let Some(stop) = std::mem::take(&mut self.active).upgrade() {
             stop.store(true, Ordering::Release);
@@ -131,11 +128,27 @@ impl Player {
     pub fn set_parts(&self, parts: Vec<Part>, time: f64) {
         let mut view = self.view.lock().unwrap();
         view.revision = view.revision.wrapping_add(1);
-        view.time = time.clamp(0., length(&parts));
+        view.duration=length(&parts);
+        view.time = time.clamp(0., view.duration);
         view.playing = false;
         view.picture = None;
         view.problem.clear();
         self.tell(Cmd::Parts(parts, view.time, view.revision));
+    }
+
+    pub fn seek(&self,time:f64){self.position(time,true);}
+    pub fn drag(&self,time:f64){self.position(time,false);}
+
+    /// The user's next edit can arrive before decoding completes. Move the
+    /// playhead now and reject frames from older seeks or project revisions.
+    fn position(&self,time:f64,exact:bool){
+        let mut view=self.view.lock().unwrap();
+        view.revision=view.revision.wrapping_add(1);
+        view.time=time.clamp(0.,view.duration);
+        view.picture=None;
+        let cmd=Cmd::Seek(view.time,exact,view.revision);
+        drop(view);
+        self.tell(cmd);
     }
 
     pub fn tell(&self, c: Cmd) {
@@ -234,14 +247,11 @@ impl Work {
                         go = Some((t, true));
                     }
                     Cmd::Gains(g) => *self.gains.lock().unwrap() = g,
-                    Cmd::Seek(t) => go = Some((t, true)),
-                    Cmd::Drag(t) => go = Some((t, false)),
-                    Cmd::Play(on) => play = on,
-                    Cmd::Step(n) => {
-                        let t = go.map_or(self.time, |g| g.0);
-                        let speed = locate(&self.parts, t).map_or(1., |(i, _)| self.parts[i].speed);
-                        go = Some((t + n as f64 * self.step / speed.max(0.25), true));
+                    Cmd::Seek(t,exact,revision)=>{
+                        self.revision=revision;
+                        go=Some((t,exact));
                     }
+                    Cmd::Play(on) => play = on,
                     Cmd::Size(w, h) => {
                         if (w, h) != self.most {
                             self.most = (w.max(64), h.max(64));
@@ -325,7 +335,7 @@ impl Work {
         let shown = if exact {
             let mut alive = || {
                 early.extend(commands.try_iter());
-                !early.iter().any(|c| matches!(c, Cmd::Shutdown | Cmd::Seek(_) | Cmd::Drag(_) | Cmd::Parts(..)))
+                !early.iter().any(|c| matches!(c, Cmd::Shutdown | Cmd::Seek(..) | Cmd::Parts(..)))
             };
             p.at(at, &mut alive)?
         } else {
@@ -366,7 +376,7 @@ impl Work {
                         }
                     }
                     Cmd::Size(..) => {}
-                    c @ (Cmd::Seek(_) | Cmd::Drag(_)) => {
+                    c @ Cmd::Seek(..) => {
                         // Goes on from there.
                         early.push(c);
                         early.push(Cmd::Play(true));
@@ -656,7 +666,7 @@ mod tests {
         for _ in 0..500 {
             playback.command(&Cmd::Play(true));
             let first = playback.attach().unwrap();
-            playback.command(&Cmd::Seek(0.5));
+            playback.command(&Cmd::Seek(0.5,true,1));
             assert!(first.load(Ordering::Acquire));
             let moved = playback.attach().unwrap();
             playback.command(&Cmd::Size(320, 180));
