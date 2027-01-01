@@ -1,0 +1,33 @@
+# Cargo and local release staging
+/target/
+/dist/
+/RePlay/
+/work/
+/.cargo/
+/.rustup/
+*.pdb
+*.obj
+*.ilk
+# Local state and recordings
+/data/
+/buffer/
+/thumbs/
+/portable
+config.json
+report.txt
+*.log
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.raw
+*.wav
+*.m4a
+*.replay.json
+*.replay-cursor
+*.zip
+.env*
+/.idea/
+/.vscode/
+Thumbs.db
+Desktop.ini

@@ -1,0 +1,899 @@
+//! Decides what is filmed and when. Everything that happens comes here as an `Act`, one after the other.
+
+use crate::capture::Wanted;
+use crate::game::{self, Game};
+use crate::gpu::{self, now};
+use crate::notice::{self, Mark, Notice, Tone};
+use crate::session::{End, Note, Session};
+use crate::sound::{self, Live};
+use crate::store::{self, Event, Msg, Record, Save, Store};
+use crate::{diag, picture, shot};
+use replay_core::config::{Action, Config, Method, Run, Size, Source, Target};
+use replay_core::ipc::{Answer, Command, Devices, Status};
+use replay_core::moment::Moment;
+use replay_core::ring::{Place, Settings};
+use replay_core::{SECOND, files, i18n, log, paths, tr};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+
+pub enum Act {
+    Ask(Command, Sender<Answer>),
+    Key(Action),
+    Store(Event),
+    Moment(Moment),
+    /// Another window came to the front.
+    Front,
+    /// Screens were connected, turned or changed.
+    Screens,
+    Sleep(bool),
+    BusyKeys(Vec<Action>),
+    Integrations(Vec<(String, String)>),
+    /// The tray icon wants to know how things are.
+    Quit,
+}
+
+#[derive(Clone)]
+pub struct Handle(Sender<Act>);
+
+impl Handle {
+    pub fn tell(&self, a: Act) {
+        let _ = self.0.send(a);
+    }
+
+    pub fn ask(&self, c: Command) -> Answer {
+        let (send, receive) = channel();
+        self.tell(Act::Ask(c, send));
+        receive.recv_timeout(Duration::from_secs(20)).unwrap_or(Answer::Failed { why: tr("Рекордер не отвечает", "The recorder does not answer").into() })
+    }
+}
+
+/// What the tray icon shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Light {
+    Off,
+    Waiting,
+    Replay,
+    Recording,
+    Trouble,
+}
+
+/// What the program around the engine does for it.
+pub struct Outside {
+    /// Opens the window, or another part of the program.
+    pub open: fn(&[String]),
+    pub light: Box<dyn Fn(Light, &str) + Send>,
+    /// Hotkeys should be registered again, or let go.
+    pub keys: Box<dyn Fn(Option<&Config>) + Send>,
+    /// New settings for everything that is not in this crate.
+    pub settings: Box<dyn Fn(&Config) + Send>,
+    pub quit: Box<dyn Fn() + Send>,
+}
+
+pub fn handle() -> (Handle, Receiver<Act>) {
+    let (send, receive) = channel();
+    (Handle(send), receive)
+}
+
+struct Highlight {
+    from: i64,
+    until: i64,
+    text: String,
+}
+
+pub struct Control {
+    c: Config,
+    outside: Outside,
+    handle: Handle,
+    store: Store,
+    live: Arc<Live>,
+    session: Option<Session>,
+    replay: bool,
+    recording: bool,
+    paused: bool,
+    asleep: bool,
+    game: Option<Game>,
+    /// The name of the last game and when it ended, because people save a clip after they left.
+    left: Option<(String, i64)>,
+    ring: Option<Settings>,
+    forget_at: i64,
+    failures: u32,
+    next_try: i64,
+    problem: String,
+    easier: u32,
+    slow_told: bool,
+    /// Games whose picture stands still with the usual way of filming.
+    shy: HashSet<String>,
+    still: (u64, i64),
+    highlight: Option<Highlight>,
+    shown: Option<(Light, String)>,
+    busy_keys: Vec<Action>,
+    integrations: Vec<(String, String)>,
+    clips: u32,
+    recoverable: f64,
+    alert_until: i64,
+    usage: (i64, i64, f32),
+    reactions: u32,
+}
+
+impl Control {
+    pub fn new(c: Config, handle: Handle, outside: Outside) -> Self {
+        let inner = handle.clone();
+        let store = Store::start(move |e| inner.tell(Act::Store(e)));
+        let replay = c.replay.run != Run::Manual;
+        let live = Arc::new(Live::default());
+        let buffer = buffer_folder(&c);
+        let recoverable = replay_core::ring::leftovers_seconds(&buffer);
+        if recoverable > 0.0 {
+            log!("{recoverable:.0} seconds of a replay were left behind by a crash.");
+        }
+        Control {
+            c,
+            outside,
+            handle,
+            store,
+            live,
+            session: None,
+            replay,
+            recording: false,
+            paused: false,
+            asleep: false,
+            game: None,
+            left: None,
+            ring: None,
+            forget_at: i64::MAX,
+            failures: 0,
+            next_try: 0,
+            problem: String::new(),
+            easier: 0,
+            slow_told: false,
+            shy: HashSet::new(),
+            still: (0, 0),
+            highlight: None,
+            shown: None,
+            busy_keys: Vec::new(),
+            integrations: Vec::new(),
+            clips: 0,
+            recoverable,
+            alert_until: 0,
+            usage: (0, 0, 0.0),
+            reactions: 0,
+        }
+    }
+
+    pub fn run(mut self, acts: Receiver<Act>) {
+        let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+        self.look();
+        self.update();
+        let mut ticked = now();
+        loop {
+            // While nothing is filmed there is hardly a reason to wake up.
+            let rest = if self.highlight.is_some() || now() < self.alert_until {
+                500
+            } else if self.session.is_some() {
+                1000
+            } else {
+                4000
+            };
+            match acts.recv_timeout(Duration::from_millis(rest)) {
+                Ok(Act::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(a) => self.act(a),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if now() - ticked >= SECOND * 4 / 10 {
+                ticked = now();
+                self.look();
+                self.update();
+            }
+        }
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.session = None;
+        if self.recording {
+            self.store(Msg::StopRecord);
+        }
+        self.store.stop();
+        (self.outside.quit)();
+    }
+
+    fn store(&self, m: Msg) {
+        let _ = self.store.send.send(m);
+    }
+
+    fn act(&mut self, a: Act) {
+        match a {
+            Act::Ask(c, reply) => {
+                let quit = c == Command::Quit;
+                let _ = reply.send(self.command(c));
+                if quit {
+                    self.handle.tell(Act::Quit);
+                }
+            }
+            Act::Key(k) => {
+                let c = match k {
+                    Action::Save => Command::Save { seconds: None, title: None },
+                    Action::SaveShort => Command::Save { seconds: Some(self.c.replay.short_seconds), title: None },
+                    Action::Record => Command::Record,
+                    Action::Pause => Command::Pause,
+                    Action::Replay => Command::Replay,
+                    Action::Marker => Command::Marker { text: None },
+                    Action::Shot => Command::Shot { region: false },
+                    Action::ShotRegion => Command::Shot { region: true },
+                    Action::Mic => Command::Mic,
+                    Action::Share => Command::Share { path: None },
+                    Action::Open => {
+                        (self.outside.open)(&[]);
+                        return;
+                    }
+                };
+                if let Answer::Failed { why } = self.command(c) {
+                    self.trouble(&why, "");
+                }
+            }
+            Act::Store(e) => self.event(e),
+            Act::Moment(m) => self.moment(m),
+            Act::Front => {
+                // A game often shows a small window first and covers the screen later.
+                self.alert_until = now() + 6 * SECOND;
+                self.look();
+                self.update();
+            }
+            Act::Screens => {
+                self.alert_until = now() + 6 * SECOND;
+                self.update();
+            }
+            Act::Sleep(on) => {
+                self.asleep = on;
+                self.next_try = now() + 2 * SECOND;
+                self.update();
+            }
+            Act::BusyKeys(k) => self.busy_keys = k,
+            Act::Integrations(i) => self.integrations = i,
+            Act::Quit => {}
+        }
+    }
+
+    /// Looks for a game that began or ended.
+    fn look(&mut self) {
+        if let Some(g) = &self.game
+            && !g.is_running()
+        {
+            log!("{} ended.", g.name);
+            self.left = Some((g.name.clone(), now()));
+            self.game = None;
+            self.live.game.store(0, Relaxed);
+        }
+        if let Some(g) = game::in_front()
+            && self.game.as_ref().is_none_or(|old| old.window != g.window)
+        {
+            if self.game.as_ref().is_none_or(|old| old.process != g.process) {
+                log!("Game: {} ({}.exe)", g.name, g.program);
+            }
+            self.live.game.store(g.process, Relaxed);
+            self.still = (0, now());
+            self.game = Some(g);
+            self.left = None;
+        }
+    }
+
+    /// What should be filmed right now, if anything.
+    fn wanted(&self) -> Option<Wanted> {
+        let on = self.recording || (self.replay && (self.c.replay.run != Run::InGame || self.game.is_some()));
+        if self.asleep || !on {
+            return None;
+        }
+        match &self.c.video.target {
+            Target::Game => self.game.as_ref().map(|g| Wanted::Window(g.window)),
+            Target::Screen(id) => Some(Wanted::Screen(gpu::screens().into_iter().find(|s| s.1.id == *id).map_or_else(gpu::main_monitor, |s| s.0))),
+            Target::Auto => {
+                let current = self.session.as_ref().map(|s| s.wanted.monitor()).filter(|m| gpu::info(*m).is_some());
+                let game = self.game.as_ref().filter(|g| g.is_in_front()).map(|g| Wanted::Window(g.window).monitor());
+                Some(Wanted::Screen(game.or(current).unwrap_or_else(gpu::main_monitor)))
+            }
+        }
+    }
+
+    /// Brings everything into the state it should have.
+    fn update(&mut self) {
+        let t = now();
+        self.plan_ring();
+        self.check_session(t);
+        let wanted = self.wanted();
+        if let Some(s) = &self.session
+            && Some(s.wanted) != wanted
+        {
+            self.end_session();
+        }
+        if let Some(w) = wanted
+            && self.session.is_none()
+            && t >= self.next_try
+        {
+            self.begin(w);
+        }
+        if self.session.is_none() && self.forget_at == i64::MAX && self.ring.is_some() {
+            // Ten minutes are enough to remember that something was worth keeping.
+            self.forget_at = t + 600 * SECOND;
+        }
+        if t > self.forget_at {
+            self.forget_at = i64::MAX - 1;
+            self.ring = None;
+            self.plan_ring();
+        }
+        if self.highlight.as_ref().is_some_and(|h| t >= h.until) {
+            let h = self.highlight.take().unwrap();
+            let seconds = (t - h.from) as f64 / SECOND as f64;
+            let title = format!("{} - {}", self.title(), h.text);
+            self.save(Some(seconds), title);
+        }
+        let reactions = self.live.reactions.load(Relaxed);
+        if reactions != std::mem::replace(&mut self.reactions, reactions) && self.c.integrations.reactions {
+            self.moment(Moment { text: tr("Реакция", "Reaction").into(), began: 0.0, before: 0, after: 0, save: false });
+        }
+        self.show_light();
+    }
+
+    fn plan_ring(&mut self) {
+        let wanted = self.replay.then(|| store::plan(&self.c, self.bits()));
+        let key = |s: &Option<Settings>| s.as_ref().map(|s| (s.keep_secs, s.place.clone(), s.max_bytes));
+        // With Auto the place depends on the bit rate, which is only known once something is filmed.
+        if key(&self.ring) != key(&wanted) {
+            self.ring = wanted.as_ref().map(|s| Settings { keep_secs: s.keep_secs, place: s.place.clone(), max_bytes: s.max_bytes });
+            self.store(Msg::Ring(wanted));
+        }
+    }
+
+    fn bits(&self) -> i64 {
+        let video = match &self.session {
+            Some(s) => s.about.bits,
+            None => match gpu::screens().iter().find(|s| s.1.main) {
+                Some((_, s)) => crate::session::preview(&self.c, (s.width, s.height)).1,
+                None => 30_000_000,
+            },
+        };
+        video + sound::titles(&self.c.audio).len() as i64 * self.c.audio.kbps as i64 * 1000
+    }
+
+    fn check_session(&mut self, t: i64) {
+        let Some(s) = &self.session else { return };
+        match s.ended() {
+            None => {
+                if s.stats.fresh.load(Relaxed) > 300 && self.failures > 0 {
+                    self.failures = 0;
+                }
+                // Some full screen games are invisible to one way of filming. Then the picture stands still.
+                let fresh = s.stats.fresh.load(Relaxed);
+                if fresh != self.still.0 {
+                    self.still = (fresh, t);
+                }
+                if t - self.still.1 > 3 * SECOND
+                    && s.about.source == "WGC"
+                    && self.c.video.method == Method::Auto
+                    && let Some(g) = self.game.as_ref().filter(|g| g.is_in_front())
+                    && matches!(s.wanted, Wanted::Screen(_))
+                    && self.shy.insert(g.program.clone())
+                {
+                    log!("The picture of {} stands still. Trying duplication.", g.name);
+                    self.end_session();
+                }
+            }
+            Some(End::Changed) => {
+                self.end_session();
+                self.next_try = t + SECOND / 5;
+            }
+            Some(End::Slow) => {
+                self.end_session();
+                self.easier += 1;
+                if !self.slow_told {
+                    self.slow_told = true;
+                    let text = tr("Запись облегчена, чтобы не мешать игре", "Recording was made lighter for the sake of the game");
+                    self.notice(Mark::Info, tr("Кодировщик не успевает", "The encoder can't keep up"), text, None);
+                }
+            }
+            Some(End::Failed(why)) => {
+                self.end_session();
+                self.failed(why);
+            }
+        }
+    }
+
+    fn failed(&mut self, why: String) {
+        log!("Recording failed: {why}");
+        self.failures += 1;
+        self.next_try = now() + SECOND * (1 << self.failures.min(6)) as i64;
+        if self.failures == 3 {
+            self.trouble(tr("Запись не работает", "Recording does not work"), &why);
+        }
+        self.problem = why;
+    }
+
+    fn begin(&mut self, w: Wanted) {
+        let mut c = self.c.clone();
+        ease(&mut c, self.easier);
+        let program = self.game.as_ref().map(|g| g.program.clone()).unwrap_or_default();
+        if c.video.method == Method::Auto && self.shy.contains(&program) {
+            c.video.method = Method::Duplication;
+        }
+        let game = self.game.as_ref().map(|g| g.name.clone()).unwrap_or_default();
+        match Session::start(&c, w, &game, self.easier, self.store.send.clone(), self.live.clone()) {
+            Ok(s) => {
+                self.problem.clear();
+                if s.about.note == Some(Note::Software) && self.failures == 0 && !self.slow_told {
+                    self.slow_told = true;
+                    let text = tr("Видеокарта не кодирует видео, работает процессор", "The graphics card can't encode, so the CPU does");
+                    self.notice(Mark::Info, tr("Запись без видеокарты", "Recording without the graphics card"), text, None);
+                }
+                self.session = Some(s);
+                self.forget_at = i64::MAX;
+                self.still = (0, now());
+                crate::full_speed(true);
+                self.plan_ring();
+            }
+            Err(e) => self.failed(e),
+        }
+    }
+
+    fn end_session(&mut self) {
+        if let Some(mut s) = self.session.take() {
+            s.stop();
+            crate::full_speed(false);
+        }
+    }
+
+    fn title(&self) -> String {
+        if let Some(g) = &self.game {
+            return g.name.clone();
+        }
+        match &self.left {
+            Some((name, t)) if now() - t < 300 * SECOND => name.clone(),
+            _ => tr("Рабочий стол", "Desktop").into(),
+        }
+    }
+
+    fn save(&mut self, seconds: Option<f64>, title: String) {
+        let mut output = self.c.output.clone();
+        // The folder is that of the game, whatever this one clip is called.
+        if std::mem::take(&mut output.by_game) {
+            output.folder = output.folder.join(files::clean(&self.title()));
+        }
+        self.store(Msg::Save(Save { seconds: Some(seconds.unwrap_or(self.c.replay.seconds as f64)), at: now(), title, output, audio: self.c.audio.clone() }));
+    }
+
+    fn command(&mut self, c: Command) -> Answer {
+        let failed = |why: &str| Answer::Failed { why: why.into() };
+        match c {
+            Command::Status => return Answer::Status(Box::new(self.status())),
+            Command::Devices => return Answer::Devices(self.devices()),
+            Command::Save { seconds, title } => {
+                if self.ring.is_none() {
+                    return failed(tr("Повтор выключен", "Replay is off"));
+                }
+                if self.session.is_none() && self.store.stats.held_ms.load(Relaxed) == 0 {
+                    return failed(tr("Сохранять пока нечего", "There is nothing to save yet"));
+                }
+                self.tone(Tone::Save);
+                let title = title.map_or_else(|| self.title(), |t| format!("{} - {t}", self.title()));
+                self.save(seconds.map(f64::from), title);
+            }
+            Command::Record => {
+                if self.recording {
+                    self.recording = false;
+                    self.paused = false;
+                    if !self.replay {
+                        // Lets the encoder finish its last pictures.
+                        self.end_session();
+                    }
+                    self.store(Msg::StopRecord);
+                    self.tone(Tone::Stop);
+                } else {
+                    if self.c.video.target == Target::Game && self.game.is_none() {
+                        return failed(tr("Игра не найдена, а записывать можно только её окно", "No game was found, and only its window may be recorded"));
+                    }
+                    self.recording = true;
+                    self.next_try = 0;
+                    let lead_in = if self.replay { self.c.replay.lead_in as f64 } else { 0.0 };
+                    self.store(Msg::Record(Record { title: self.title(), output: self.c.output.clone(), audio: self.c.audio.clone(), lead_in }));
+                    self.update();
+                    if self.session.is_none() {
+                        self.recording = false;
+                        self.store(Msg::StopRecord);
+                        return Answer::Failed { why: if self.problem.is_empty() { tr("Запись не началась", "Recording did not start").into() } else { self.problem.clone() } };
+                    }
+                    self.tone(Tone::Start);
+                    self.notice(Mark::Recording, tr("Запись идёт", "Recording"), &self.key_hint(Action::Record, tr("остановить", "stop")), None);
+                }
+            }
+            Command::Pause => {
+                if !self.recording {
+                    return failed(tr("Запись не идёт", "Nothing is being recorded"));
+                }
+                self.paused = !self.paused;
+                self.store(Msg::Pause(self.paused));
+                self.tone(if self.paused { Tone::Stop } else { Tone::Start });
+                let (mark, text) = if self.paused { (Mark::Stopped, tr("Запись на паузе", "Recording paused")) } else { (Mark::Recording, tr("Запись продолжается", "Recording goes on")) };
+                self.notice(mark, text, "", None);
+            }
+            Command::Replay => {
+                self.replay = !self.replay;
+                self.next_try = 0;
+                self.failures = 0;
+                self.update();
+                self.tone(if self.replay { Tone::Start } else { Tone::Stop });
+                let text = if self.replay { self.key_hint(Action::Save, tr("сохранить", "save")) } else { String::new() };
+                let (mark, title) = if self.replay { (Mark::Saved, tr("Повтор включён", "Replay is on")) } else { (Mark::Stopped, tr("Повтор выключен", "Replay is off")) };
+                self.notice(mark, title, &text, None);
+            }
+            Command::Marker { text } => {
+                if self.session.is_none() {
+                    return failed(tr("Сейчас ничего не пишется", "Nothing is being recorded"));
+                }
+                self.store(Msg::Marker(text.unwrap_or_else(|| tr("Метка", "Marker").into())));
+                self.tone(Tone::Mark);
+                self.notice(Mark::Info, tr("Метка поставлена", "Marker set"), "", None);
+            }
+            Command::Shot { region } => self.shot(region),
+            Command::Mic => {
+                let mic = self.c.audio.tracks.iter().any(|t| t.source == Source::Mic && t.on);
+                if !mic {
+                    return failed(tr("Микрофон не записывается. Его можно включить в настройках звука", "The microphone is not recorded. The sound settings can turn it on"));
+                }
+                let muted = !self.live.mic_muted.load(Relaxed);
+                self.live.mic_muted.store(muted, Relaxed);
+                self.tone(if muted { Tone::Stop } else { Tone::Start });
+                let text = if muted { tr("Микрофон выключен", "Microphone off") } else { tr("Микрофон включён", "Microphone on") };
+                self.notice(if muted { Mark::Stopped } else { Mark::Info }, text, "", None);
+            }
+            Command::Share { path } => {
+                let Some(path) = path.or_else(|| newest_clip(&self.c)) else {
+                    return failed(tr("Клипов ещё нет", "There are no clips yet"));
+                };
+                (self.outside.open)(&["--share".into(), path.to_string_lossy().into_owned()]);
+            }
+            Command::Reload => self.reload(),
+            Command::Keys { on } => (self.outside.keys)(on.then_some(&self.c)),
+            Command::Recover { keep } => {
+                self.recoverable = 0.0;
+                let folder = buffer_folder(&self.c);
+                if keep {
+                    self.store(Msg::Recover(folder, self.c.output.clone(), self.c.audio.clone()));
+                } else {
+                    replay_core::ring::discard_leftovers(&folder);
+                }
+            }
+            Command::Taken { path } => {
+                self.tone(Tone::Shot);
+                self.event(Event::Shot { path });
+            }
+            Command::Tell { title, text, bad: true } => self.trouble(&title, &text),
+            Command::Tell { title, text, bad: false } => {
+                self.tone(Tone::Save);
+                self.notice(Mark::Saved, &title, &text, None);
+            }
+            Command::Quit => {}
+        }
+        self.show_light();
+        Answer::Done
+    }
+
+    fn reload(&mut self) {
+        let new = Config::load();
+        let old = std::mem::replace(&mut self.c, new);
+        i18n::set(self.c.lang);
+        if old.replay.run != self.c.replay.run {
+            self.replay = self.c.replay.run != Run::Manual;
+        }
+        if old.video != self.c.video || old.audio != self.c.audio {
+            self.easier = 0;
+            self.slow_told = false;
+            self.shy.clear();
+            self.failures = 0;
+            self.next_try = 0;
+            // A volume alone is no reason to cut the replay in two, but a new session takes only a moment.
+            self.end_session();
+        }
+        if old.keys != self.c.keys {
+            (self.outside.keys)(Some(&self.c));
+        }
+        (self.outside.settings)(&self.c);
+        self.update();
+    }
+
+    fn shot(&mut self, region: bool) {
+        let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        let monitor = if region {
+            // The part is chosen with the mouse, so its screen counts.
+            unsafe {
+                let mut p = Default::default();
+                let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+                windows::Win32::Graphics::Gdi::MonitorFromPoint(p, windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTOPRIMARY)
+            }
+        } else if front.is_invalid() {
+            gpu::main_monitor()
+        } else {
+            Wanted::Window(front).monitor()
+        };
+        // Only the game may be seen: then this is true for pictures as well.
+        let wanted = match (&self.c.video.target, &self.game) {
+            (Target::Game, Some(g)) if !region => Wanted::Window(g.window),
+            _ => Wanted::Screen(monitor),
+        };
+        let (c, title, open, handle) = (self.c.clone(), self.title(), self.outside.open, self.handle.clone());
+        let wanted = SendWanted(wanted);
+        let _ = std::thread::Builder::new().name("shot".into()).spawn(move || {
+            let wanted = wanted;
+            let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            let fail = |why: String| handle.tell(Act::Store(Event::Failed { what: tr("Скриншот не получился", "No screenshot"), why }));
+            let mut s = match shot::take(wanted.0, c.shots.cursor && !region) {
+                Ok(s) => s,
+                Err(e) => return fail(e.message()),
+            };
+            if region {
+                let origin = gpu::info(wanted.0.monitor()).map_or((0, 0), |i| (i.0.left, i.0.top));
+                let path = paths::cache().join(format!("region-{}.raw", files::unix_ms()));
+                match shot::write_raw(&s, origin, &path) {
+                    Ok(()) => open(&["--region".into(), path.to_string_lossy().into_owned(), title]),
+                    Err(e) => fail(e.to_string()),
+                }
+                return;
+            }
+            notice::play(Tone::Shot, c.notices.sound);
+            match shot::keep(&mut s, &c, &title) {
+                Ok(path) => handle.tell(Act::Store(Event::Shot { path })),
+                Err(e) => fail(e.to_string()),
+            }
+        });
+    }
+
+    fn event(&mut self, e: Event) {
+        match e {
+            Event::Saved { path, seconds, bytes } => {
+                self.clips += 1;
+                log!("Saved {} ({seconds:.1} s, {bytes} bytes)", path.display());
+                let text = format!("{} · {}", i18n::duration(seconds.round() as u64), name_of(&path));
+                self.notice(Mark::Saved, tr("Повтор сохранён", "Replay saved"), &text, Some(path));
+            }
+            Event::Recorded { path, seconds, bytes } => {
+                self.clips += 1;
+                log!("Recorded {} ({seconds:.1} s, {bytes} bytes)", path.display());
+                let text = format!("{} · {}", i18n::duration(seconds.round() as u64), i18n::bytes(bytes));
+                self.notice(Mark::Stopped, tr("Запись сохранена", "Recording saved"), &text, Some(path));
+            }
+            Event::Shot { path } => {
+                self.clips += 1;
+                let text = match (self.c.shots.clipboard, &path) {
+                    (true, Some(_)) => tr("В буфере обмена и в папке", "In the clipboard and in the folder"),
+                    (true, None) => tr("В буфере обмена", "In the clipboard"),
+                    _ => tr("В папке с клипами", "In the folder with the clips"),
+                };
+                self.notice(Mark::Shot, tr("Скриншот", "Screenshot"), text, path);
+            }
+            Event::Failed { what, why } => {
+                if self.recording && what == tr("Запись остановлена", "Recording stopped") {
+                    self.recording = false;
+                    self.paused = false;
+                }
+                self.trouble(what, &why);
+            }
+            Event::Memory(why) => self.trouble(tr("Повтор теперь в памяти, не дольше 2 минут", "Replay is in memory now, 2 minutes at most"), &why),
+        }
+        self.show_light();
+    }
+
+    fn moment(&mut self, m: Moment) {
+        if self.session.is_none() {
+            return;
+        }
+        self.store(Msg::Marker(m.text.clone()));
+        if !m.save || self.ring.is_none() {
+            return;
+        }
+        let t = now();
+        let from = t - ((m.began + m.before as f64) * SECOND as f64) as i64;
+        let until = t + m.after as i64 * SECOND;
+        match &mut self.highlight {
+            // A better moment follows at once: both go into one clip, and the last one gives the name.
+            Some(h) => {
+                h.from = h.from.min(from);
+                h.until = until;
+                h.text = m.text;
+            }
+            None => self.highlight = Some(Highlight { from, until, text: m.text }),
+        }
+    }
+
+    fn key_hint(&self, a: Action, what: &str) -> String {
+        match self.c.keys.get(&a) {
+            Some(Some(k)) => format!("{} — {what}", replay_core::config::key_name(*k)),
+            _ => String::new(),
+        }
+    }
+
+    fn tone(&self, t: Tone) {
+        notice::play(t, self.c.notices.sound);
+    }
+
+    fn notice(&self, mark: Mark, title: &str, text: &str, path: Option<PathBuf>) {
+        if !self.c.notices.show {
+            return;
+        }
+        // Everything after the program's name may be used by `open`, which has no state of its own.
+        *OPEN.lock().unwrap() = Some(self.outside.open);
+        notice::show(Notice { mark, title: title.into(), text: text.into(), corner: self.c.notices.corner, path }, |path| {
+            if let Some(open) = *OPEN.lock().unwrap() {
+                open(&["--clip".into(), path.to_string_lossy().into_owned()]);
+            }
+        });
+    }
+
+    fn trouble(&self, what: &str, why: &str) {
+        log!("{what}: {why}");
+        self.tone(Tone::Trouble);
+        self.notice(Mark::Trouble, what, why, None);
+    }
+
+    fn show_light(&mut self) {
+        let (light, text) = if self.recording {
+            (Light::Recording, if self.paused { tr("запись на паузе", "recording paused") } else { tr("идёт запись", "recording") })
+        } else if self.failures >= 3 {
+            (Light::Trouble, tr("запись не работает", "recording does not work"))
+        } else if !self.replay {
+            (Light::Off, tr("повтор выключен", "replay is off"))
+        } else if self.session.is_none() {
+            (Light::Waiting, tr("жду игру", "waiting for a game"))
+        } else {
+            (Light::Replay, tr("повтор включён", "replay is on"))
+        };
+        let new = (light, format!("RePlay — {text}"));
+        if self.shown.as_ref() != Some(&new) {
+            (self.outside.light)(new.0, &new.1);
+            self.shown = Some(new);
+        }
+    }
+
+    fn status(&mut self) -> Status {
+        let st = &self.store.stats;
+        let mut s = Status {
+            replay: self.replay,
+            waiting: self.replay && self.session.is_none(),
+            recording: self.recording,
+            paused: self.paused,
+            recorded_secs: st.recorded_ms.load(Relaxed) as f64 / 1000.0,
+            recorded_bytes: st.recorded_bytes.load(Relaxed),
+            held_secs: st.held_ms.load(Relaxed) as f64 / 1000.0,
+            held_bytes: st.held_bytes.load(Relaxed),
+            on_disk: st.on_disk.load(Relaxed),
+            game: self.game.as_ref().map(|g| g.name.clone()).unwrap_or_default(),
+            mic_on: self.c.audio.tracks.iter().any(|t| t.source == Source::Mic && t.on) && !self.live.mic_muted.load(Relaxed),
+            mic_level: self.live.mic_level.load(Relaxed) as f32 / 1000.0,
+            sound_level: self.live.level.load(Relaxed) as f32 / 1000.0,
+            markers: st.markers.load(Relaxed) as u32,
+            recoverable: self.recoverable,
+            busy_keys: self.busy_keys.clone(),
+            problem: self.problem.clone(),
+            integrations: self.integrations.clone(),
+            clips: self.clips,
+            disk_free: crate::free_space(&self.c.output.folder).unwrap_or(0),
+            ..Default::default()
+        };
+        if let Some(x) = &self.session {
+            let a = &x.about;
+            (s.source, s.encoder, s.hardware) = (a.source.clone(), a.encoder.clone(), a.hardware);
+            (s.width, s.height, s.fps) = (a.width, a.height, a.fps);
+            s.fresh = x.stats.rate.load(Relaxed) as f32 / 10.0;
+            s.mbps = x.stats.mbits.load(Relaxed) as f32 / 10.0;
+            s.lost = x.stats.lost.load(Relaxed);
+            s.total = x.stats.total.load(Relaxed);
+        }
+        let (busy, memory) = crate::usage();
+        let t = now();
+        if t - self.usage.0 > SECOND / 2 {
+            let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
+            if self.usage.0 > 0 {
+                self.usage.2 = (busy - self.usage.1) as f32 / (t - self.usage.0) as f32 * 100.0 / cores;
+            }
+            (self.usage.0, self.usage.1) = (t, busy);
+        }
+        (s.cpu, s.memory) = (self.usage.2, memory);
+        s
+    }
+
+    fn devices(&self) -> Devices {
+        let screens = gpu::screens();
+        let main = screens.iter().find(|s| s.1.main).map_or_else(gpu::main_monitor, |s| s.0);
+        let (card, encoders) = diag::encoders(main);
+        Devices { screens: screens.into_iter().map(|s| s.1).collect(), microphones: sound::devices(true), outputs: sound::devices(false), encoders, card }
+    }
+}
+
+static OPEN: std::sync::Mutex<Option<fn(&[String])>> = std::sync::Mutex::new(None);
+
+struct SendWanted(Wanted);
+unsafe impl Send for SendWanted {}
+
+fn name_of(path: &std::path::Path) -> String {
+    path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+pub fn buffer_folder(c: &Config) -> PathBuf {
+    match store::plan(&Config { replay: replay_core::config::Replay { keep: replay_core::config::Keep::Disk, ..c.replay.clone() }, ..c.clone() }, 0).place {
+        Place::Disk(f) => f,
+        Place::Memory => paths::buffer(),
+    }
+}
+
+/// Takes work off an encoder that was too slow, a step at a time. The first steps only change how it works.
+fn ease(c: &mut Config, steps: u32) {
+    let v = &mut c.video;
+    let limit = |v: &mut replay_core::config::Video, height| {
+        v.size = match v.size {
+            Size::Height(h) => Size::Height(h.min(height)),
+            Size::Exact(_, h) if h <= height => v.size,
+            _ => Size::Height(height),
+        }
+    };
+    if steps >= 2 {
+        v.fps = v.fps.min(60);
+    }
+    if steps >= 3 {
+        limit(v, 1080);
+    }
+    if steps >= 4 {
+        v.fps = v.fps.min(30);
+    }
+    if steps >= 5 {
+        limit(v, 720);
+    }
+}
+
+/// The newest video in the folder of the clips.
+pub fn newest_clip(c: &Config) -> Option<PathBuf> {
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    let mut look = |folder: &std::path::Path| {
+        let mut folders = Vec::new();
+        for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let (path, Ok(about)) = (e.path(), e.metadata()) else { continue };
+            if about.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|x| ["mp4", "mkv", "mov"].iter().any(|k| x.eq_ignore_ascii_case(k)))
+                && let Ok(t) = about.modified()
+                && best.as_ref().is_none_or(|b| t > b.0)
+            {
+                best = Some((t, path));
+            }
+        }
+        folders
+    };
+    for f in look(&c.output.folder) {
+        look(&f);
+    }
+    best.map(|b| b.1)
+}
+
+/// Copies a text, for the parts of the program that only hold a handle.
+pub fn copy_text(text: &str) -> bool {
+    picture::copy_text(text).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_encoders_get_less_to_do() {
+        let mut c = Config::default();
+        c.video.fps = 144;
+        ease(&mut c, 1);
+        assert_eq!((c.video.fps, c.video.size), (144, Size::Native));
+        ease(&mut c, 3);
+        assert_eq!((c.video.fps, c.video.size), (60, Size::Height(1080)));
+        ease(&mut c, 9);
+        assert_eq!((c.video.fps, c.video.size), (30, Size::Height(720)));
+        c.video.size = Size::Exact(640, 480);
+        ease(&mut c, 9);
+        assert_eq!(c.video.size, Size::Exact(640, 480));
+    }
+}

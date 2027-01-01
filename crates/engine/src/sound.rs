@@ -1,0 +1,600 @@
+//! Collects the sound of the PC, of single programs and of the microphone, mixed and apart.
+
+use crate::capture::Signal;
+use crate::game;
+use crate::gpu::now;
+use replay_av::SoundEncoder;
+use replay_core::config::{Audio, Source, Track};
+use replay_core::{SECOND, log, tr};
+use std::mem::ManuallyDrop;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+use windows::Win32::Foundation::{ERROR_TIMEOUT, HANDLE, PROPERTYKEY};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Threading::WaitForMultipleObjects;
+use windows::Win32::System::Variant::VT_BLOB;
+use windows::core::{GUID, HRESULT, HSTRING, Interface, Ref, Result, implement};
+
+pub const RATE: i64 = replay_av::RATE as i64;
+
+/// Turned on and off with a hotkey while recording.
+#[derive(Default)]
+pub struct Live {
+    pub mic_muted: AtomicBool,
+    /// The loudest sample of the last moments in thousandths, for the meters.
+    pub level: AtomicU32,
+    pub mic_level: AtomicU32,
+    /// Counts shouts and laughter.
+    pub reactions: AtomicU32,
+    /// The process whose sound is "the game", 0 for none.
+    pub game: AtomicU32,
+}
+
+/// Places pieces of sound on one clock without holes. Devices run a little too fast or too slow and send nothing at
+/// all while the PC is silent.
+pub struct Timeline {
+    start: i64,
+    /// Samples handed out so far.
+    written: i64,
+    /// How far the device is ahead of the clock, smoothed, in samples.
+    drift: f64,
+    /// Some devices stamp their sound up to 200 ms into the future.
+    offset: i64,
+}
+
+/// A jump larger than this is a hole or an overlap, smaller ones are only jitter.
+const JUMP: i64 = RATE / 25;
+
+impl Timeline {
+    pub fn new(start: i64) -> Self {
+        Timeline { start, written: 0, drift: 0.0, offset: 0 }
+    }
+
+    fn at(&self, t: i64) -> i64 {
+        ((t - self.start) as i128 * RATE as i128 / SECOND as i128) as i64
+    }
+
+    pub fn written(&self) -> i64 {
+        self.written
+    }
+
+    fn silence(&mut self, samples: i64, out: &mut Vec<f32>) {
+        if samples > 0 {
+            out.resize(out.len() + samples as usize * 2, 0.0);
+            self.written += samples;
+        }
+    }
+
+    /// `t` is the time of the first sample, `data` is stereo.
+    pub fn push(&mut self, t: i64, now: i64, data: &[f32], out: &mut Vec<f32>) {
+        let count = data.len() as i64 / 2;
+        // Nothing can end after it was read.
+        self.offset = self.offset.max(t + count * SECOND / RATE - now);
+        let place = self.at(t - self.offset);
+        let gap = place - self.written;
+        let mut data = data;
+        if gap > JUMP {
+            self.silence(gap, out);
+            self.drift = 0.0;
+        } else if gap < -JUMP {
+            let skip = ((-gap).min(count) * 2) as usize;
+            data = &data[skip..];
+            self.drift = 0.0;
+        } else {
+            self.drift += (gap as f64 - self.drift) * 0.02;
+        }
+        let count = data.len() / 2;
+        // One sample more or less in hundreds is inaudible, and keeps hours of sound in step with the picture.
+        if self.drift.abs() > 240.0 && count >= 240 {
+            let wanted = if self.drift > 0.0 { count + 1 } else { count - 1 };
+            self.drift -= self.drift.signum();
+            let step = (count - 1) as f32 / (wanted - 1) as f32;
+            for n in 0..wanted {
+                let p = n as f32 * step;
+                let (i, f) = ((p as usize).min(count - 1), p.fract());
+                let j = (i + 1).min(count - 1);
+                out.push(data[i * 2] + (data[j * 2] - data[i * 2]) * f);
+                out.push(data[i * 2 + 1] + (data[j * 2 + 1] - data[i * 2 + 1]) * f);
+            }
+            self.written += wanted as i64;
+        } else {
+            out.extend_from_slice(data);
+            self.written += count as i64;
+        }
+    }
+
+    /// Real sound is here within 200 ms. What is missing after that is silence.
+    pub fn idle(&mut self, now: i64, out: &mut Vec<f32>) {
+        let behind = self.at(now) - self.written;
+        if behind > RATE / 5 {
+            self.silence(behind - RATE / 10, out);
+        }
+    }
+}
+
+/// One thing to listen to.
+struct Input {
+    track: Track,
+    timeline: Timeline,
+    /// Samples that are not mixed yet.
+    ready: Vec<f32>,
+    device: Option<Device>,
+    next_look: i64,
+    last_error: String,
+    gate: Gate,
+}
+
+struct Device {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    id: String,
+    /// Single programs only keep 30 ms, so they have to wake us.
+    event: Option<Signal>,
+}
+
+/// Closes the microphone between sentences.
+#[derive(Default)]
+struct Gate {
+    open_for: i64,
+    gain: f32,
+}
+
+impl Gate {
+    fn run(&mut self, sound: &mut [f32]) {
+        for s in sound.chunks_exact_mut(2) {
+            if s[0].abs().max(s[1].abs()) > 0.0126 {
+                self.open_for = RATE / 3;
+            }
+            self.open_for -= 1;
+            let goal = if self.open_for > 0 { 1.0 } else { 0.0 };
+            self.gain += (goal - self.gain) * if goal > self.gain { 0.02 } else { 0.0005 };
+            s[0] *= self.gain;
+            s[1] *= self.gain;
+        }
+    }
+}
+
+/// Notices when somebody is suddenly much louder than usual.
+#[derive(Default)]
+struct Ear {
+    /// The usual strength of this voice.
+    usual: f32,
+    loud: i64,
+    rest: i64,
+}
+
+impl Ear {
+    /// True once for every outburst.
+    fn hears(&mut self, sound: &[f32]) -> bool {
+        let count = sound.len() as i64 / 2;
+        let strength = (sound.iter().map(|s| s * s).sum::<f32>() / sound.len().max(1) as f32).sqrt();
+        self.rest -= count;
+        // Silence says nothing about a voice.
+        if strength < 0.012 {
+            self.loud = 0;
+            return false;
+        }
+        let outburst = self.usual > 0.0 && strength > (self.usual * 2.6).max(0.09);
+        let pace = (count as f32 / RATE as f32 / if outburst { 30.0 } else { 6.0 }).min(1.0);
+        self.usual = if self.usual == 0.0 { strength } else { self.usual + (strength - self.usual) * pace };
+        self.loud = if outburst { self.loud + count } else { 0 };
+        if self.loud > RATE / 4 && self.rest <= 0 {
+            self.rest = RATE * 15;
+            return true;
+        }
+        false
+    }
+}
+
+/// Names of the tracks in the file.
+pub fn title(t: &Track) -> String {
+    match t.source {
+        Source::System => tr("Система", "System").into(),
+        Source::Game => tr("Игра", "Game").into(),
+        Source::Chat => tr("Голосовой чат", "Voice chat").into(),
+        Source::Mic => tr("Микрофон", "Microphone").into(),
+        Source::App => t.app.trim_end_matches(".exe").to_string(),
+    }
+}
+
+/// The tracks a file gets: the mix first, because that is what players take, then every source.
+pub fn titles(audio: &Audio) -> Vec<String> {
+    let on: Vec<&Track> = audio.tracks.iter().filter(|t| t.on).collect();
+    let mut list = Vec::new();
+    if !on.is_empty() {
+        list.push(tr("Всё вместе", "Mix").to_string());
+        if audio.separate && on.len() > 1 {
+            list.extend(on.iter().map(|t| title(t)));
+        }
+    }
+    list
+}
+
+/// Whether a source belongs into the mix. Everything the PC plays already contains the game and the chat.
+fn in_mix(t: &Track, all: &[Track]) -> bool {
+    matches!(t.source, Source::Mic | Source::System) || !all.iter().any(|o| o.on && o.source == Source::System)
+}
+
+/// Presses peaks together above 0.8 instead of cutting them off.
+pub fn soften(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.8 { x } else { x.signum() * (0.8 + 0.2 * ((a - 0.8) / 0.2).tanh()) }
+}
+
+/// Runs until `stop`. `out` gets the number of the track and its packets.
+pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Signal, live: &Arc<Live>, mut out: impl FnMut(usize, replay_av::Out)) {
+    let _com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let _class = crate::task_class("Capture");
+    let tracks: Vec<Track> = audio.tracks.iter().filter(|t| t.on).cloned().collect();
+    let mixed: Vec<bool> = tracks.iter().map(|t| in_mix(t, &tracks)).collect();
+    let mut inputs: Vec<Input> = tracks
+        .into_iter()
+        .map(|track| Input { track, timeline: Timeline::new(start), ready: Vec::new(), device: None, next_look: 0, last_error: String::new(), gate: Gate::default() })
+        .collect();
+    let mut mix: Vec<f32> = Vec::new();
+    let mut failed = false;
+    let mut ear = Ear::default();
+    loop {
+        let mut wait: Vec<HANDLE> = vec![stop.0];
+        wait.extend(inputs.iter().filter_map(|i| i.device.as_ref()?.event.as_ref().map(|e| e.0)));
+        // Ordinary devices keep a second of sound, so ten looks a second are plenty.
+        let stopped = unsafe { WaitForMultipleObjects(&wait, false, 100) }.0 == 0;
+        let t = now();
+        for i in &mut inputs {
+            i.listen(t, live);
+        }
+        let common = inputs.iter().map(|i| i.ready.len()).min().unwrap_or(0);
+        if common >= RATE as usize / 100 * 2 || stopped {
+            mix.clear();
+            mix.resize(common, 0.0);
+            let separate = encoders.len() > 1;
+            let (mut loudest, mut loudest_mic) = (0f32, 0f32);
+            for (n, i) in inputs.iter_mut().enumerate() {
+                let mic = i.track.source == Source::Mic;
+                let muted = mic && live.mic_muted.load(Ordering::Relaxed);
+                let volume = if muted { 0.0 } else { i.track.volume as f32 / 100.0 };
+                let sound = &mut i.ready[..common];
+                if mic && audio.mic_gate {
+                    i.gate.run(sound);
+                }
+                for s in sound.iter_mut() {
+                    *s *= volume;
+                }
+                if mic && !muted && ear.hears(sound) {
+                    live.reactions.fetch_add(1, Ordering::Relaxed);
+                }
+                let peak = sound.iter().fold(0f32, |a, b| a.max(b.abs()));
+                if mic { loudest_mic = loudest_mic.max(peak) } else { loudest = loudest.max(peak) }
+                if mixed[n] {
+                    for (m, s) in mix.iter_mut().zip(sound.iter()) {
+                        *m += s;
+                    }
+                }
+                if separate
+                    && let Err(e) = encoders[n + 1].push(sound, |p| out(n + 1, p))
+                    && !std::mem::replace(&mut failed, true)
+                {
+                    log!("Sound: {e}");
+                }
+                i.ready.drain(..common);
+            }
+            for s in &mut mix {
+                *s = soften(*s);
+            }
+            if let Some(first) = encoders.first_mut()
+                && let Err(e) = first.push(&mix, |p| out(0, p))
+                && !std::mem::replace(&mut failed, true)
+            {
+                log!("Sound: {e}");
+            }
+            // Meters fall slowly.
+            for (meter, peak) in [(&live.level, loudest), (&live.mic_level, loudest_mic)] {
+                let old = meter.load(Ordering::Relaxed) as f32 * 0.8;
+                meter.store((peak * 1000.0).max(old) as u32, Ordering::Relaxed);
+            }
+        }
+        if stopped {
+            for (n, e) in encoders.iter_mut().enumerate() {
+                let _ = e.finish(|p| out(n, p));
+            }
+            return;
+        }
+    }
+}
+
+impl Input {
+    fn listen(&mut self, t: i64, live: &Live) {
+        if t >= self.next_look {
+            // Follows the user to another headset, and a program to its next start.
+            self.next_look = t + 2 * SECOND;
+            if let Err(e) = self.find(live) {
+                self.device = None;
+                let text = if e.message().is_empty() { format!("{:#010x}", e.code().0) } else { e.message() };
+                if text != self.last_error {
+                    log!("{}: {text}", title(&self.track));
+                    self.last_error = text;
+                }
+            }
+        }
+        if let Some(d) = &self.device
+            && let Err(e) = d.read(&mut self.timeline, &mut self.ready)
+        {
+            log!("{}: {} ({:#010x})", title(&self.track), e.message(), e.code().0);
+            self.device = None;
+            self.next_look = t + SECOND / 2;
+        }
+        self.timeline.idle(t, &mut self.ready);
+    }
+
+    fn find(&mut self, live: &Live) -> Result<()> {
+        if std::env::var_os("REPLAY_TEST_SILENT").is_some() {
+            // Feed silence using the regular timeline. Do not activate a capture endpoint.
+            return Ok(());
+        }
+        let process = match self.track.source {
+            Source::Game => Some(live.game.load(Ordering::Relaxed)),
+            Source::Chat => Some(game::find_process(game::CHATS)),
+            Source::App => Some(game::find_process(&[self.track.app.to_lowercase().as_str()])),
+            _ => None,
+        };
+        if let Some(process) = process {
+            let id = format!("process {process}");
+            if self.device.as_ref().is_some_and(|d| d.id == id) {
+                return Ok(());
+            }
+            self.device = None;
+            if process != 0 {
+                self.device = Some(Device::of_process(process, id)?);
+                log!("{}: process {process}", title(&self.track));
+            }
+            return Ok(());
+        }
+        let kind = if self.track.source == Source::Mic { eCapture } else { eRender };
+        let (device, id) = endpoint(kind, &self.track.device)?;
+        if self.device.as_ref().is_none_or(|d| d.id != id) {
+            self.device = None;
+            self.device = Some(Device::start(unsafe { device.Activate(CLSCTX_ALL, None)? }, id, kind == eRender, false)?);
+            self.last_error.clear();
+        }
+        Ok(())
+    }
+}
+
+/// The wanted device, or the default one while that is not plugged in.
+fn endpoint(kind: EDataFlow, wanted: &str) -> Result<(IMMDevice, String)> {
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        if !wanted.is_empty()
+            && let Ok(d) = all.GetDevice(&HSTRING::from(wanted))
+            && d.GetState()? == DEVICE_STATE_ACTIVE
+        {
+            return Ok((d, wanted.into()));
+        }
+        let d = all.GetDefaultAudioEndpoint(kind, eConsole)?;
+        let id = id_of(&d)?;
+        Ok((d, id))
+    }
+}
+
+fn id_of(d: &IMMDevice) -> Result<String> {
+    unsafe {
+        let id = d.GetId()?;
+        let text = id.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(id.0 as _));
+        Ok(text)
+    }
+}
+
+/// Ids and names of everything that is plugged in.
+pub fn devices(microphones: bool) -> Vec<(String, String)> {
+    // PKEY_Device_FriendlyName
+    const NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+    let list = || -> Result<Vec<(String, String)>> {
+        unsafe {
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let list = all.EnumAudioEndpoints(if microphones { eCapture } else { eRender }, DEVICE_STATE_ACTIVE)?;
+            (0..list.GetCount()?)
+                .map(|n| {
+                    let d = list.Item(n)?;
+                    Ok((id_of(&d)?, d.OpenPropertyStore(STGM_READ)?.GetValue(&NAME)?.to_string()))
+                })
+                .collect()
+        }
+    };
+    list().unwrap_or_default()
+}
+
+/// Tells the waiting thread that Windows is done.
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct Activated(mpsc::Sender<()>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(&self, _: Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+impl Device {
+    /// The sound of one program and everything it started. Windows does this, the program is not touched.
+    fn of_process(process: u32, id: String) -> Result<Self> {
+        let mut wanted = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: process, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
+            },
+        };
+        // Never dropped, because that would try to free `wanted`.
+        let mut blob = ManuallyDrop::new(PROPVARIANT::default());
+        let (done, answer) = mpsc::channel();
+        unsafe {
+            let inner = &mut *blob.Anonymous.Anonymous;
+            inner.vt = VT_BLOB;
+            inner.Anonymous.blob = BLOB { cbSize: size_of_val(&wanted) as u32, pBlobData: &raw mut wanted as _ };
+            let handler: IActivateAudioInterfaceCompletionHandler = Activated(done).into();
+            let work = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*blob), &handler)?;
+            if answer.recv_timeout(Duration::from_secs(2)).is_err() {
+                return Err(ERROR_TIMEOUT.into());
+            }
+            let (mut result, mut client) = (HRESULT(0), None);
+            work.GetActivateResult(&mut result, &mut client)?;
+            result.ok()?;
+            Self::start(client.ok_or(ERROR_TIMEOUT)?.cast()?, id, true, true)
+        }
+    }
+
+    fn start(client: IAudioClient, id: String, loopback: bool, wake: bool) -> Result<Self> {
+        unsafe {
+            let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE as u32, nAvgBytesPerSec: RATE as u32 * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+            let mut flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            if loopback {
+                flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+            }
+            if wake {
+                flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+            }
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, SECOND, 0, &format, None)?;
+            let event = if wake {
+                let e = Signal::new(false)?;
+                client.SetEventHandle(e.0)?;
+                Some(e)
+            } else {
+                None
+            };
+            let capture = client.GetService()?;
+            client.Start()?;
+            Ok(Device { client, capture, id, event })
+        }
+    }
+
+    fn read(&self, timeline: &mut Timeline, out: &mut Vec<f32>) -> Result<()> {
+        unsafe {
+            while self.capture.GetNextPacketSize()? > 0 {
+                let (mut data, mut count, mut flags, mut time) = (std::ptr::null_mut(), 0, 0, 0);
+                self.capture.GetBuffer(&mut data, &mut count, &mut flags, None, Some(&mut time))?;
+                let t = now();
+                let begin = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 { t - count as i64 * SECOND / RATE } else { time as i64 };
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    timeline.push(begin, t, &vec![0.0; count as usize * 2], out);
+                } else {
+                    timeline.push(begin, t, std::slice::from_raw_parts(data as *const f32, count as usize * 2), out);
+                }
+                self.capture.ReleaseBuffer(count)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        let _ = unsafe { self.client.Stop() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: i64 = SECOND / 1000;
+
+    #[test]
+    fn no_holes_and_no_overlaps() {
+        let mut t = Timeline::new(0);
+        let mut out = Vec::new();
+        let chunk = [0.5f32; 960];
+        t.push(0, 10 * MS, &chunk, &mut out);
+        // Jitter is not a hole.
+        t.push(13 * MS, 23 * MS, &chunk, &mut out);
+        assert_eq!(t.written(), 960);
+        // Half a second of nothing.
+        t.push(520 * MS, 530 * MS, &chunk, &mut out);
+        assert_eq!(t.written(), 530 * 48);
+        t.idle(1000 * MS, &mut out);
+        assert_eq!(t.written(), 900 * 48);
+        // Already covered by the silence.
+        t.push(850 * MS, 860 * MS, &chunk, &mut out);
+        assert_eq!(t.written(), 900 * 48);
+        assert_eq!(out.len() as i64, t.written() * 2);
+    }
+
+    #[test]
+    fn a_fast_device_stays_in_step_for_hours() {
+        // 100 ppm too fast, in packets of 10 ms, for two hours: uncorrected that is 0.7 seconds.
+        let mut t = Timeline::new(0);
+        let mut out = Vec::new();
+        let chunk = [0.1f32; 960];
+        let (mut worst, mut jumps) = (0, 0);
+        for n in 0..720_000i64 {
+            let time = (n as f64 * 10.0 * MS as f64 * 0.9999) as i64;
+            let before = t.written();
+            t.push(time, time + 10 * MS, &chunk, &mut out);
+            if (t.written() - before - 480).abs() > 1 {
+                jumps += 1;
+            }
+            worst = worst.max((t.written() - t.at(time + 10 * MS)).abs());
+            out.clear();
+        }
+        assert_eq!(jumps, 0, "never an audible jump");
+        assert!(worst < 15 * 48, "{} ms", worst / 48);
+    }
+
+    #[test]
+    fn stamps_from_the_future_are_pulled_back() {
+        let mut t = Timeline::new(0);
+        let mut out = Vec::new();
+        for n in 0..100 {
+            t.push((n * 10 + 150) * MS, (n * 10 + 12) * MS, &[0.0; 960], &mut out);
+        }
+        assert!((t.written() - 1000 * 48).abs() <= 48 * 15, "{}", t.written() / 48);
+    }
+
+    #[test]
+    fn the_mix_does_not_hold_the_game_twice() {
+        let mut a = Audio::default();
+        for t in &mut a.tracks {
+            t.on = true;
+        }
+        let mixed: Vec<Source> = a.tracks.iter().filter(|t| in_mix(t, &a.tracks)).map(|t| t.source).collect();
+        assert_eq!(mixed, [Source::System, Source::Mic]);
+        a.tracks[0].on = false;
+        assert!(a.tracks.iter().filter(|t| t.on).all(|t| in_mix(t, &a.tracks)));
+        assert_eq!(titles(&a).len(), 4);
+        for t in &mut a.tracks[1..] {
+            t.on = false;
+        }
+        assert!(titles(&a).is_empty());
+        assert!(soften(3.0) <= 1.0 && soften(0.5) == 0.5);
+    }
+
+    #[test]
+    fn a_shout_is_noticed_and_talking_is_not() {
+        let mut ear = Ear::default();
+        // Syllables of a voice: 200 ms of sound, 100 ms of silence.
+        let mut talk = |strength: f32, seconds: usize| {
+            let mut heard = 0;
+            for n in 0..seconds * 10 {
+                let s = if n % 3 == 2 { 0.0 } else { strength * if n % 2 == 0 { 1.0 } else { 0.8 } };
+                let sound: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.05).sin() * s).collect();
+                heard += ear.hears(&sound) as i32;
+            }
+            heard
+        };
+        assert_eq!(talk(0.07, 20), 0);
+        assert_eq!(talk(0.09, 20), 0);
+        drop(talk);
+        let shout: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.05).sin() * 0.6).collect();
+        let heard: i32 = (0..8).map(|_| ear.hears(&shout) as i32).sum();
+        assert_eq!(heard, 1);
+    }
+
+    #[test]
+    fn devices_are_listed() {
+        crate::keep_com();
+        println!("  > outputs {:?}, microphones {:?}", devices(false), devices(true));
+    }
+}

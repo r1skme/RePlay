@@ -1,0 +1,161 @@
+//! What the window and the recorder say to each other. They are two processes: the window takes its memory with it when
+//! it closes, and a crash in the editor can't end a recording. One JSON line there, one back, over a named pipe.
+
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+
+/// Every user of a PC has a pipe of their own.
+pub fn pipe_name() -> String {
+    let user: String = std::env::var("USERNAME").unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).collect();
+    let test = if std::env::var_os("REPLAY_HOME").is_some() { "-test" } else { "" };
+    format!(r"\\.\pipe\RePlay-{user}{test}")
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Command {
+    Status,
+    /// The last `seconds`, or as many as the settings say.
+    Save { seconds: Option<u32>, title: Option<String> },
+    Record,
+    Pause,
+    Replay,
+    Marker { text: Option<String> },
+    Shot { region: bool },
+    Mic,
+    Share { path: Option<PathBuf> },
+    /// The settings changed.
+    Reload,
+    /// Hotkeys rest while the user presses a new one.
+    Keys { on: bool },
+    Recover { keep: bool },
+    Devices,
+    /// A screenshot was taken by the window that chooses a part of the screen.
+    Taken { path: Option<PathBuf> },
+    /// Shows a message, for parts of the program that are gone before anybody could read it.
+    Tell { title: String, text: String, bad: bool },
+    Quit,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum Answer {
+    Done,
+    Status(Box<Status>),
+    Devices(Devices),
+    Failed { why: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Status {
+    pub replay: bool,
+    /// Replay is on but waits for a game.
+    pub waiting: bool,
+    pub recording: bool,
+    pub paused: bool,
+    pub recorded_secs: f64,
+    pub recorded_bytes: u64,
+    pub held_secs: f64,
+    pub held_bytes: u64,
+    pub on_disk: bool,
+    pub game: String,
+    pub source: String,
+    pub encoder: String,
+    pub hardware: bool,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// New pictures in the last second.
+    pub fresh: f32,
+    /// Since the start: pictures that were lost because the PC was too slow.
+    pub lost: u64,
+    pub total: u64,
+    pub mbps: f32,
+    /// Percent of the whole CPU, and bytes of memory of the recorder.
+    pub cpu: f32,
+    pub memory: u64,
+    pub disk_free: u64,
+    pub mic_on: bool,
+    pub mic_level: f32,
+    pub sound_level: f32,
+    pub markers: u32,
+    /// Seconds that a crash left behind.
+    pub recoverable: f64,
+    /// Hotkeys that another program holds.
+    pub busy_keys: Vec<crate::config::Action>,
+    pub problem: String,
+    pub integrations: Vec<(String, String)>,
+    /// Changes when a new clip is there.
+    pub clips: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Devices {
+    pub screens: Vec<Screen>,
+    pub microphones: Vec<(String, String)>,
+    pub outputs: Vec<(String, String)>,
+    /// Encoders that open on this PC, best first.
+    pub encoders: Vec<Encoder>,
+    pub card: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Screen {
+    pub id: String,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub hz: u32,
+    pub main: bool,
+    pub hdr: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Encoder {
+    pub name: String,
+    pub codec: crate::ring::Codec,
+    pub hardware: bool,
+    pub ten_bit: bool,
+    pub max_width: u32,
+}
+
+/// Asks the recorder. Fails when it does not run.
+pub fn ask(command: &Command) -> std::io::Result<Answer> {
+    let mut pipe = open()?;
+    let mut line = serde_json::to_vec(command)?;
+    line.push(b'\n');
+    pipe.write_all(&line)?;
+    let mut answer = String::new();
+    BufReader::new(pipe).read_line(&mut answer)?;
+    Ok(serde_json::from_str(&answer)?)
+}
+
+fn open() -> std::io::Result<std::fs::File> {
+    const BUSY: i32 = 231;
+    let name = pipe_name();
+    for _ in 0..50 {
+        match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+            Err(e) if e.raw_os_error() == Some(BUSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            other => return other,
+        }
+    }
+    Err(std::io::ErrorKind::TimedOut.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_readable_json() {
+        let text = serde_json::to_string(&Command::Save { seconds: Some(30), title: None }).unwrap();
+        assert_eq!(text, r#"{"do":"save","seconds":30,"title":null}"#);
+        let s = Answer::Status(Box::new(Status { replay: true, ..Default::default() }));
+        assert_eq!(serde_json::from_str::<Answer>(&serde_json::to_string(&s).unwrap()).unwrap(), s);
+    }
+}

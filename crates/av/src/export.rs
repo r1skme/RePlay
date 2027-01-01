@@ -1,0 +1,858 @@
+//! Makes new files out of clips: cuts without any loss, and montages that are encoded again.
+
+#[path = "remix.rs"]
+mod remix;
+pub use remix::can_copy;
+use remix::{audio_only, remix};
+use crate::encode::RATE;
+use crate::sys::*;
+use crate::*;
+use replay_core::config::{CodecWish, Container, Quality, SoundCodec};
+use replay_core::ring::{Format, Packet};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+/// Called with the part that is done, from 0 to 1. False stops the work.
+pub type Progress<'a> = &'a mut dyn FnMut(f64) -> bool;
+
+fn stopped() -> Error {
+    Error { code: END, text: replay_core::tr("Отменено", "Cancelled").into() }
+}
+
+/// Copies one sound track of a clip into a file of its own. `track` counts only the sound.
+pub fn extract_sound(clip: &Path, track: usize, title: &str) -> Result<PathBuf> {
+    let mut r = Reader::open(clip)?;
+    let stream = *r.sound.get(track).ok_or(Error::new("no such sound track"))?;
+    r.select(&[stream]);
+    let aac = unsafe { (*r.stream(stream).codecpar).codec_id } == AV_CODEC_ID_AAC;
+    let name = format!("{} - {title}", clip.file_stem().unwrap_or_default().to_string_lossy());
+    let to = replay_core::files::free(clip.parent().unwrap_or(Path::new("")), &name, if aac { "m4a" } else { "mka" });
+    let mut m = Muxer::begin(&to, if aac { "ipod" } else { "matroska" }, 0)?;
+    m.copy_stream(&r, stream)?;
+    m.start(if aac { &[("movflags", "+faststart")] } else { &[] })?;
+    while let Some(p) = r.read()? {
+        m.copy(&p, 0, 0.0)?;
+    }
+    m.finish()?;
+    Ok(to)
+}
+
+/// A piece of a clip, in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub path: PathBuf,
+    pub from: f64,
+    pub to: f64,
+    /// 1 as recorded, 0.5 for slow motion.
+    pub speed: f64,
+}
+
+impl Part {
+    /// How long it plays.
+    pub fn seconds(&self) -> f64 {
+        ((self.to - self.from) / self.speed).max(0.0)
+    }
+}
+
+/// Cuts and joins without encoding: takes seconds and loses nothing. Works for parts of clips that were recorded with
+/// the same settings. The first part begins exactly where it should, later ones at the keyframe before.
+pub fn cut(parts: &[Part], to: &Path, container: Container, progress: Progress) -> Result<()> {
+    let first = parts.first().ok_or(Error::new("nothing to save"))?;
+    if parts.iter().any(|p| p.speed != 1.0) {
+        return Err(Error::new("speed needs encoding"));
+    }
+    if parts.iter().any(|p| p.path == to) { return Err(Error::new("source and destination are the same")); }
+    let r = Reader::open(&first.path)?;
+    for p in &parts[1..] {
+        if p.path != first.path && !same_streams(&r, &Reader::open(&p.path)?) {
+            return Err(Error::new(replay_core::tr("Клипы записаны с разными настройками, их нужно кодировать заново", "These clips were recorded with different settings and have to be encoded again")));
+        }
+    }
+    let name = match container {
+        Container::Mp4 => "mp4",
+        Container::Mkv => "matroska",
+        Container::Mov => "mov",
+    };
+    let work = || -> Result<()> {
+        let mut m = Muxer::begin(to, name, 0)?;
+        let streams: Vec<usize> = r.video.into_iter().chain(r.sound.iter().copied()).collect();
+        for s in &streams {
+            m.copy_stream(&r, *s)?;
+        }
+        let title = r.info().title.clone();
+        m.about("title", &title);
+        m.about("comment", "RePlay");
+        m.start(if container == Container::Mkv { &[] } else { &[("movflags", "+faststart+use_metadata_tags")] })?;
+        drop(r);
+        let total: f64 = parts.iter().map(Part::seconds).sum();
+        let mut offset = 0.0;
+        for (n, part) in parts.iter().enumerate() {
+            let mut r = Reader::open(&part.path)?;
+            r.select(&streams);
+            r.seek(part.from)?;
+            // Players skip what lies before 0, so the keyframe before the cut can stay in the file.
+            let exact = n == 0 && container != Container::Mkv;
+            let mut begin = if exact { Some(part.from) } else { None };
+            let (mut open, mut end) = (streams.len(), 0f64);
+            let mut over = vec![false; streams.len()];
+            let chapters = r.info().chapters.clone();
+            while open > 0
+                && let Some(p) = r.read()?
+            {
+                let Some(place) = streams.iter().position(|s| *s == p.stream) else { continue };
+                let video = place == 0;
+                if p.time >= part.to - 0.0005 {
+                    // B-frames after this one may still belong to the part.
+                    if !over[place] && (!video || p.time >= part.to + 0.1) {
+                        over[place] = true;
+                        open -= 1;
+                    }
+                    continue;
+                }
+                if begin.is_none() && video && p.key {
+                    begin = Some(p.time);
+                }
+                let Some(begin) = begin else { continue };
+                if !video && p.time < begin - 0.002 {
+                    continue;
+                }
+                end = end.max(p.time - begin);
+                m.copy(&p, place, offset - begin)?;
+                if video && !progress(((offset + p.time - begin) / total).clamp(0.0, 1.0)) {
+                    return Err(stopped());
+                }
+            }
+            let begin = begin.unwrap_or(part.from);
+            for (t, name) in chapters {
+                if t >= begin && t < part.to {
+                    m.chapter(((t - begin + offset) * 1e6) as i64, &name);
+                }
+            }
+            offset += (part.to - begin).max(end);
+        }
+        m.finish()
+    };
+    let result = work();
+    if result.is_err() {
+        let _ = std::fs::remove_file(to);
+    }
+    result
+}
+
+fn same_streams(a: &Reader, b: &Reader) -> bool {
+    let list = |r: &Reader| r.video.iter().chain(r.sound.iter()).copied().collect::<Vec<_>>();
+    let (x, y) = (list(a), list(b));
+    x == y
+        && x.iter().zip(&y).all(|(m, n)| unsafe {
+            let (p, q) = (&*a.stream(*m).codecpar, &*b.stream(*n).codecpar);
+            let extra = |p: &AVCodecParameters| if p.extradata_size > 0 { std::slice::from_raw_parts(p.extradata, p.extradata_size as usize) } else { &[] };
+            let (at, bt) = (a.stream(*m).time_base, b.stream(*n).time_base);
+            at.num == bt.num && at.den == bt.den && p.codec_id == q.codec_id && p.width == q.width && p.height == q.height && p.sample_rate == q.sample_rate && extra(p) == extra(q)
+        })
+}
+
+/// The sound of a clip from any moment on: its tracks mixed with their volumes, 48 kHz stereo.
+pub struct SoundSource {
+    reader: Reader,
+    tracks: Vec<Mixed>,
+    /// Samples since the start of the clip that were handed out.
+    at: i64,
+    ended: bool,
+}
+
+struct Mixed {
+    decoder: SoundDecoder,
+    /// Which track of the clip it is.
+    number: usize,
+    gain: f32,
+    /// The sample number of the first one in the queue.
+    first: i64,
+    queue: VecDeque<f32>,
+}
+
+impl SoundSource {
+    /// `gains` has one number for every sound track, 0 leaves it out.
+    pub fn open(path: &Path, gains: &[f32]) -> Result<Self> {
+        let mut reader = Reader::open(path)?;
+        let mut tracks = Vec::new();
+        for (n, stream) in reader.sound.clone().into_iter().enumerate() {
+            let gain = gains.get(n).copied().unwrap_or(if n == 0 && gains.is_empty() { 1.0 } else { 0.0 });
+            if gain > 0.0 {
+                tracks.push(Mixed { decoder: SoundDecoder::open(&reader, stream)?, number: n, gain, first: 0, queue: VecDeque::new() });
+            }
+        }
+        reader.select(&tracks.iter().map(|t| t.decoder.stream).collect::<Vec<_>>());
+        let ended = tracks.is_empty();
+        Ok(SoundSource { reader, tracks, at: 0, ended })
+    }
+
+    /// Changes volumes while it plays. A track that was left out at the start stays out.
+    pub fn set_gains(&mut self, gains: &[f32]) {
+        for t in &mut self.tracks {
+            t.gain = gains.get(t.number).copied().unwrap_or(if t.number == 0 && gains.is_empty() { 1.0 } else { 0.0 });
+        }
+    }
+
+    pub fn seek(&mut self, seconds: f64) -> Result<()> {
+        self.at = (seconds * RATE as f64) as i64;
+        self.ended = self.tracks.is_empty();
+        for t in &mut self.tracks {
+            t.decoder.flush();
+            t.queue.clear();
+            t.first = self.at;
+        }
+        if !self.ended {
+            // A moment earlier, so the decoder has warmed up.
+            self.reader.seek((seconds - 0.1).max(0.0))?;
+        }
+        Ok(())
+    }
+
+    /// Adds `count` samples to `out`. After the end there is silence.
+    pub fn next(&mut self, count: usize, out: &mut Vec<f32>) -> Result<()> {
+        let until = self.at + count as i64;
+        while !self.ended && self.tracks.iter().any(|t| t.first + (t.queue.len() as i64) / 2 < until) {
+            let Some(p) = self.reader.read()? else {
+                self.ended = true;
+                break;
+            };
+            let at = self.at;
+            // A track that stopped for a while must not hold up the others.
+            let far = (p.time * RATE as f64) as i64 > until + 2 * RATE as i64;
+            if let Some(t) = self.tracks.iter_mut().find(|t| t.decoder.stream == p.stream) {
+                let (first, queue) = (&mut t.first, &mut t.queue);
+                t.decoder.decode(&p, |time, samples| {
+                    let place = (time * RATE as f64).round() as i64;
+                    let end = *first + queue.len() as i64 / 2;
+                    // Rounded times are no reason for a click.
+                    let gap = place - end;
+                    let mut samples = samples;
+                    if gap > 96 {
+                        // Sparse streams and corrupt time stamps must never reserve hours of silence.
+                        if gap > 2 * RATE as i64 {
+                            if queue.is_empty() { *first = place; } else { return; }
+                        } else {
+                            queue.resize(queue.len() + gap as usize * 2, 0.0);
+                        }
+                    } else if gap < -96 || (queue.is_empty() && place < at) {
+                        samples = &samples[samples.len().min((-gap * 2) as usize)..];
+                    }
+                    queue.extend(samples);
+                })?;
+            }
+            if far {
+                break;
+            }
+        }
+        let from = out.len();
+        out.resize(from + count * 2, 0.0);
+        for t in &mut self.tracks {
+            let skip = ((self.at - t.first).max(0) as usize * 2).min(t.queue.len());
+            t.queue.drain(..skip);
+            t.first = t.first.max(self.at);
+            let late = (t.first - self.at) as usize * 2;
+            let n = t.queue.len().min((count * 2).saturating_sub(late));
+            for (o, s) in out[from + late.min(count * 2)..].iter_mut().zip(t.queue.drain(..n)) {
+                *o += s * t.gain;
+            }
+            t.first += n as i64 / 2;
+        }
+        self.at = until;
+        Ok(())
+    }
+}
+
+/// How a picture of another shape gets into the video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// All of it, with black bars.
+    Bars,
+    /// Filled up, with the edges cut off. 0.5 keeps the middle.
+    Fill(f64),
+    /// All of it, in front of a blurred copy that fills the rest.
+    Blur,
+}
+
+#[derive(Clone, Debug)]
+pub struct Render {
+    pub parts: Vec<Part>,
+    pub to: PathBuf,
+    pub container: Container,
+    pub size: (u32, u32),
+    pub fps: (u32, u32),
+    pub shape: Shape,
+    pub codec: CodecWish,
+    pub quality: Quality,
+    /// The file must not get larger than this. 0 for no limit.
+    pub most_bytes: u64,
+    /// For every sound track of the clips. Empty for the first one only.
+    pub gains: Vec<f32>,
+    pub kbps: u32,
+    pub fade: f64,
+    pub vendor: u32,
+}
+
+impl Render {
+    pub fn seconds(&self) -> f64 {
+        self.parts.iter().map(Part::seconds).sum()
+    }
+}
+
+/// Decodes, cuts, scales and encodes again. Tries again with fewer bits when a limited file got too large.
+pub fn render(r: &Render, progress: Progress) -> Result<u64> {
+    let seconds = r.seconds();
+    if seconds <= 0.0 {
+        return Err(Error::new("nothing to save"));
+    }
+    if r.parts.iter().any(|p| p.path == r.to) { return Err(Error::new("source and destination are the same")); }
+    if audio_only(r)? {
+        let result = remix(r, progress);
+        if result.is_err() { let _ = std::fs::remove_file(&r.to); }
+        return result;
+    }
+    let mut bits = if r.most_bytes > 0 {
+        let total = r.most_bytes as f64 * 8.0 * 0.96 / seconds;
+        (total - r.kbps as f64 * 1000.0 - 6000.0) as i64
+    } else {
+        0
+    };
+    if r.most_bytes > 0 && bits < 80_000 {
+        return Err(Error::new(replay_core::tr("Клип слишком длинный для такого размера файла", "The clip is too long for a file of this size")));
+    }
+    for attempt in 0..4 {
+        let result = render_once(r, bits, progress);
+        if let Err(e) = result {
+            let _ = std::fs::remove_file(&r.to);
+            return Err(e);
+        }
+        let size = std::fs::metadata(&r.to)?.len();
+        if r.most_bytes == 0 || size <= r.most_bytes {
+            return Ok(size);
+        }
+        replay_core::log!("Attempt {attempt}: {size} bytes instead of {}", r.most_bytes);
+        bits = (bits as f64 * r.most_bytes as f64 / size as f64 * 0.94) as i64;
+    }
+    let _ = std::fs::remove_file(&r.to);
+    Err(Error::new(replay_core::tr("Не получилось уложиться в размер", "The file could not be made small enough")))
+}
+
+fn render_once(r: &Render, bits: i64, progress: Progress) -> Result<()> {
+    let filters = filters()?;
+    let wish = Wish { width: r.size.0, height: r.size.1, fps: r.fps, codec: r.codec, quality: r.quality, vendor: r.vendor, gop: 2.0, exact_bits: bits, ..Default::default() };
+    let mut video = VideoEncoder::open_in_memory(&wish)?;
+    let mut sound = SoundEncoder::open(SoundCodec::Aac, r.kbps, 0)?;
+    let mut pictures = video.pictures();
+    let mut out = Out2 { muxer: None, format: None, early: Vec::new(), render: r };
+    let rate = r.fps.0 as f64 / r.fps.1 as f64;
+    let total = r.seconds();
+    let (mut slot, mut samples, mut done) = (0i64, 0i64, 0.0);
+    let mut mixed = Vec::new();
+    for part in &r.parts {
+        let mut source = PictureSource::open(&part.path, part.from)?;
+        let mut scaler = Scaler::new(filters, r.size, r.shape);
+        let mut music = SoundSource::open(&part.path, &r.gains)?;
+        music.seek(part.from)?;
+        let mut tempo = if part.speed == 1.0 { None } else { Some(Tempo::new(filters, part.speed)?) };
+        let length = part.seconds();
+        let end_slot = ((done + length) * rate).round() as i64;
+        let (first_slot, end_sample) = (slot, ((done + length) * RATE as f64) as i64);
+        let (mut taken, first_sample) = (0i64, samples);
+        while slot < end_slot {
+            let t = part.from + (slot - first_slot) as f64 / rate * part.speed;
+            if let Some(f) = source.at(t + 0.25 / rate)? {
+                let mut to = pictures.next()?;
+                scaler.draw(f, &mut to)?;
+                video.send(&to, slot, slot == 0)?;
+                video.receive(|o| out.keep(0, o.key, o.pts, o.dts, o.data))?;
+                out.begin(&video, &sound)?;
+            }
+            slot += 1;
+            // Sound up to this picture.
+            let goal = (((slot as f64 / rate) * RATE as f64) as i64).min(end_sample);
+            while samples < goal {
+                mixed.clear();
+                let want = (goal - samples).max(1024) as usize;
+                match &mut tempo {
+                    None => {
+                        music.next(want.min((end_sample - samples) as usize), &mut mixed)?;
+                    }
+                    Some(tempo) => {
+                        let mut raw = Vec::new();
+                        music.next((want as f64 * part.speed) as usize + 1, &mut raw)?;
+                        taken += raw.len() as i64 / 2;
+                        tempo.run(&raw, &mut mixed)?;
+                        mixed.truncate(((end_sample - samples) * 2) as usize);
+                    }
+                }
+                for (n, s) in mixed.chunks_exact_mut(2).enumerate() {
+                    let now = (samples + n as i64) as f64 / RATE as f64;
+                    // A few milliseconds at every cut, so nothing clicks.
+                    let edge = ((samples + n as i64 - first_sample).min(end_sample - samples - n as i64) as f32 / 240.0).clamp(0.0, 1.0);
+                    let fade = if r.fade > 0.0 { (now / r.fade).min((total - now) / r.fade).clamp(0.0, 1.0) as f32 } else { 1.0 };
+                    s[0] *= edge * fade;
+                    s[1] *= edge * fade;
+                }
+                samples += mixed.len() as i64 / 2;
+                sound.push(&mixed, |o| out.keep(1, true, o.pts, o.dts, o.data))?;
+                if taken > (part.to * RATE as f64) as i64 * 4 {
+                    return Err(Error::new("the sound can't be stretched"));
+                }
+            }
+            out.flush()?;
+            if slot % 8 == 0 && !progress((slot as f64 / rate / total).min(1.0)) {
+                return Err(stopped());
+            }
+        }
+        done += length;
+    }
+    video.finish()?;
+    video.receive(|o| out.keep(0, o.key, o.pts, o.dts, o.data))?;
+    sound.finish(|o| out.keep(1, true, o.pts, o.dts, o.data))?;
+    out.begin(&video, &sound)?;
+    out.flush()?;
+    match out.muxer {
+        Some(m) => m.finish(),
+        None => Err(Error::new("no picture came out")),
+    }
+}
+
+/// Packets wait here until the encoder has described its stream.
+struct Out2<'a> {
+    muxer: Option<Muxer>,
+    format: Option<Format>,
+    early: Vec<(u8, bool, i64, i64, Vec<u8>)>,
+    render: &'a Render,
+}
+
+impl Out2<'_> {
+    fn keep(&mut self, stream: u8, key: bool, pts: i64, dts: i64, data: &[u8]) {
+        self.early.push((stream, key, pts, dts, data.to_vec()));
+    }
+
+    fn begin(&mut self, video: &VideoEncoder, sound: &SoundEncoder) -> Result<()> {
+        if self.muxer.is_some() {
+            return Ok(());
+        }
+        let Some(first) = self.early.iter().find(|p| p.0 == 0 && p.1) else { return Ok(()) };
+        let mut picture = video.stream(Some(&first.4));
+        picture.bitrate = 0;
+        let format = Format { streams: vec![picture, sound.stream("")], began: 0, game: String::new() };
+        let title = Reader::open(&self.render.parts[0].path).map(|r| r.info().title.clone()).unwrap_or_default();
+        let options = FileOptions { container: self.render.container, survives: false, title, streams: Vec::new() };
+        self.muxer = Some(Muxer::create(&self.render.to, &format, &options, 0)?);
+        self.format = Some(format);
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        let Some(m) = &mut self.muxer else { return Ok(()) };
+        for (stream, key, pts, dts, data) in self.early.drain(..) {
+            m.write(&Packet { stream, key, pts, dts, data: &data })?;
+        }
+        Ok(())
+    }
+}
+
+/// The picture that is on the screen at a moment.
+pub struct PictureSource {
+    reader: Reader,
+    decoder: VideoDecoder,
+    now: Option<(Frame, f64)>,
+    next: Option<(Frame, f64)>,
+    ended: bool,
+}
+
+impl PictureSource {
+    pub fn open(path: &Path, from: f64) -> Result<Self> {
+        let mut reader = Reader::open(path)?;
+        let video = reader.video.ok_or(Error::new("no video in this file"))?;
+        reader.select(&[video]);
+        reader.seek(from)?;
+        let decoder = VideoDecoder::open(&reader, None, 0)?;
+        Ok(PictureSource { reader, decoder, now: None, next: None, ended: false })
+    }
+
+    fn decode(&mut self) -> Result<Option<(Frame, f64)>> {
+        loop {
+            if let Some(f) = self.decoder.receive()? {
+                return Ok(Some(f));
+            }
+            if self.ended {
+                return Ok(None);
+            }
+            match self.reader.read()? {
+                // A damaged picture is skipped.
+                Some(p) => drop(self.decoder.send(&p)),
+                None => {
+                    self.ended = true;
+                    self.decoder.finish();
+                }
+            }
+        }
+    }
+
+    /// Times may only go forward.
+    pub fn at(&mut self, t: f64) -> Result<Option<&Frame>> {
+        loop {
+            if self.next.is_none() {
+                self.next = self.decode()?;
+            }
+            match &self.next {
+                Some((_, time)) if *time <= t || self.now.is_none() => self.now = self.next.take(),
+                _ => break,
+            }
+        }
+        Ok(self.now.as_ref().map(|f| &f.0))
+    }
+}
+
+/// Brings pictures in memory to another size and shape.
+struct Scaler {
+    f: &'static Filters,
+    size: (u32, u32),
+    shape: Shape,
+    main: Option<Plan>,
+    back: Option<(Plan, Plan, Frame)>,
+    /// For HDR clips, which become ordinary ones here.
+    tone: Option<ToScreen>,
+}
+
+struct Plan {
+    ctx: *mut SwsContext,
+    from: (i32, i32, i32, i32),
+    to: (i32, i32, i32, i32),
+    made_for: (i32, i32, i32),
+}
+
+impl Scaler {
+    fn new(f: &'static Filters, size: (u32, u32), shape: Shape) -> Self {
+        Scaler { f, size, shape, main: None, back: None, tone: None }
+    }
+
+    fn plan(&self, source: &AVFrame, from: (i32, i32, i32, i32), to: (i32, i32, i32, i32), flags: u32) -> Result<Plan> {
+        unsafe {
+            let ctx = (self.f.sws_getContext)(from.2, from.3, source.format, to.2, to.3, AV_PIX_FMT_NV12, flags as i32, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            if ctx.is_null() {
+                return Err(Error::new("this kind of picture can't be scaled"));
+            }
+            let table = (self.f.sws_getCoefficients)(if source.colorspace == AVCOL_SPC_BT2020_NCL { SWS_CS_BT2020 as i32 } else { SWS_CS_ITU709 as i32 });
+            let bt709 = (self.f.sws_getCoefficients)(SWS_CS_ITU709 as i32);
+            (self.f.sws_setColorspaceDetails)(ctx, table, (source.color_range == AVCOL_RANGE_JPEG) as i32, bt709, 0, 0, 1 << 16, 1 << 16);
+            Ok(Plan { ctx, from, to, made_for: (source.width, source.height, source.format) })
+        }
+    }
+
+    fn run(&self, p: &Plan, source: &AVFrame, to: &mut AVFrame) {
+        unsafe {
+            let ten = matches!(source.format, AV_PIX_FMT_YUV420P10LE | AV_PIX_FMT_P010LE) as isize;
+            let two_planes = matches!(source.format, AV_PIX_FMT_NV12 | AV_PIX_FMT_P010LE);
+            let mut from: [*const u8; 4] = [std::ptr::null(); 4];
+            for (n, out) in from.iter_mut().enumerate() {
+                if source.data[n].is_null() {
+                    continue;
+                }
+                let (x, y) = if n == 0 { (p.from.0 as isize, p.from.1 as isize) } else { ((p.from.0 / 2) as isize * if two_planes { 2 } else { 1 }, (p.from.1 / 2) as isize) };
+                let wide = if source.format == AV_PIX_FMT_BGRA { 4 } else { 1 + ten };
+                *out = source.data[n].offset(y * source.linesize[n] as isize + x * wide);
+            }
+            let at = [to.data[0].offset(p.to.1 as isize * to.linesize[0] as isize + p.to.0 as isize), to.data[1].offset((p.to.1 / 2) as isize * to.linesize[1] as isize + p.to.0 as isize), std::ptr::null_mut(), std::ptr::null_mut()];
+            (self.f.sws_scale)(p.ctx, from.as_ptr(), source.linesize.as_ptr(), 0, p.from.3, at.as_ptr(), to.linesize.as_ptr());
+        }
+    }
+
+    fn draw(&mut self, source: &Frame, to: &mut Frame) -> Result<()> {
+        if source.get().color_trc != AVCOL_TRC_SMPTE2084 {
+            return self.place(source, to);
+        }
+        let s = source.get();
+        let (w, h) = (s.width as u32, s.height as u32);
+        if self.tone.is_none() {
+            // No more pixels than the video needs, because every one of them costs time.
+            let scale = (self.size.0 as f64 / w as f64).max(self.size.1 as f64 / h as f64).min(1.0);
+            self.tone = Some(ToScreen::new(((w as f64 * scale) as u32 & !1, (h as f64 * scale) as u32 & !1))?);
+        }
+        let t = self.tone.as_mut().unwrap();
+        let (pixels, size) = (t.convert(source)?, t.size);
+        let mut plain = Frame::picture(size.0 as i32, size.1 as i32, AV_PIX_FMT_BGRA)?;
+        let p = plain.get_mut();
+        for (y, row) in pixels.chunks_exact(size.0 as usize * 4).enumerate() {
+            unsafe { std::ptr::copy_nonoverlapping(row.as_ptr(), p.data[0].add(y * p.linesize[0] as usize), row.len()) };
+        }
+        (p.color_range, p.colorspace) = (AVCOL_RANGE_JPEG, AVCOL_SPC_RGB);
+        self.place(&plain, to)
+    }
+
+    fn place(&mut self, source: &Frame, to: &mut Frame) -> Result<()> {
+        let s = source.get();
+        let (sw, sh) = (s.width, s.height);
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let kind = (sw, sh, s.format);
+        if self.main.as_ref().is_none_or(|p| p.made_for != kind) {
+            (self.main, self.back) = (None, None);
+            let even = |x: i32| x & !1;
+            // The part of the source that fills the whole video.
+            let fill = |place: f64| {
+                let (cw, ch) = if sw as i64 * h as i64 > sh as i64 * w as i64 { (even((sh as i64 * w as i64 / h as i64) as i32), sh) } else { (sw, even((sw as i64 * h as i64 / w as i64) as i32)) };
+                let (cw, ch) = (cw.max(2), ch.max(2));
+                (even(((sw - cw) as f64 * place) as i32), even((sh - ch) / 2), cw, ch)
+            };
+            match self.shape {
+                Shape::Fill(place) => self.main = Some(self.plan(s, fill(place.clamp(0.0, 1.0)), (0, 0, w, h), SWS_BICUBIC)?),
+                Shape::Bars | Shape::Blur => {
+                    let fw = even(((h as i64 * sw as i64 / sh as i64) as i32).min(w));
+                    let fh = even(((w as i64 * sh as i64 / sw as i64) as i32).min(h));
+                    let (fw, fh) = (if w - fw <= 4 { w } else { fw }, if h - fh <= 4 { h } else { fh });
+                    let area = (even((w - fw) / 2), even((h - fh) / 2), fw, fh);
+                    self.main = Some(self.plan(s, (0, 0, sw, sh), area, SWS_BICUBIC)?);
+                    if self.shape == Shape::Blur && (fw != w || fh != h) {
+                        // Very small and large again is a blur that costs nearly nothing.
+                        let (bw, bh) = (even(w / 24).max(8), even(h / 24).max(8));
+                        let small = Frame::picture(bw, bh, AV_PIX_FMT_NV12)?;
+                        let down = self.plan(s, fill(0.5), (0, 0, bw, bh), SWS_AREA)?;
+                        let up = self.plan(small.get(), (0, 0, bw, bh), (0, 0, w, h), SWS_BICUBIC)?;
+                        self.back = Some((down, up, small));
+                    }
+                }
+            }
+        }
+        let main = self.main.take().unwrap();
+        let t = to.get_mut();
+        if main.to != (0, 0, w, h) {
+            if let Some((down, up, mut small)) = self.back.take() {
+                self.run(&down, s, small.get_mut());
+                unsafe {
+                    // Darker, so the real picture stands out.
+                    let g = small.get_mut();
+                    for y in 0..g.height as usize {
+                        for v in std::slice::from_raw_parts_mut(g.data[0].add(y * g.linesize[0] as usize), g.width as usize) {
+                            *v = (16 + (v.saturating_sub(16)) as u16 * 5 / 10) as u8;
+                        }
+                    }
+                }
+                self.run(&up, small.get(), t);
+                self.back = Some((down, up, small));
+            } else {
+                unsafe {
+                    for y in 0..h as usize {
+                        std::slice::from_raw_parts_mut(t.data[0].add(y * t.linesize[0] as usize), w as usize).fill(16);
+                    }
+                    for y in 0..h as usize / 2 {
+                        std::slice::from_raw_parts_mut(t.data[1].add(y * t.linesize[1] as usize), w as usize).fill(128);
+                    }
+                }
+            }
+        }
+        self.run(&main, s, t);
+        self.main = Some(main);
+        Ok(())
+    }
+}
+
+impl Drop for Plan {
+    fn drop(&mut self) {
+        if let Ok(f) = filters() {
+            unsafe { (f.sws_freeContext)(self.ctx) };
+        }
+    }
+}
+
+/// Makes sound faster or slower without changing its pitch.
+pub(crate) struct Tempo {
+    f: &'static Filters,
+    graph: *mut AVFilterGraph,
+    from: *mut AVFilterContext,
+    to: *mut AVFilterContext,
+    sent: i64,
+}
+
+impl Tempo {
+    pub(crate) fn new(f: &'static Filters, speed: f64) -> Result<Self> {
+        // One step of the filter covers half to double speed.
+        let mut steps = Vec::new();
+        let mut left = speed.clamp(0.1, 16.0);
+        while left < 0.5 {
+            steps.push("atempo=0.5".to_string());
+            left /= 0.5;
+        }
+        while left > 2.0 {
+            steps.push("atempo=2".to_string());
+            left /= 2.0;
+        }
+        steps.push(format!("atempo={left:.6}"));
+        let source = format!("sample_rate={RATE}:sample_fmt=flt:channel_layout=stereo:time_base=1/{RATE}");
+        let (graph, from, to) = unsafe { graph(f, (c"abuffer", &source), c"abuffersink", &format!("{},aformat=sample_fmts=flt", steps.join(",")))? };
+        Ok(Tempo { f, graph, from, to, sent: 0 })
+    }
+
+    pub(crate) fn run(&mut self, sound: &[f32], out: &mut Vec<f32>) -> Result<()> {
+        unsafe {
+            let mut f = Frame::empty()?;
+            let g = f.get_mut();
+            (g.nb_samples, g.format, g.sample_rate, g.pts) = (sound.len() as i32 / 2, AV_SAMPLE_FMT_FLT, RATE as i32, self.sent);
+            (a().av_channel_layout_default)(&mut g.ch_layout, 2);
+            check((a().av_frame_get_buffer)(f.raw(), 0), "sound buffer")?;
+            std::ptr::copy_nonoverlapping(sound.as_ptr(), f.get().data[0] as *mut f32, sound.len());
+            self.sent += sound.len() as i64 / 2;
+            check((self.f.av_buffersrc_add_frame_flags)(self.from, f.raw(), 0), "speed")?;
+            let o = Frame::empty()?;
+            while (self.f.av_buffersink_get_frame)(self.to, o.raw()) >= 0 {
+                out.extend_from_slice(std::slice::from_raw_parts(o.get().data[0] as *const f32, o.get().nb_samples as usize * 2));
+                (a().av_frame_unref)(o.raw());
+            }
+            Ok(())
+        }
+    }
+}
+
+impl Drop for Tempo {
+    fn drop(&mut self) {
+        unsafe { (self.f.avfilter_graph_free)(&mut self.graph) };
+    }
+}
+
+/// A chain of filters between one source and one sink.
+unsafe fn graph(f: &Filters, source: (&CStr, &str), sink: &CStr, chain: &str) -> Result<(*mut AVFilterGraph, *mut AVFilterContext, *mut AVFilterContext)> {
+    unsafe {
+        let mut g = (f.avfilter_graph_alloc)();
+        let (mut from, mut to) = (std::ptr::null_mut(), std::ptr::null_mut());
+        let mut build = || -> Result<()> {
+            check((f.avfilter_graph_create_filter)(&mut from, (f.avfilter_get_by_name)(source.0.as_ptr()), c"in".as_ptr(), c(source.1).as_ptr(), std::ptr::null_mut(), g), "filter source")?;
+            check((f.avfilter_graph_create_filter)(&mut to, (f.avfilter_get_by_name)(sink.as_ptr()), c"out".as_ptr(), std::ptr::null(), std::ptr::null_mut(), g), "filter sink")?;
+            // Seen from the chain, our source is an output and our sink an input.
+            let pad = |name: &CStr, filter: *mut AVFilterContext| {
+                let p = (f.avfilter_inout_alloc)();
+                let text = (a().av_mallocz)(name.to_bytes_with_nul().len()) as *mut c_char;
+                std::ptr::copy_nonoverlapping(name.as_ptr(), text, name.to_bytes_with_nul().len());
+                ((*p).name, (*p).filter_ctx, (*p).pad_idx, (*p).next) = (text, filter, 0, std::ptr::null_mut());
+                p
+            };
+            let (mut outputs, mut inputs) = (pad(c"in", from), pad(c"out", to));
+            let parsed = (f.avfilter_graph_parse_ptr)(g, c(chain).as_ptr(), &mut inputs, &mut outputs, std::ptr::null_mut());
+            (f.avfilter_inout_free)(&mut inputs);
+            (f.avfilter_inout_free)(&mut outputs);
+            check(parsed, "filters")?;
+            check((f.avfilter_graph_config)(g, std::ptr::null_mut()), "filters")?;
+            Ok(())
+        };
+        match build() {
+            Ok(()) => Ok((g, from, to)),
+            Err(e) => {
+                (f.avfilter_graph_free)(&mut g);
+                Err(e)
+            }
+        }
+    }
+}
+
+/// An animated picture for chats. Keeps every frame in memory, so it is only for short pieces.
+pub fn gif(parts: &[Part], to: &Path, width: u32, fps: u32, progress: Progress) -> Result<u64> {
+    let f = filters()?;
+    let total: f64 = parts.iter().map(Part::seconds).sum();
+    if total > 60.0 {
+        return Err(Error::new(replay_core::tr("GIF бывает не длиннее минуты", "A GIF can be a minute long at most")));
+    }
+    let info = Reader::open(&parts.first().ok_or(Error::new("nothing to save"))?.path)?.info().clone();
+    let width = width.min(info.width) & !1;
+    let height = (width as u64 * info.height as u64 / info.width.max(1) as u64) as u32 & !1;
+    let about = format!("video_size={width}x{height}:pix_fmt=nv12:time_base=1/{fps}:pixel_aspect=1/1:colorspace=bt709:range=tv");
+    unsafe {
+        // Every moment shares one good palette, and only what moves is stored.
+        let chain = "format=rgb24,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle";
+        let (mut g, from, sink) = graph(f, (c"buffer", &about), c"buffersink", chain)?;
+        let mut work = || -> Result<u64> {
+            let mut slot = 0i64;
+            let mut done = 0.0;
+            for part in parts {
+                let mut source = PictureSource::open(&part.path, part.from)?;
+                let mut scaler = Scaler::new(f, (width, height), Shape::Bars);
+                let (first, end) = (slot, ((done + part.seconds()) * fps as f64).round() as i64);
+                while slot < end {
+                    let t = part.from + (slot - first) as f64 / fps as f64 * part.speed;
+                    if let Some(p) = source.at(t + 0.01)? {
+                        let mut small = Frame::picture(width as i32, height as i32, AV_PIX_FMT_NV12)?;
+                        scaler.draw(p, &mut small)?;
+                        let s = small.get_mut();
+                        (s.pts, s.colorspace, s.color_range) = (slot, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG);
+                        check((f.av_buffersrc_add_frame_flags)(from, small.raw(), 0), "GIF")?;
+                    }
+                    slot += 1;
+                    if slot % 4 == 0 && !progress(slot as f64 / fps as f64 / total * 0.7) {
+                        return Err(stopped());
+                    }
+                }
+                done += part.seconds();
+            }
+            check((f.av_buffersrc_add_frame_flags)(from, std::ptr::null_mut(), 0), "GIF")?;
+            let codec = (a().avcodec_find_encoder_by_name)(c"gif".as_ptr());
+            let mut ctx = (a().avcodec_alloc_context3)(codec);
+            let mut muxer = Muxer::begin(to, "gif", 0)?;
+            let result = (|| -> Result<()> {
+                let x = &mut *ctx;
+                (x.width, x.height, x.pix_fmt, x.time_base) = (width as i32, height as i32, AV_PIX_FMT_PAL8, q(1, fps as i32));
+                check((a().avcodec_open2)(ctx, codec, std::ptr::null_mut()), "GIF")?;
+                muxer.encoder_stream(ctx, q(1, fps as i32))?;
+                muxer.start(&[("loop", "0")])?;
+                let (frame, packet) = (Frame::empty()?, Pack::new()?);
+                let mut ended = false;
+                let mut count = 0;
+                while !ended {
+                    ended = (f.av_buffersink_get_frame)(sink, frame.raw()) < 0;
+                    (a().avcodec_send_frame)(ctx, if ended { std::ptr::null() } else { frame.raw() });
+                    (a().av_frame_unref)(frame.raw());
+                    while (a().avcodec_receive_packet)(ctx, packet.0) >= 0 {
+                        muxer.copy_raw(&packet, 0, q(1, fps as i32))?;
+                    }
+                    count += 1;
+                    if !progress(0.7 + 0.3 * (count as f64 / slot.max(1) as f64).min(1.0)) {
+                        return Err(stopped());
+                    }
+                }
+                Ok(())
+            })();
+            (a().avcodec_free_context)(&mut ctx);
+            result?;
+            muxer.finish()?;
+            Ok(std::fs::metadata(to)?.len())
+        };
+        let result = work();
+        (f.avfilter_graph_free)(&mut g);
+        if result.is_err() {
+            let _ = std::fs::remove_file(to);
+        }
+        result
+    }
+}
+
+/// The size for a limited file: as large as the bits allow.
+pub fn size_for_bits(source: (u32, u32), fps: f64, bits: f64) -> ((u32, u32), f64) {
+    // Below this many bits per pixel H.264 falls apart in games.
+    const LEAST: f64 = 0.045;
+    for (height, rate) in [(1440, 60.0), (1080, 60.0), (1080, 30.0), (720, 60.0), (720, 30.0), (540, 30.0), (480, 30.0), (360, 30.0)] {
+        let rate = if fps < rate * 1.2 { fps.min(rate) } else { rate };
+        let short = source.0.min(source.1);
+        if height > short && height != 360 {
+            continue;
+        }
+        let scale = (height as f64 / short as f64).min(1.0);
+        let even = |x: u32| ((x as f64 * scale / 2.0).round() as u32 * 2).max(2);
+        let size = (even(source.0), even(source.1));
+        if bits / (size.0 as f64 * size.1 as f64 * rate) >= LEAST || height == 360 {
+            return (size, rate);
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_files_get_a_suitable_size() {
+        // A minute in 10 MB is about 1.3 Mbit/s.
+        assert_eq!(size_for_bits((2560, 1440), 60.0, 1_250_000.0), ((1280, 720), 30.0));
+        assert_eq!(size_for_bits((1920, 1080), 60.0, 9_000_000.0), ((1920, 1080), 60.0));
+        assert_eq!(size_for_bits((640, 480), 30.0, 9_000_000.0), ((640, 480), 30.0));
+        assert_eq!(size_for_bits((2560, 1440), 60.0, 200_000.0).0, (640, 360));
+    }
+}

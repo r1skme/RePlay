@@ -1,0 +1,397 @@
+//! The clips on the disk and their small pictures.
+
+use crate::canvas::{Canvas, Image};
+use crate::window::Waker;
+use replay_core::files::{self, Moment};
+use replay_core::{log, paths};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Video,
+    Picture,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub path: PathBuf,
+    /// Without the date that RePlay adds.
+    pub title: String,
+    pub game: String,
+    pub changed: i64,
+    pub when: Moment,
+    pub bytes: u64,
+    pub kind: Kind,
+    /// Stays the same as long as the file does.
+    pub key: u64,
+}
+
+pub fn kind_of(path: &Path) -> Option<Kind> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp4" | "mkv" | "mov" | "webm" => Some(Kind::Video),
+        "png" | "jpg" | "jpeg" | "gif" => Some(Kind::Picture),
+        _ => None,
+    }
+}
+
+/// `Counter-Strike 2 - Ace 2026-12-31 18-30-05` without its end.
+fn without_date(name: &str) -> &str {
+    let name = name.strip_suffix(')').and_then(|n| n.rsplit_once(" (")).filter(|n| n.1.chars().all(|c| c.is_ascii_digit())).map_or(name, |n| n.0);
+    let end = name.len().saturating_sub(20);
+    match name.get(end..) {
+        Some(d) if d.len() == 20 && d.bytes().zip(b" 0000-00-00 00-00-00".iter()).all(|(c, p)| if *p == b'0' { c.is_ascii_digit() } else { c == *p }) => &name[..end],
+        _ => name,
+    }
+}
+
+pub fn read_clip(path: &Path, game: &str) -> Option<Clip> {
+    let kind = kind_of(path)?;
+    let about = std::fs::metadata(path).ok()?;
+    let changed = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as i64;
+    let name = path.file_stem()?.to_string_lossy().into_owned();
+    let title = without_date(&name).to_string();
+    let key = crate::ui::id(&path.to_string_lossy(), (changed as usize).wrapping_mul(31).wrapping_add(about.len() as usize));
+    Some(Clip { path: path.into(), title, game: game.into(), changed, when: files::local(changed), bytes: about.len(), kind, key })
+}
+
+pub fn scan(folder: &Path) -> Vec<Clip> {
+    let mut list = Vec::new();
+    for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = e.path();
+        if e.file_type().is_ok_and(|t| t.is_dir()) {
+            let game = e.file_name().to_string_lossy().into_owned();
+            for e in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                list.extend(read_clip(&e.path(), &game));
+            }
+        } else {
+            list.extend(read_clip(&path, ""));
+        }
+    }
+    list.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
+    list
+}
+
+pub struct Library {
+    send: Option<Sender<PathBuf>>,
+    pub clips: Arc<Mutex<Arc<Vec<Clip>>>>,
+    pub ready: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Library {
+    pub fn start(waker: Waker) -> Self {
+        let (send, receive) = channel::<PathBuf>();
+        let clips: Arc<Mutex<Arc<Vec<Clip>>>> = Default::default();
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shared, done) = (clips.clone(), ready.clone());
+        let _ = std::thread::Builder::new().name("library".into()).spawn(move || {
+            crate::gently();
+            let mut cleaned = false;
+            while let Ok(mut folder) = receive.recv() {
+                while let Ok(f) = receive.try_recv() {
+                    folder = f;
+                }
+                let list = scan(&folder);
+                if !std::mem::replace(&mut cleaned, true) {
+                    clean_cache(&list);
+                }
+                *shared.lock().unwrap() = Arc::new(list);
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+                waker.wake();
+            }
+        });
+        Library { send: Some(send), clips, ready }
+    }
+
+    pub fn fixed(list: Vec<Clip>) -> Self {
+        Library { send: None, clips: Arc::new(Mutex::new(Arc::new(list))), ready: Arc::new(true.into()) }
+    }
+
+    pub fn look(&self, folder: &Path) {
+        if let Some(s) = &self.send {
+            let _ = s.send(folder.into());
+        }
+    }
+
+    pub fn list(&self) -> Arc<Vec<Clip>> {
+        self.clips.lock().unwrap().clone()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Takes them out at once. The next look at the disk confirms it.
+    pub fn forget(&self, gone: &[PathBuf]) {
+        let mut l = self.clips.lock().unwrap();
+        *l = Arc::new(l.iter().filter(|c| !gone.contains(&c.path)).cloned().collect());
+    }
+}
+
+/// Small pictures of clips that are gone.
+fn clean_cache(list: &[Clip]) {
+    let keys: HashSet<String> = list.iter().map(|c| format!("{:016x}", c.key)).collect();
+    for e in std::fs::read_dir(paths::thumbs()).into_iter().flatten().flatten() {
+        let p = e.path();
+        let ours = p.extension().is_some_and(|x| x == "jpg" || x == "json");
+        if ours && !keys.contains(p.file_stem().unwrap_or_default().to_string_lossy().as_ref()) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// What is inside of a clip.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Inside {
+    pub seconds: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub markers: u32,
+}
+
+#[derive(Clone)]
+struct Want {
+    key: u64,
+    path: PathBuf,
+    kind: Kind,
+    /// Seconds into the clip. None for the picture that stands for all of it, which is kept on the disk.
+    at: Option<f64>,
+    width: u32,
+}
+
+struct Got {
+    key: u64,
+    picture: Option<(u32, u32, Vec<u8>)>,
+    inside: Inside,
+}
+
+enum Slot {
+    Waiting,
+    Ready(Image, Inside),
+    Failed(Inside),
+}
+
+type Line = Arc<(Mutex<(Vec<Want>, bool)>, Condvar)>;
+
+/// Makes small pictures when they are about to be seen, and keeps the last few hundred.
+pub struct Thumbs {
+    line: Line,
+    got: Arc<Mutex<Vec<Got>>>,
+    slots: HashMap<u64, (Slot, u32)>,
+    frame: u32,
+    canvas: u32,
+}
+
+impl Thumbs {
+    pub fn start(waker: Waker) -> Self {
+        let line: Line = Default::default();
+        let got: Arc<Mutex<Vec<Got>>> = Default::default();
+        // Two at a time: the disk and the CPU may have better things to do.
+        for _ in 0..2 {
+            let (line, got) = (line.clone(), got.clone());
+            let _ = std::thread::Builder::new().name("thumbs".into()).spawn(move || {
+                crate::gently();
+                loop {
+                    let want = {
+                        let mut l = line.0.lock().unwrap();
+                        loop {
+                            if l.1 {
+                                return;
+                            }
+                            // The last one was asked for by what is on the screen now.
+                            match l.0.pop() {
+                                Some(w) => break w,
+                                None => l = line.1.wait(l).unwrap(),
+                            }
+                        }
+                    };
+                    let (picture, inside) = match make(&want) {
+                        Ok((p, i)) => (Some(p), i),
+                        Err(e) => {
+                            log!("No picture of {}: {e}", want.path.display());
+                            (None, Inside::default())
+                        }
+                    };
+                    got.lock().unwrap().push(Got { key: want.key, picture, inside });
+                    waker.wake();
+                }
+            });
+        }
+        Thumbs { line, got, slots: HashMap::new(), frame: 0, canvas: 0 }
+    }
+
+    /// Once per frame, before anything is asked for.
+    pub fn collect(&mut self, c: &Canvas) {
+        self.frame += 1;
+        if self.canvas != c.serial {
+            // The graphics card has forgotten everything.
+            self.canvas = c.serial;
+            self.slots.clear();
+        }
+        for g in self.got.lock().unwrap().drain(..) {
+            let image = g.picture.and_then(|(w, h, p)| c.load(w, h, &p).ok());
+            let slot = match image {
+                Some(i) => Slot::Ready(i, g.inside),
+                None => Slot::Failed(g.inside),
+            };
+            self.slots.insert(g.key, (slot, self.frame));
+        }
+        if self.slots.len() > 400 {
+            let now = self.frame;
+            self.slots.retain(|_, s| now - s.1 < 300 || matches!(s.0, Slot::Waiting));
+        }
+    }
+
+    fn ask(&mut self, w: Want) -> Option<(Option<&Image>, Inside)> {
+        let (key, frame) = (w.key, self.frame);
+        let slot = self.slots.entry(key).or_insert_with(|| {
+            let mut l = self.line.0.lock().unwrap();
+            l.0.push(w);
+            self.line.1.notify_one();
+            (Slot::Waiting, frame)
+        });
+        slot.1 = frame;
+        match &slot.0 {
+            Slot::Waiting => None,
+            Slot::Ready(i, a) => Some((Some(i), *a)),
+            Slot::Failed(a) => Some((None, *a)),
+        }
+    }
+
+    pub fn of(&mut self, clip: &Clip) -> Option<(Option<&Image>, Inside)> {
+        self.ask(Want { key: clip.key, path: clip.path.clone(), kind: clip.kind, at: None, width: 480 })
+    }
+
+    /// For the timeline of the editor.
+    pub fn moment(&mut self, path: &Path, seconds: f64) -> Option<&Image> {
+        let key = crate::ui::id(&path.to_string_lossy(), (seconds * 100.0) as usize);
+        self.ask(Want { key, path: path.into(), kind: Kind::Video, at: Some(seconds), width: 160 })?.0
+    }
+
+    /// Everything that was asked for is there.
+    pub fn are_quiet(&self) -> bool {
+        !self.slots.values().any(|s| matches!(s.0, Slot::Waiting))
+    }
+
+    /// Forgets what was asked for and is not made yet, because something else is shown now.
+    pub fn drop_waiting(&mut self) {
+        let gone: Vec<u64> = self.line.0.lock().unwrap().0.drain(..).map(|w| w.key).collect();
+        for k in gone {
+            self.slots.remove(&k);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn wait(&self) {
+        for _ in 0..400 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if self.got.lock().unwrap().len() >= self.slots.values().filter(|s| matches!(s.0, Slot::Waiting)).count() {
+                return;
+            }
+        }
+    }
+}
+
+impl Drop for Thumbs {
+    fn drop(&mut self) {
+        self.line.0.lock().unwrap().1 = true;
+        self.line.1.notify_all();
+    }
+}
+
+fn make(w: &Want) -> Result<((u32, u32, Vec<u8>), Inside), String> {
+    let text = |e: replay_av::Error| e.to_string();
+    if let Some(at) = w.at {
+        return Ok((replay_av::thumbnail(&w.path, at, w.width).map_err(text)?, Inside::default()));
+    }
+    let (jpg, about) = (paths::thumbs().join(format!("{:016x}.jpg", w.key)), paths::thumbs().join(format!("{:016x}.json", w.key)));
+    if let (Ok(p), Ok(a)) = (replay_engine::picture::load(&jpg), std::fs::read(&about))
+        && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&a)
+    {
+        let n = |k: &str| v[k].as_f64().unwrap_or(0.0);
+        return Ok((p, Inside { seconds: n("seconds"), width: n("width") as u32, height: n("height") as u32, fps: n("fps"), markers: n("markers") as u32 }));
+    }
+    let (picture, inside) = match w.kind {
+        Kind::Video => {
+            let info = replay_av::Reader::open(&w.path).map_err(text)?.info().clone();
+            // The first seconds of a replay are often a menu or a walk.
+            let marker = info.chapters.iter().map(|c| c.0).find(|t| *t > 0.5);
+            let picture = replay_av::thumbnail(&w.path, marker.unwrap_or(info.seconds * 0.4), w.width).map_err(text)?;
+            let markers = info.chapters.iter().filter(|c| c.0 > 0.01).count() as u32;
+            (picture, Inside { seconds: info.seconds, width: info.width, height: info.height, fps: info.rate(), markers })
+        }
+        Kind::Picture => {
+            let (pw, ph, pixels) = replay_engine::picture::load(&w.path).map_err(|e| e.message())?;
+            (shrink(pw, ph, &pixels, w.width), Inside { width: pw, height: ph, ..Default::default() })
+        }
+    };
+    let _ = std::fs::create_dir_all(paths::thumbs());
+    let (pw, ph, mut pixels) = picture;
+    let _ = replay_engine::picture::save(&jpg, pw, ph, &mut pixels);
+    let _ = std::fs::write(&about, json!({ "seconds": inside.seconds, "width": inside.width, "height": inside.height, "fps": inside.fps, "markers": inside.markers }).to_string());
+    Ok(((pw, ph, pixels), inside))
+}
+
+/// Averages blocks of pixels.
+fn shrink(w: u32, h: u32, pixels: &[u8], width: u32) -> (u32, u32, Vec<u8>) {
+    let n = (w / width).max(1);
+    if n == 1 {
+        return (w, h, pixels.to_vec());
+    }
+    let (sw, sh) = (w / n, (h / n).max(1));
+    let mut out = Vec::with_capacity((sw * sh * 4) as usize);
+    for y in 0..sh {
+        for x in 0..sw {
+            let mut sum = [0u32; 4];
+            let rows = n.min(h);
+            for dy in 0..rows {
+                let row = (((y * n + dy) * w + x * n) * 4) as usize;
+                for p in pixels[row..row + n as usize * 4].chunks_exact(4) {
+                    for (s, v) in sum.iter_mut().zip(p) {
+                        *s += *v as u32;
+                    }
+                }
+            }
+            out.extend(sum.map(|s| (s / (n * rows)) as u8));
+        }
+    }
+    (sw, sh, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_lose_their_date() {
+        assert_eq!(without_date("Counter-Strike 2 - Ace 2026-12-31 18-30-05"), "Counter-Strike 2 - Ace");
+        assert_eq!(without_date("Counter-Strike 2 2026-12-31 18-30-05 (2)"), "Counter-Strike 2");
+        assert_eq!(without_date("Ведьмак 3"), "Ведьмак 3");
+        assert_eq!(without_date("Лучший момент за весь год (финал)"), "Лучший момент за весь год (финал)");
+    }
+
+    #[test]
+    fn clips_are_found_in_the_folders_of_games() {
+        let root = std::env::temp_dir().join(format!("replay-scan-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Dota 2")).unwrap();
+        std::fs::write(root.join("Dota 2").join("Dota 2 2026-12-31 18-30-05.mp4"), "x").unwrap();
+        std::fs::write(root.join("notes.txt"), "x").unwrap();
+        std::fs::write(root.join("Shot.png"), "x").unwrap();
+        let list = scan(&root);
+        assert_eq!(list.len(), 2);
+        let d = list.iter().find(|c| c.kind == Kind::Video).unwrap();
+        assert_eq!((d.title.as_str(), d.game.as_str()), ("Dota 2", "Dota 2"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn large_pictures_are_averaged() {
+        let pixels: Vec<u8> = (0..16 * 8).flat_map(|n| [if n % 2 == 0 { 0 } else { 200 }, 10, 20, 255]).collect();
+        let (w, h, p) = shrink(16, 8, &pixels, 8);
+        assert_eq!((w, h, &p[..4]), (8, 4, &[100u8, 10, 20, 255][..]));
+    }
+}

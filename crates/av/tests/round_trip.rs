@@ -1,0 +1,330 @@
+//! Encodes a moving picture and sound with what every Windows has, writes a file and reads it back.
+//! Needs the DLLs: `REPLAY_AV` points to them.
+
+use replay_av::*;
+use replay_core::config::{Container, Quality, SoundCodec};
+use replay_core::ring::{Codec, Format, Packet};
+
+fn paint(f: &mut Frame, n: i64) {
+    let inner = f.get_mut();
+    let (w, h) = (inner.width as usize, inner.height as usize);
+    for y in 0..h {
+        let row = unsafe { std::slice::from_raw_parts_mut(inner.data[0].add(y * inner.linesize[0] as usize), w) };
+        for (x, p) in row.iter_mut().enumerate() {
+            *p = (16 + ((x + y + n as usize * 4) / 8 % 2) * 180) as u8;
+        }
+    }
+    for y in 0..h / 2 {
+        unsafe { std::slice::from_raw_parts_mut(inner.data[1].add(y * inner.linesize[1] as usize), w) }.fill(128);
+    }
+}
+
+fn clip(container: Container, survives: bool, sound: SoundCodec) -> (std::path::PathBuf, Info) {
+    let wish = Wish { width: 640, height: 360, quality: Quality::Balanced, ..Default::default() };
+    let mut video = VideoEncoder::open_named("h264_mf", Codec::H264, &wish, None).unwrap();
+    let mut first = SoundEncoder::open(sound, 160, 0).unwrap();
+    let mut second = SoundEncoder::open(sound, 160, 0).unwrap();
+    let mut packets: Vec<(u8, bool, i64, i64, Vec<u8>)> = Vec::new();
+    for n in 0..180 {
+        let mut f = video.picture().unwrap();
+        paint(&mut f, n);
+        video.send(&f, n, n % 60 == 0).unwrap();
+        video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
+        let tone: Vec<f32> = (0..800).flat_map(|i| [((n * 800 + i) as f32 * 0.0576).sin() * 0.5; 2]).collect();
+        first.push(&tone, |o| packets.push((1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
+        second.push(&vec![0.0; 1600], |o| packets.push((2, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
+    }
+    video.finish().unwrap();
+    video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
+    let keyframe = packets.iter().find(|p| p.0 == 0 && p.1).unwrap().4.clone();
+    let format = Format { streams: vec![video.stream(Some(&keyframe)), first.stream("Mix"), second.stream("Mic")], began: 1_798_741_805_000, game: "Test".into() };
+    assert!(!format.streams[0].extradata.is_empty());
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("replay-av-{}-{n}.{}", std::process::id(), extension(container)));
+    let mut m = Muxer::create(&path, &format, &FileOptions { container, survives, title: "Test".into(), streams: vec![] }, 0).unwrap();
+    m.chapter(1_000_000, "Ace");
+    for (stream, key, pts, dts, data) in &packets {
+        m.write(&Packet { stream: *stream, key: *key, pts: *pts, dts: *dts, data }).unwrap();
+    }
+    m.finish().unwrap();
+    let info = Reader::open(&path).unwrap().info().clone();
+    (path, info)
+}
+
+#[test]
+fn files_are_complete() {
+    for (container, survives, sound) in [
+        (Container::Mp4, true, SoundCodec::Aac),
+        (Container::Mp4, false, SoundCodec::Aac),
+        (Container::Mkv, true, SoundCodec::Flac),
+        (Container::Mov, false, SoundCodec::Pcm),
+    ] {
+        let (path, info) = clip(container, survives, sound);
+        println!("  > {container:?} survives {survives}: {info:?}");
+        assert_eq!((info.width, info.height, info.fps), (640, 360, (60, 1)));
+        assert!((2.9..=3.1).contains(&info.seconds), "{}", info.seconds);
+        assert_eq!(info.sound.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Mix", "Mic"]);
+        assert_eq!(info.chapters.len(), 2);
+        assert_eq!(info.chapters[1].1, "Ace");
+        let mut r = Reader::open(&path).unwrap();
+        let mut v = VideoDecoder::open(&r, None, 2).unwrap();
+        let mut s = SoundDecoder::open(&r, r.sound[0]).unwrap();
+        let (mut times, mut samples, mut loud, mut first_sound) = (Vec::new(), 0, 0f32, None);
+        while let Some(p) = r.read().unwrap() {
+            if p.stream == 0 {
+                v.send(&p).unwrap();
+                while let Some((_, t)) = v.receive().unwrap() {
+                    times.push(t);
+                }
+            } else if p.stream == s.stream {
+                s.decode(&p, |t, x| {
+                    first_sound.get_or_insert(t);
+                    samples += x.len() / 2;
+                    loud = x.iter().fold(loud, |a, b| a.max(b.abs()));
+                })
+                .unwrap();
+            }
+        }
+        v.finish();
+        while let Some((_, t)) = v.receive().unwrap() {
+            times.push(t);
+        }
+        assert_eq!(times.len(), 180);
+        assert!(times[0].abs() < 0.001, "starts at {}", times[0]);
+        assert!((times[179] - 179.0 / 60.0).abs() < 0.002, "ends at {}", times[179]);
+        assert!(first_sound.unwrap().abs() < 0.03, "sound starts at {first_sound:?}");
+        assert!(samples.abs_diff(144_000) < 6000, "{samples} samples");
+        assert!((0.4..=0.6).contains(&loud), "{loud}");
+        // Seeking ends at the keyframe before.
+        r.seek(1.5).unwrap();
+        let t = loop {
+            let p = r.read().unwrap().unwrap();
+            if p.stream == 0 {
+                break p.time;
+            }
+        };
+        assert!((0.9..=1.01).contains(&t), "{t}");
+        drop(r);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn sound_costs_little() {
+    let noise: Vec<f32> = (0..96_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 - 0.5).collect();
+    for codec in [SoundCodec::Aac, SoundCodec::Flac, SoundCodec::Pcm] {
+        let mut e = SoundEncoder::open(codec, 192, 0).unwrap();
+        let begin = std::time::Instant::now();
+        for _ in 0..20 {
+            e.push(&noise, |_| {}).unwrap();
+        }
+        let each = begin.elapsed().as_secs_f64() / 20.0;
+        println!("  > {codec:?}: {:.3} % of one core for a track of loud noise", each * 100.0);
+        assert!(each < 0.1);
+    }
+}
+
+fn times(path: &std::path::Path) -> Vec<f64> {
+    let mut r = Reader::open(path).unwrap();
+    let mut v = VideoDecoder::open(&r, None, 2).unwrap();
+    let mut list = Vec::new();
+    while let Some(p) = r.read().unwrap() {
+        if p.stream == 0 {
+            v.send(&p).unwrap();
+            while let Some((_, t)) = v.receive().unwrap() {
+                list.push(t);
+            }
+        }
+    }
+    v.finish();
+    while let Some((_, t)) = v.receive().unwrap() {
+        list.push(t);
+    }
+    list
+}
+
+#[test]
+fn montages() {
+    let (path, _) = clip(Container::Mp4, true, SoundCodec::Aac);
+    let out = path.with_extension("cut.mp4");
+    let part = |from, to, speed| Part { path: path.clone(), from, to, speed };
+
+    // One cut without loss. It begins between two keyframes, and players must not show what lies before.
+    cut(&[part(1.5, 2.5, 1.0)], &out, Container::Mp4, &mut |_| true).unwrap();
+    let info = Reader::open(&out).unwrap().info().clone();
+    let list = times(&out);
+    println!("  > cut: {:.3} s, {} pictures from {:.3}, {} tracks", info.seconds, list.len(), list[0], info.sound.len());
+    assert!((0.95..=1.06).contains(&info.seconds), "{}", info.seconds);
+    assert!(list[0].abs() < 0.02 && (58..=62).contains(&list.len()), "{} from {}", list.len(), list[0]);
+    assert_eq!(info.sound.len(), 2);
+
+    // Two parts joined.
+    cut(&[part(0.0, 1.0, 1.0), part(2.0, 3.0, 1.0)], &out, Container::Mp4, &mut |_| true).unwrap();
+    let info = Reader::open(&out).unwrap().info().clone();
+    assert!((1.95..=2.05).contains(&info.seconds), "{}", info.seconds);
+    assert_eq!(times(&out).len(), 120);
+
+    // Encoded again: standing, slow motion, another rate, and not larger than allowed.
+    for (shape, speed, fps, most) in [(Shape::Fill(0.5), 0.5, 30, 0u64), (Shape::Blur, 2.0, 60, 0), (Shape::Bars, 1.0, 60, 200_000)] {
+        let r = Render {
+            parts: vec![part(0.5, 2.5, speed), part(0.0, 0.5, 1.0)],
+            to: out.clone(),
+            container: Container::Mp4,
+            size: (270, 480),
+            fps: (fps, 1),
+            shape,
+            codec: replay_core::config::CodecWish::H264,
+            quality: Quality::Balanced,
+            most_bytes: most,
+            gains: vec![1.0, 0.0],
+            kbps: 96,
+            fade: 0.2,
+            vendor: 0,
+        };
+        let mut last = 0.0;
+        let size = render(&r, &mut |p| {
+            last = p;
+            true
+        })
+        .unwrap();
+        let info = Reader::open(&out).unwrap().info().clone();
+        println!("  > {shape:?} {speed}x: {:.3} s, {size} bytes, {}x{}", info.seconds, info.width, info.height);
+        assert!((info.seconds - r.seconds()).abs() < 0.08, "{} instead of {}", info.seconds, r.seconds());
+        assert_eq!(times(&out).len() as f64, (r.seconds() * fps as f64).round());
+        assert!(most == 0 || size <= most);
+        assert!(last > 0.8);
+        // The sound reaches to the end and is not silent.
+        let mut s = SoundSource::open(&out, &[]).unwrap();
+        s.seek(r.seconds() * 0.5).unwrap();
+        let mut sound = Vec::new();
+        s.next(4800, &mut sound).unwrap();
+        assert!(sound.iter().any(|x| x.abs() > 0.3), "silence");
+    }
+    // Cancelling leaves no file.
+    assert!(cut(&[part(0.0, 3.0, 1.0)], &out, Container::Mp4, &mut |_| false).is_err());
+    assert!(!out.exists());
+
+    let animation = path.with_extension("gif");
+    let size = gif(&[part(0.0, 1.0, 1.0)], &animation, 320, 15, &mut |_| true).unwrap();
+    println!("  > GIF: {size} bytes");
+    assert!(size > 1000);
+    let (w, h, pixels) = thumbnail(&path, 1.0, 320).unwrap();
+    assert_eq!((w, h, pixels.len()), (320, 180, 320 * 180 * 4));
+    let sound = extract_sound(&path, 1, "Mic").unwrap();
+    assert!(Reader::open(&sound).unwrap().info().seconds > 2.9);
+    for f in [path, animation, sound] {
+        std::fs::remove_file(f).unwrap();
+    }
+}
+
+/// What is left when the PC goes off in the middle of a recording.
+#[test]
+fn a_cut_off_recording_still_plays() {
+    let wish = Wish { width: 320, height: 180, quality: Quality::Light, ..Default::default() };
+    let mut video = VideoEncoder::open_named("h264_mf", Codec::H264, &wish, None).unwrap();
+    let path = std::env::temp_dir().join(format!("replay-power-{}.mp4", std::process::id()));
+    let mut m: Option<Muxer> = None;
+    for n in 0..1200 {
+        let mut f = video.picture().unwrap();
+        paint(&mut f, n);
+        video.send(&f, n, n == 0).unwrap();
+        let mut packets = Vec::new();
+        video.receive(|o| packets.push((o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
+        for (key, pts, dts, data) in packets {
+            let m = m.get_or_insert_with(|| {
+                let format = Format { streams: vec![video.stream(Some(&data))], began: 0, game: String::new() };
+                Muxer::create(&path, &format, &FileOptions { survives: true, ..Default::default() }, 0).unwrap()
+            });
+            m.write(&Packet { stream: 0, key, pts, dts, data: &data }).unwrap();
+        }
+    }
+    let copy = path.with_extension("copy.mp4");
+    std::fs::copy(&path, &copy).unwrap();
+    let info = Reader::open(&copy).unwrap().info().clone();
+    println!("  > {:.1} of 20 seconds are there without an ending", info.seconds);
+    assert!(info.seconds > 13.0);
+    drop(m);
+    for f in [path, copy] {
+        std::fs::remove_file(f).unwrap();
+    }
+}
+#[test]
+fn the_editor_finds_every_picture() {
+    let (path, _) = clip(Container::Mp4, false, SoundCodec::Aac);
+    let mut p = Preview::open(&path, None, (320, 320)).unwrap();
+    let mut always = || true;
+    let s = p.at(1.5, &mut always).unwrap().unwrap();
+    assert_eq!((s.width, s.height, s.pixels.len()), (320, 180, 320 * 180 * 4));
+    assert!((s.time - 1.5).abs() < 0.001, "{}", s.time);
+    assert!((p.next().unwrap().unwrap().time - 91.0 / 60.0).abs() < 0.001);
+    // Back by one picture, then a jump to the last one.
+    assert!((p.at(89.0 / 60.0, &mut always).unwrap().unwrap().time - 89.0 / 60.0).abs() < 0.001);
+    assert!((p.at(9.0, &mut always).unwrap().unwrap().time - 179.0 / 60.0).abs() < 0.001);
+    assert!(p.next().unwrap().is_none());
+    let near = p.near(1.5).unwrap().unwrap().time;
+    assert!((0.9..=1.01).contains(&near), "{near}");
+    assert!(p.at(0.5, &mut || false).unwrap().is_none(), "a search can be given up");
+
+    let list = peaks(&path, 0, 20, &mut always).unwrap();
+    assert!((60..=62).contains(&list.len()) && list[5..55].iter().all(|v| (115..145).contains(v)), "{list:?}");
+    assert!(peaks(&path, 1, 20, &mut always).unwrap().iter().all(|v| *v < 3));
+    for speed in [1.0, 0.5, 2.0] {
+        let mut sound = PartSound::open(&path, 0.5, speed, &[1.0, 1.0]).unwrap();
+        let mut out = Vec::new();
+        for _ in 0..30 {
+            sound.next(960, &mut out).unwrap();
+        }
+        assert_eq!(out.len(), 30 * 1920);
+        let loud = out[20_000..].iter().fold(0f32, |a, b| a.max(b.abs()));
+        assert!((0.4..0.65).contains(&loud), "speed {speed}: {loud}");
+    }
+    drop(p);
+    std::fs::remove_file(path).unwrap();
+}
+#[test]
+fn volume_edit_preserves_each_encoded_picture_and_marker() {
+    let (path, _) = clip(Container::Mp4, false, SoundCodec::Aac);
+    let out = path.with_extension("mix.mp4");
+    let job = Render {
+        parts: vec![Part { path: path.clone(), from: 0.0, to: 3.0, speed: 1.0 }],
+        to: out.clone(), container: Container::Mp4, size: (640, 360), fps: (60,1), shape: Shape::Bars,
+        codec: replay_core::config::CodecWish::Auto, quality: Quality::High,
+        most_bytes: 0, gains: vec![0.4, 0.0], kbps: 160, fade: 0.25, vendor: 0,
+    };
+    let video = |file: &std::path::Path| {
+        let mut r = Reader::open(file).unwrap();
+        let v = r.video.unwrap();
+        let mut d = VideoDecoder::open(&r, None, 2).unwrap();
+        let mut rows = Vec::new();
+        while let Some(p) = r.read().unwrap() {
+            if p.stream != v { continue; }
+            d.send(&p).unwrap();
+            while let Some((f, _)) = d.receive().unwrap() {
+                let data = f.get();
+                let bytes = unsafe { std::slice::from_raw_parts(data.data[0], data.width as usize) };
+                rows.push(bytes.to_vec());
+            }
+        }
+        rows
+    };
+    render(&job, &mut |_| true).unwrap();
+    let info = Reader::open(&out).unwrap().info().clone();
+    assert_eq!(info.sound.len(), 1);
+    assert_eq!(info.chapters.last().unwrap().1, "Ace");
+    let before = video(&path);
+    assert!(before.len() > 170);
+    assert_eq!(before, video(&out));
+    let mut source = SoundSource::open(&out, &[]).unwrap();
+    source.seek(1.0).unwrap();
+    let mut samples = vec![];
+    source.next(4800, &mut samples).unwrap();
+    let max = samples.into_iter().map(f32::abs).fold(0., f32::max);
+    assert!((0.15..0.27).contains(&max), "peak {max}");
+    assert!(render(&job, &mut |_| false).is_err());
+    assert!(!out.exists());
+    let same = Render { to: path.clone(), ..job };
+    assert!(render(&same, &mut |_| true).is_err());
+    assert!(path.is_file());
+    std::fs::remove_file(path).unwrap();
+}

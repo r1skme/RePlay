@@ -1,0 +1,145 @@
+//! Runs the whole recorder the way the program does, and talks to it through its pipe. Needs `REPLAY_AV`.
+
+use replay_core::config::*;
+use replay_core::ipc::{Answer, Command, Status, ask};
+use replay_core::moment::Moment;
+use replay_engine::control::{self, Act, Control, Light, Outside};
+use replay_engine::pipe::Server;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+static LIGHTS: Mutex<Vec<Light>> = Mutex::new(Vec::new());
+static OPENED: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+
+fn status() -> Status {
+    match ask(&Command::Status).unwrap() {
+        Answer::Status(s) => *s,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn until(what: &str, seconds: u64, mut ready: impl FnMut(&Status) -> bool) -> Status {
+    let begin = Instant::now();
+    loop {
+        let s = status();
+        if ready(&s) {
+            return s;
+        }
+        assert!(begin.elapsed().as_secs() < seconds, "{what} did not happen: {s:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn clips(folder: &PathBuf) -> Vec<String> {
+    let mut list: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    list.sort();
+    list
+}
+
+#[test]
+fn a_whole_evening() {
+    let home = std::env::temp_dir().join(format!("replay-control-{}", std::process::id()));
+    // Before any other thread exists.
+    unsafe { std::env::set_var("REPLAY_HOME", &home) };
+    let mut c = Config::default();
+    c.output.folder = home.join("clips");
+    c.video.size = Size::Height(360);
+    c.video.fps = 30;
+    c.video.quality = Quality::Light;
+    c.replay.seconds = 20;
+    c.notices.sound = 0;
+    c.notices.show = false;
+    // The clipboard belongs to whoever works on this PC.
+    c.shots.clipboard = false;
+    c.save().unwrap();
+
+    let (handle, acts) = control::handle();
+    let outside = Outside {
+        open: |args| OPENED.lock().unwrap().push(args.to_vec()),
+        light: Box::new(|l, _| LIGHTS.lock().unwrap().push(l)),
+        keys: Box::new(|_| {}),
+        settings: Box::new(|_| {}),
+        quit: Box::new(|| {}),
+    };
+    let control = Control::new(Config::load(), handle.clone(), outside);
+    let server = Server::new().unwrap();
+    assert!(Server::new().is_err(), "a second recorder must not start");
+    let answering = handle.clone();
+    std::thread::spawn(move || server.run(move |c| answering.ask(c)));
+    let engine = std::thread::spawn(move || control.run(acts));
+
+    let s = until("the replay", 10, |s| s.held_secs > 3.0);
+    println!("  > {s:?}");
+    assert!(s.replay && !s.waiting && !s.recording);
+    assert_eq!((s.height, s.fps, s.lost), (360, 30, 0));
+
+    // A clip, a highlight and a marker.
+    assert_eq!(ask(&Command::Marker { text: Some("Ace".into()) }).unwrap(), Answer::Done);
+    assert_eq!(ask(&Command::Save { seconds: Some(3), title: None }).unwrap(), Answer::Done);
+    until("the clip", 5, |s| s.clips == 1);
+    handle.tell(Act::Moment(Moment { text: "Four kills".into(), began: 1.0, before: 1, after: 1, save: true }));
+    until("the highlight", 6, |s| s.clips == 2);
+
+    // A recording with a pause, while the settings of the video change.
+    assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
+    assert!(status().recording);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(ask(&Command::Pause).unwrap(), Answer::Done);
+    assert!(status().paused);
+    assert_eq!(ask(&Command::Pause).unwrap(), Answer::Done);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
+    until("the recording", 5, |s| s.clips == 3);
+
+    // Recording goes on when the replay is switched off, and the chip rests when both are.
+    assert_eq!(ask(&Command::Replay).unwrap(), Answer::Done);
+    let s = until("the rest", 3, |s| s.encoder.is_empty());
+    assert!(!s.replay);
+    assert!(matches!(ask(&Command::Save { seconds: None, title: None }).unwrap(), Answer::Failed { .. }));
+    assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
+    until("the second recording", 5, |s| s.clips == 4);
+
+    // New settings take effect at once.
+    c.video.fps = 15;
+    c.replay.run = Run::InGame;
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(), Answer::Done);
+    let s = status();
+    assert!(s.replay, "a new choice turns it on");
+    c.replay.run = Run::Always;
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(), Answer::Done);
+    until("15 FPS", 5, |s| s.fps == 15 && s.held_secs > 0.5);
+
+    assert_eq!(ask(&Command::Shot { region: false }).unwrap(), Answer::Done);
+    until("the screenshot", 8, |s| s.clips == 5);
+    assert_eq!(ask(&Command::Shot { region: true }).unwrap(), Answer::Done);
+    let begin = Instant::now();
+    while OPENED.lock().unwrap().is_empty() {
+        assert!(begin.elapsed().as_secs() < 8);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let opened = OPENED.lock().unwrap()[0].clone();
+    assert_eq!(opened[0], "--region");
+    assert!(replay_engine::shot::read_raw(std::path::Path::new(&opened[1])).is_ok());
+
+    ask(&Command::Quit).unwrap();
+    engine.join().unwrap();
+    // Highlights have names of their own, but the folder is that of the game.
+    assert_eq!(clips(&c.output.folder), ["Desktop"]);
+    c.output.folder.push("Desktop");
+    let list = clips(&c.output.folder);
+    println!("  > {list:#?}");
+    assert_eq!(list.iter().filter(|n| n.ends_with(".mp4")).count(), 4);
+    assert_eq!(list.iter().filter(|n| n.contains("Four kills")).count(), 1);
+    for n in list.iter().filter(|n| n.ends_with(".mp4")) {
+        let i = replay_av::Reader::open(&c.output.folder.join(n)).unwrap().info().clone();
+        println!("  > {n}: {:.2} s, {:?}", i.seconds, i.chapters);
+        assert!((1.0..6.0).contains(&i.seconds), "{n}: {}", i.seconds);
+    }
+    println!("  > {:?}", LIGHTS.lock().unwrap());
+    std::fs::remove_dir_all(home).unwrap();
+}
