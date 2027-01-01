@@ -154,12 +154,11 @@ pub struct Source {
 /// A way to film that shows nothing for this long after its start never will.
 const SILENT: i64 = SECOND * 3 / 2;
 
-// WGC may switch a high-refresh desktop to a composited pointer even if
-// cursor capture has been excluded. A monitor with the pointer included
-// can use Desktop Duplication directly. WGC is still the first choice for
-// isolated windows and cursor-free footage (including editable guides).
-fn prefer_duplication(wanted:Wanted, options:&Options)->bool{
-    matches!(wanted,Wanted::Screen(_)|Wanted::Region(..)) && (options.method==Method::Duplication || options.method==Method::Auto && options.cursor)
+// WGC can move a separate hardware cursor into the desktop compositor
+// even with pointer capture disabled. For clean Auto recordings, verify
+// that DXGI actually supplies a separate cursor before using its frames.
+fn prefer_duplication(wanted:Wanted,options:&Options)->bool{
+    matches!(wanted,Wanted::Screen(_)|Wanted::Region(..)) && options.method!=Method::Wgc
 }
 
 impl Source {
@@ -172,7 +171,13 @@ impl Source {
 
     fn duplicate(gpu: &Gpu, wanted: Wanted, options: &Options, why: &str) -> Result<Kind> {
         let (Wanted::Screen(m) | Wanted::Region(m,_)) = wanted else { return Err(Error::new(E_NOTIMPL, "only screens can be duplicated")) };
-        let d = Duplicate::open(gpu, m, options)?;
+        let mut d = Duplicate::open(gpu, m, options)?;
+        if options.method==Method::Auto && !options.cursor{
+            let first=d.wait(0,now()+SECOND/10,&Signal::new(true)?)?;
+            let Got::New(t)=first else{return Err(Error::new(E_NOTIMPL,"desktop cursor status unavailable"))};
+            if !d.pointer_visible{return Err(Error::new(E_NOTIMPL,"no separate desktop pointer"));}
+            d.first=Some(t);
+        }
         replay_core::log!("Screen capture: duplication{why}");
         Ok(Kind::Duplicate(Box::new(d)))
     }
@@ -211,6 +216,18 @@ impl Source {
             Kind::Graphics(g) => g.wait(until, stop),
             Kind::Duplicate(d) => d.wait(earliest, until, stop),
         }?;
+        if self.options.method==Method::Auto && !self.options.cursor && matches!(got,Got::New(_))
+            && let Kind::Duplicate(d)=&self.kind && d.may_have_pointer(){
+            // A driver reset, another capture or a cursor mode change can
+            // end hardware composition. Never feed a suspect frame to the
+            // guide encoder. Keep the same clock and ring through fallback.
+            let old=self.look().whole;
+            self.kind=Kind::Graphics(Graphics::open(&self.gpu,self.wanted,&self.options)?);
+            self.opened=now();
+            self.alive=false;
+            replay_core::log!("The desktop pointer is no longer separate. Using WGC for clean capture.");
+            return Ok(if self.look().whole==old && self.valid_area(){Got::Nothing}else{Got::Changed});
+        }
         match got {
             Got::New(_) => self.alive = true,
             Got::Nothing if !self.alive && now() - self.opened > SILENT => self.change()?,
@@ -459,6 +476,7 @@ pub struct Duplicate {
     source: Option<IDXGIOutputDuplication>,
     held: Option<ID3D11Texture2D>,
     holding: bool,
+    first:Option<i64>,
     look: Look,
     timer: Timer,
     poll: i64,
@@ -482,6 +500,7 @@ impl Duplicate {
             source: None,
             held: None,
             holding: false,
+            first:None,
             look: Look { whole: (2, 2), part: (0, 0, 2, 2), turn: 0, linear: false, white: 1.0, peak: 1.0 },
             timer: Timer::new()?,
             poll: (SECOND as f64 / options.fps / 3.).clamp(8_000., 60_000.) as i64,
@@ -517,8 +536,20 @@ impl Duplicate {
             let linear = about.ModeDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
             let (_, white, peak) = if linear { gpu::hdr_of(self.monitor) } else { (false, 1.0, 1.0) };
             self.look = Look { whole, part: (0, 0, whole.0, whole.1), turn, linear, white, peak };
+            self.pointer_visible=false;
+            self.pointer=None;
             self.source = Some(source);
             Ok(())
+        }
+    }
+
+    fn may_have_pointer(&self)->bool{
+        use windows::Win32::{Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTONULL},UI::WindowsAndMessaging::{GetCursorInfo,CURSORINFO,CURSOR_SHOWING}};
+        if self.pointer_visible{return false}
+        let mut cursor=CURSORINFO{cbSize:size_of::<CURSORINFO>()as u32,..Default::default()};
+        unsafe{
+            GetCursorInfo(&mut cursor).is_err() ||
+                cursor.flags==CURSOR_SHOWING && MonitorFromPoint(cursor.ptScreenPos,MONITOR_DEFAULTTONULL)==self.monitor
         }
     }
 
@@ -532,6 +563,7 @@ impl Duplicate {
     }
 
     fn wait(&mut self, earliest: i64, until: i64, stop: &Signal) -> Result<Got> {
+        if let Some(t)=self.first.take(){return Ok(Got::New(t));}
         // Windows collects changes meanwhile and only copies the last one.
         if !self.timer.until(earliest.min(until), stop) {
             return Ok(Got::Nothing);
@@ -669,9 +701,8 @@ mod tests {
                 let options=Options{method,cursor,fps:60.,hdr:true};
                 assert!(!prefer_duplication(window,&options));
                 assert_eq!(prefer_duplication(screen,&options), match method{
-                    Method::Auto=>cursor,
+                    Method::Auto|Method::Duplication=>true,
                     Method::Wgc=>false,
-                    Method::Duplication=>true,
                 });
             }
         }
@@ -725,6 +756,43 @@ mod tests {
                 }
                 Err(e) => println!("  > {method:?}: {} ({:#010x})", e.message(), e.code().0),
             }
+        }
+    }
+
+
+    #[test]
+    #[ignore="Opens two desktop sources for three seconds. No pixels or input stored."]
+    fn auto_clean_rechecks_hardware_pointer_after_a_second_capture(){
+        crate::keep_com();
+        use windows::Win32::{Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTOPRIMARY},UI::WindowsAndMessaging::GetCursorPos};
+        let _scale=gpu::physical_pixels();
+        let monitor=unsafe{
+            let mut pos=POINT::default();
+            GetCursorPos(&mut pos).unwrap();
+            MonitorFromPoint(pos,MONITOR_DEFAULTTOPRIMARY)
+        };
+        let gpu=Gpu::open(monitor).unwrap();
+        let stop=Signal::new(true).unwrap();
+        let options=Options{method:Method::Auto,cursor:false,fps:60.,hdr:true};
+        let mut source=Source::open(&gpu,Wanted::Screen(monitor),&options).unwrap();
+        for phase in 0..3{
+            let mut peer=if phase==1{
+                let device=Gpu::open(monitor).unwrap();
+                Graphics::open(&device,Wanted::Screen(monitor),&options).ok()
+            }else{None};
+            let start=now();
+            let mut frames=0;
+            while now()<start+SECOND{
+                let got=source.wait(0,now()+SECOND/40,&stop).unwrap();
+                if let Some(peer)=peer.as_mut(){peer.wait(now()+SECOND/100,&stop).unwrap();}
+                if let Got::New(_)=got{
+                    frames+=1;
+                    assert!(source.pointer().is_none());
+                    assert!(source.picture().is_some());
+                }
+            }
+            println!("clean {phase} · {} · {frames} pictures, peer {}",source.name(),peer.is_some());
+            if phase==0{assert!(frames>0);}
         }
     }
 

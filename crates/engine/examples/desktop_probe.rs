@@ -1,7 +1,7 @@
 //! Explicit opt-in, no-file desktop timing probe. Never opens audio endpoints,
 //! sends input, prints pixels/positions or writes video. Only aggregate timings.
 //! Usage: cargo run --release -p replay-engine --example desktop_probe -- --allow-desktop [fps] [seconds] [modes] [shorter side px]
-//! Modes: idle,auto,wgc,dxgi,clean,guide,poll. The last mode simulates legacy monitor enumeration. Set REPLAY_AV to the local DLL folder.
+//! Modes: idle,auto,wgc,dxgi,clean,guide,guide-auto,poll. The last mode simulates legacy monitor enumeration. Set REPLAY_AV to the local DLL folder.
 use replay_core::{
     SECOND,
     config::{Config, Method},
@@ -41,11 +41,11 @@ fn run(mode: &str, fps: u32, seconds: i64, height: Option<u32>) -> Result<(), St
     config.video.method = match mode {
         "dxgi" => Method::Duplication,
         "wgc" | "clean" | "guide" => Method::Wgc,
-        "auto" | "idle" | "poll" => Method::Auto,
+        "auto" | "idle" | "poll" | "guide-auto" => Method::Auto,
         _ => return Err(format!("Unknown mode: {mode}")),
     };
     config.video.cursor = mode != "clean";
-    config.video.guide = mode == "guide";
+    config.video.guide = matches!(mode,"guide"|"guide-auto");
     config.video.fps = fps;
     if let Some(h) = height {
         config.video.size = replay_core::config::Size::Height(h);
