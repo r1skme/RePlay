@@ -102,7 +102,10 @@ impl Editor {
         if ui.is_editing() {
             return;
         }
-        if i.key(VK_Q) && !i.ctrl {
+        if i.ctrl_key('B'){
+            self.decorate();
+            ui.s.again=true;
+        }else if i.key(VK_Q) && !i.ctrl {
             self.extract(extract::Mode::Text);
         } else if i.ctrl_key('C') {
             self.finish(Action::Copy);
@@ -148,7 +151,15 @@ impl Editor {
         ui.c.logo((26., 22.), 11., ui.t.accent, ui.t.text);
         let label = tr("Разметка", "Annotate");
         ui.text(rect(48., 0., 106., 44.), label, Style::Heading, ui.t.text);
-        ui.text(rect(162., 0., (r.w - 710.).max(20.), 44.), &self.title, Style::Body, ui.t.muted);
+        let wide=r.w>=838.;
+        let width=if wide{131.}else{36.};
+        let design=rect(r.w-532.-width,6.,width,32.);
+        if design.x>188.{ui.text(rect(162.,0.,design.x-172.,44.),&self.title,Style::Body,ui.t.muted);}
+        ui.s.solid.push(design);
+        let name=tr("Оформить","Style");
+        let open=if wide{ui.button(id("style",0),design,name,Some('\u{e771}'),Kind::Plain)}
+            else{ui.icon_button(id("style",0),design,'\u{e771}',tr("Оформить · Ctrl+B","Style · Ctrl+B"))};
+        if open{self.decorate();ui.s.again=true;}
         let read = rect(r.w - 524., 6., 98., 32.);
         ui.s.solid.push(read);
         if ui.button(id("text and codes", 0), read, "OCR · QR", None, Kind::Plain) {
@@ -417,7 +428,8 @@ impl Editor {
             ui.s.again = true;
         }
         let p = self.percent as f32 / 100.;
-        let (w, h) = ((self.sheet.crop.w * p).round().max(1.), (self.sheet.crop.h * p).round().max(1.));
+        let bounds=self.sheet.bounds();
+        let (w, h) = ((bounds.w * p).round().max(1.), (bounds.h * p).round().max(1.));
         let dim = format!("{w:.0} × {h:.0}");
         ui.text(row.take_left(ui.c.measure(&dim, Style::Strong) + 18.), &dim, Style::Strong, ui.t.text);
         if self.selected.is_some() && self.current().movable_layer() && self.sheet.marks.iter().filter(|m|m.tool.movable_layer()).nth(1).is_some(){

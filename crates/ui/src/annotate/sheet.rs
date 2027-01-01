@@ -204,13 +204,14 @@ impl Mark {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Sheet {
+    pub frame:Option<super::design::Frame>,
     pub shade:f32,
     pub crop: Rect,
     pub marks: Vec<Mark>,
 }
 impl Sheet {
     pub fn new(s: &Shot) -> Self {
-        Self { shade:0.58,crop: rect(0., 0., s.width as f32, s.height as f32), marks: vec![] }
+        Self { frame:None,shade:0.58,crop: rect(0., 0., s.width as f32, s.height as f32), marks: vec![] }
     }
     pub fn draw(&self, c: &Canvas, background: &Image,preview:Option<&Mark>,stale:Option<(&[Mark],f32)>) {
         c.image_part(background, self.crop, self.crop, 0., 1.);
@@ -239,13 +240,17 @@ impl Sheet {
     }
     pub fn render_image(&self,source:&Shot,percent:u32,transparent:bool,cached:Option<&[u8]>)->windows::core::Result<Shot>{
         let p = percent as f32 / 100.;
-        let width = (self.crop.w * p).round().max(1.) as u32;
-        let height = (self.crop.h * p).round().max(1.) as u32;
+        let bounds=self.bounds();
+        let width = (bounds.w * p).round().max(1.) as u32;
+        let height = (bounds.h * p).round().max(1.) as u32;
+        if !replay_engine::picture::valid_size(width,height){
+            return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG,replay_core::tr("Уменьшите масштаб или отступ","Reduce the size or padding")));
+        }
         let c = Canvas::new(None, (width, height), 1.)?;
         let filtered = cached.map(std::borrow::Cow::Borrowed).unwrap_or_else(|| filters::apply(source, &self.marks));
         let image = c.load(source.width, source.height, &filtered)?;
         c.begin(if transparent{hex(0).fade(0.)}else{hex(0xffffff)});
-        c.placed(-self.crop.x * p, -self.crop.y * p, p, || self.draw(&c, &image,None,None));
+        c.placed(-bounds.x * p, -bounds.y * p, p, || self.composed(&c, &image,None,None));
         c.end()?;
         Ok(Shot { width, height, pixels: c.read()? })
     }

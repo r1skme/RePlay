@@ -1,6 +1,7 @@
 //! Lightweight screenshot editor. The captured image and all marks stay local.
 //! One scene renders the preview, file, pin and explicit clipboard copies.
 mod callouts;
+mod design;
 mod extract;
 mod filters;
 mod pin;
@@ -54,6 +55,7 @@ struct Finished {
 type Job = Receiver<Result<Finished, String>>;
 struct Editor {
     panel: Option<extract::Panel>,
+    design:Option<design::Studio>,
     source: Arc<Shot>,
     has_alpha:bool,
     title: String,
@@ -90,6 +92,7 @@ impl Editor {
         let weight = (source.width.max(source.height) as f32 / 480.).round().clamp(3., 8.);
         Self {
             panel: None,
+            design:None,
             has_alpha:source.pixels.chunks_exact(4).any(|p|p[3]!=255),
             source: Arc::new(source),
             title,
@@ -192,7 +195,7 @@ impl Editor {
         let (source, doc, title, mut c, waker, percent) =
             (self.source.clone(), self.sheet.clone(), self.title.clone(), self.config.clone(), self.waker, self.percent);
         let (tx, rx) = mpsc::channel();
-        let preserve=self.has_alpha;
+        let preserve=doc.transparent(self.has_alpha);
         let cached=self.preview.cached(&doc);
         let worker = move || -> Result<Finished, String> {
             crate::gently();
@@ -282,6 +285,7 @@ impl App for Editor {
     fn frame(&mut self, ui: &mut Ui) {
         self.poll();
         let r = ui.c.area();
+        if self.design.is_some(){self.design_panel(ui,r);return;}
         let was = ui.enabled;
         ui.enabled &= !self.ask_close && self.panel.is_none();
         if ui.enabled {
@@ -327,6 +331,7 @@ impl App for Editor {
             self.say(tr("Дождитесь окончания обработки", "Please wait for the image to finish"), false);
             return false;
         }
+        self.apply_style(true);
         if self.sheet == self.saved || self.discard {
             return true;
         }

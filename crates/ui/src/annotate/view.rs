@@ -20,7 +20,7 @@ impl View {
 
 impl Editor {
     fn fit(&self, r: Rect, dpi: f32) -> f32 {
-        let crop = self.sheet.crop;
+        let crop = self.sheet.bounds();
         ((r.w - 52.).max(1.) / crop.w).min((r.h - 52.).max(1.) / crop.h).min(1. / dpi)
     }
     pub(super) fn display_scale(&self, r: Rect, dpi: f32) -> f32 {
@@ -29,7 +29,7 @@ impl Editor {
 
     fn view(&self, r: Rect, dpi: f32) -> View {
         let k = self.fit(r, dpi) * self.zoom;
-        let (x, y) = self.sheet.crop.middle();
+        let (x, y) = self.sheet.bounds().middle();
         let (u, v) = r.middle();
         View { at: (u + self.pan.0 - x * k, v + self.pan.1 - y * k), k }
     }
@@ -163,16 +163,19 @@ impl Editor {
         let image = map.rect(self.sheet.crop);
         let dragging=self.drag.is_some() || self.adjusting;
         if let Some((texture,stale)) = self.preview.sync(ui.c,&self.source,&self.sheet,self.waker,dragging) {
-            ui.c.shadow(image, 1., 0.35);
-            ui.c.clip(image);
-            if self.has_alpha && self.config.shots.format==ShotFormat::Png{
-                crate::images::checker(ui.c,image.common(r),10.);
-            }else{ui.c.fill(image, 0., hex(0xffffff));}
+            let outer=map.rect(self.sheet.bounds());
+            ui.c.shadow(outer, 1., 0.35);
+            ui.c.clip(outer);
+            if self.sheet.transparent(self.has_alpha) && self.config.shots.format==ShotFormat::Png{
+                crate::images::checker(ui.c,outer.common(r),10.);
+            }else{ui.c.fill(outer, 0., hex(0xffffff));}
             ui.c.placed(map.at.0, map.at.1, map.k, || {
                 let drawing=if let Some(Drag::Draw(m))=&self.drag{Some(m)}else{None};
                 let stale=stale.or_else(||drawing.filter(|m|m.tool.filter()).map(|_|&[][..]));
-                self.sheet.draw(ui.c,texture,drawing,stale.map(|history|(history,(4./(map.k*dpi)).max(1.))));
+                self.sheet.composed(ui.c,texture,drawing,stale.map(|history|(history,(4./(map.k*dpi)).max(1.))));
             });
+            ui.c.unclip();
+            ui.c.clip(image);
             let preview = match &self.drag {
                 Some(Drag::Draw(m)) => Some(m),
                 Some(Drag::Move { .. }) => self.selected.map(|n| &self.sheet.marks[n]),

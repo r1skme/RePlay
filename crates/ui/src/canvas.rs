@@ -559,6 +559,50 @@ impl Canvas {
         }
     }
 
+    /// A three-stop ramp for a canvas or its small swatch. Draw it at
+    /// the final resolution, with no intermediate background bitmap.
+    pub(crate) fn gradient(&self,r:Rect,radius:f32,colors:[u32;3],angle:f32){
+        unsafe{
+            let stops=[0.,0.5,1.].map(|p|D2D1_GRADIENT_STOP{position:p,color:d2d(hex(colors[(p*2.)as usize]))});
+            let (sin,cos)=angle.to_radians().sin_cos();
+            let reach=(r.w*cos.abs()+r.h*sin.abs())*0.5;
+            let (x,y)=r.middle();
+            let settings=D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES{
+                startPoint:at(x-reach*cos,y-reach*sin),endPoint:at(x+reach*cos,y+reach*sin)
+            };
+            let brush=ID2D1RenderTarget::CreateGradientStopCollection(&self.target,&stops,D2D1_GAMMA_2_2,D2D1_EXTEND_MODE_CLAMP)
+                .and_then(|stops|self.target.CreateLinearGradientBrush(&settings,None,&stops));
+            if let Ok(brush)=brush{
+                self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT{rect:r.d2d(),radiusX:radius,radiusY:radius},&brush);
+            }else{self.fill(r,radius,hex(colors[1]));}
+        }
+    }
+
+    /// Clip the original pixels and every annotation to the very same
+    /// outline. The rectangle is also enforced when no layer is available.
+    pub(crate) fn masked(&self,r:Rect,radius:f32,draw:impl FnOnce()){
+        self.clip(r);
+        let layer=radius>0. && unsafe{
+            if let Ok(shape)=self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT{rect:r.d2d(),radiusX:radius,radiusY:radius}){
+                let mut options=D2D1_LAYER_PARAMETERS1{
+                    contentBounds:r.d2d(),
+                    geometricMask:std::mem::ManuallyDrop::new(Some(shape.into())),
+                    maskAntialiasMode:D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform:Matrix3x2::identity(),
+                    opacity:1.,
+                    opacityBrush:std::mem::ManuallyDrop::new(None),
+                    layerOptions:D2D1_LAYER_OPTIONS1_NONE,
+                };
+                self.target.PushLayer(&options,None);
+                std::mem::ManuallyDrop::drop(&mut options.geometricMask);
+                true
+            }else{false}
+        };
+        draw();
+        if layer{unsafe{self.target.PopLayer();}}
+        self.unclip();
+    }
+
     pub fn clip(&self, r: Rect) {
         unsafe { self.target.PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_ALIASED) };
     }

@@ -102,6 +102,20 @@ fn draw_navigate_crop_redo_and_save_new_copy() {
     s.key(&mut app, VK_V, false);
     s.point(&mut app, 0., 0.);
     snap(&s, "annotate");
+    s.key(&mut app,VK_B,true);
+    assert!(app.design.is_some());
+    s.point(&mut app,0.,0.);
+    snap(&s,"annotate-style");
+    s.key(&mut app,VK_RETURN,false);
+    assert!(app.sheet.frame.is_some()&&app.design.is_none());
+    s.frame(&mut app);
+    snap(&s,"annotate-style-ready");
+    s.key(&mut app,VK_Z,true);
+    assert!(app.sheet.frame.is_none());
+    s.key(&mut app,VK_B,true);
+    s.key(&mut app,VK_ESCAPE,false);
+    assert!(app.sheet.frame.is_none()&&app.design.is_none());
+
     s.key(&mut app, VK_B, false);
     drag(&mut s, &mut app, p(68., 302.), p(270., 417.));
     s.key(&mut app, VK_DELETE, false);
