@@ -29,6 +29,8 @@ const ALPHA_PIN: u32 = WM_APP + 26;
 pub trait App {
     fn frame(&mut self, ui: &mut Ui);
     fn theme(&self) -> Theme;
+    /// A floating control strip must not take focus away from a game.
+    fn passive(&self)->bool{false}
     /// A selection in physical desktop coordinates has become stale.
     fn desktop_lost(&mut self) {}
     /// False keeps the window open.
@@ -239,6 +241,11 @@ pub fn run(look: Look, make: impl FnOnce(Waker) -> Box<dyn App>) -> Result<()> {
         let smallest = Box::new((look.smallest.0, look.smallest.1, look.resizable));
         SetWindowLongPtrW(handle, GWLP_USERDATA, Box::into_raw(smallest) as isize);
         let app = make(Waker(handle.0 as isize));
+        let passive=app.passive();
+        if passive{
+            let style=GetWindowLongW(handle,GWL_EXSTYLE);
+            SetWindowLongW(handle,GWL_EXSTYLE,style|WS_EX_NOACTIVATE.0 as i32);
+        }
         let dark = BOOL::from(app.theme().dark);
         let _ = DwmSetWindowAttribute(handle, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
         // A line of the frame has to stay, or else Windows leaves the shadow out.
@@ -269,8 +276,12 @@ pub fn run(look: Look, make: impl FnOnce(Waker) -> Box<dyn App>) -> Result<()> {
         paint(handle);
         // Integration tests exercise the real window and message pump off-screen.
         if std::env::var_os("REPLAY_HOME").is_none() || std::env::var_os("REPLAY_TEST_HIDDEN").is_none() {
-            let _ = ShowWindow(handle, SW_SHOW);
-            let _ = SetForegroundWindow(handle);
+            if passive{
+                let _=ShowWindow(handle,SW_SHOWNOACTIVATE);
+            }else{
+                let _ = ShowWindow(handle, SW_SHOW);
+                let _ = SetForegroundWindow(handle);
+            }
         }
 
         let mut m = MSG::default();
@@ -429,6 +440,7 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 }
                 return result;
             }
+            WM_MOUSEACTIVATE if with(|w|w.app.passive())==Some(true)=>{return LRESULT(MA_NOACTIVATE as isize);}
             WM_NCHITTEST => {
                 let usual = DefWindowProcW(h, message, w, l);
                 if usual.0 != HTCLIENT as isize {
@@ -687,7 +699,7 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
                 if IsIconic(h).as_bool() {
                     let _ = ShowWindow(h, SW_RESTORE);
                 }
-                let _ = SetForegroundWindow(h);
+                if with(|win|!win.app.passive())==Some(true){let _=SetForegroundWindow(h);}
                 with(|win| {
                     win.app.open(text.lines().map(String::from).collect());
                     win.dirty = true;

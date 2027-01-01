@@ -150,6 +150,11 @@ impl Shared {
         self.c.keys.get(&a).copied().flatten().map(config::key_name).unwrap_or_default()
     }
 
+    pub(super) fn mini(&self){
+        (self.launch)(&["--mini".into()]);
+        self.waker.minimize();
+    }
+
     pub fn refresh(&self) {
         self.library.look(&self.c.output.folder);
     }
@@ -335,7 +340,22 @@ impl Main {
         let x=find::launcher(ui,self,x);
         activity::bar(ui, &mut self.s, x);
         // How the recorder is doing, on every page but the first, which says it larger.
+        let compact_key=ui.enabled && !self.settings.is_waiting_for_key()&&!ui.is_editing()&&ui.i.ctrl_key('M');
+        if compact_key{
+            if self.page==Page::Editor{self.editor.pause();}
+            self.s.mini();
+        }
         if self.page == Page::Home {
+            let mini=rect(ui.c.area().w-185.,4.,39.,33.);
+            ui.s.solid.push(mini);
+            let key=id("mini controls",0);
+            let touch=ui.control(key,mini);
+            if touch.hot||touch.focused{ui.c.fill(mini,6.,ui.t.raised);}
+            let ink=if touch.hot{ui.t.text}else{ui.t.muted};
+            ui.c.stroke(mini.centred(17.,12.),2.,1.25,ink);
+            ui.c.fill(mini.centred(8.,5.).moved(3.,2.),0.8,ink);
+            ui.tip(key,touch,mini,tr("Мини-панель поверх окон  ·  Ctrl+M","Floating mini controls  ·  Ctrl+M"));
+            if touch.clicked&&!compact_key{self.s.mini();}
             return;
         }
         let Some(s) = self.s.status.clone() else { return };

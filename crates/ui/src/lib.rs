@@ -9,6 +9,7 @@ pub mod editor;
 pub mod home;
 pub mod images;
 mod movie;
+pub mod mini;
 pub mod inspect;
 pub mod library;
 pub mod link;

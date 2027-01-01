@@ -330,6 +330,10 @@ impl Control {
                     Action::ShotTimer=>if self.shot_timer.is_some(){Command::CancelCapture}else{Command::Capture{mode:ShotMode::Default,delay_ms:3000}},
                     Action::Mic => Command::Mic,
                     Action::Share => Command::Share { path: None },
+                    Action::Mini => {
+                        (self.outside.open)(&["--mini".into()]);
+                        return;
+                    }
                     Action::Open => {
                         (self.outside.open)(&[]);
                         return;

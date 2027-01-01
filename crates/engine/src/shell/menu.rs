@@ -85,6 +85,7 @@ fn build(state:&Tray,keys:&[(Action,Key)])->Result<(Menu,Vec<Task>)>{
     if state.displays.is_empty()&&!state.recording{
         more.add(&mut tasks,tr("Выбрать экраны…","Select displays…"),Task::Open("--displays"),true)?;
     }
+    more.add(&mut tasks,&key(tr("Мини-панель","Mini controls"),Action::Mini),Task::Open("--mini"),true)?;
     more.add(&mut tasks,tr("Снимки и инструменты…","Screenshots and tools…"),Task::Open("--tools"),true)?;
     more.add(&mut tasks,tr("Папка с клипами","Clips folder"),Task::Open("--folder"),true)?;
     more.add(&mut tasks,tr("Настройки","Settings"),Task::Open("--settings"),true)?;

@@ -237,3 +237,29 @@ fn independent_native_shots_do_not_switch_the_live_capture_or_touch_disk() {
         assert_eq!(live.name(), original);
     }
 }
+
+#[test]
+fn floating_controls_do_not_activate_or_open_the_primary_ui(){
+    let root=std::env::temp_dir().join(format!("replay-mini-{}-{}",std::process::id(),replay_core::files::unix_ms()));
+    std::fs::create_dir(&root).unwrap();
+    let _cleanup=cleanup::Owned(root.clone());
+    let mut child=Task(Command::new(env!("CARGO_BIN_EXE_replay"))
+        .arg("--mini").env("REPLAY_HOME",&root).env("REPLAY_NO_CLIPBOARD","1")
+        .env("REPLAY_TEST_SILENT","1").env("REPLAY_TEST_HIDDEN","1").current_dir(&root).spawn().unwrap());
+    let h=window(&mut child,"RePlayMini");
+    unsafe{
+        let required=WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW;
+        until(||GetWindowLongW(h,GWL_EXSTYLE)as u32&required.0==required.0);
+        assert!(!IsWindowVisible(h).as_bool());
+        let mut affinity=WINDOW_DISPLAY_AFFINITY(0);
+        if GetWindowDisplayAffinity(h,&mut affinity.0).is_ok(){
+            println!("OS reports mini control capture exclusion: {}",affinity==WDA_EXCLUDEFROMCAPTURE);
+        }else{println!("Cross-process display affinity query unavailable for this hidden window");}
+        let response=SendMessageW(h,WM_MOUSEACTIVATE,Some(WPARAM(0)),Some(LPARAM(0)));
+        assert_eq!(response.0,MA_NOACTIVATE as isize);
+        PostMessageW(Some(h),WM_CLOSE,WPARAM(0),LPARAM(0)).unwrap();
+    }
+    until(||child.0.try_wait().unwrap().is_some());
+    assert!(child.0.wait().unwrap().success());
+    assert!(!root.join("config.json").exists());
+}

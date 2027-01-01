@@ -2,6 +2,7 @@
 //! editor and everything else are processes of their own that take their memory with them when they close.
 //!
 //! - nothing, `--clip <files>`, `--clips`, `--settings`, `--tools`, `--displays`: the window
+//! - `--mini`: a floating controller for the existing recorder
 //! - `--engine`: the recorder in the tray
 //! - --region, --markup and --pin receive a capture through stdin
 //! - --annotate <path> opens an existing screenshot in the editor.
@@ -41,6 +42,7 @@ fn main() {
     let word = |n: usize| words.get(n).cloned().unwrap_or_default();
     let done = match word(0).as_str() {
         "--display-frame" => replay_engine::shot::separate::serve(),
+        "--mini" => is_complete().and_then(|_|replay_ui::mini::run(open)),
         "--engine" => is_complete().and_then(|_| engine(word(1) == "--again")),
         "--region" | "--region-edit" | "--region-text" | "--region-pin" | "--region-scroll" | "--region-gif" | "--colour" | "--ruler" | "--markup" | "--pin" => {
             replay_engine::shot::receive(std::io::stdin().lock()).map_err(|e|e.to_string()).and_then(|(s,origin)| match word(0).as_str() {

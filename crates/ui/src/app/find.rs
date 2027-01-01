@@ -13,6 +13,7 @@ enum Task {
     Review,
     Displays,
     Help,
+    Mini,
     Project,
     SaveProject,
     Choose(bool),
@@ -173,6 +174,7 @@ fn choices(m: &Main, query: &str) -> Vec<Row> {
         let group = if matches!(mode, ShotMode::Colour | ShotMode::Ruler | ShotMode::Gif) { tool } else { shot };
         add(Task::Capture(mode), g, ru, en, tags, &key(a, group));
     }
+    add(Task::Mini,'\u{e8a7}',"Мини-панель поверх окон","Floating mini controls","мини компактное окно мини режим всегда сверху панель виджет compact mini controls widget always on top","Ctrl+M");
     add(Task::Help,'\u{e897}',"Быстрая справка","Quick reference","справка помощь обучение сочетания горячие клавиши hotkey shortcuts keyboard help F1","F1");
     add(Task::Displays,'\u{e7f4}',"Выбрать экраны для записи","Select recording displays","источник экраны мониторы сразу несколько по отдельности screen display monitors multiple",tr("Запись","Recording"));
     add(Task::Qr, '\u{ed14}', "Создать QR-код", "Create QR code", "код генератор ссылка qr barcode", tool);
@@ -256,6 +258,7 @@ impl Task {
         match self {
             Task::Open(pictures) => choose_files(s, pictures),
             Task::Displays=>s.choose_displays(false),
+            Task::Mini=>s.mini(),
             Task::Help=>s.dialog=Some(Dialog::Reference(help::topic(m.page,m.settings.section))),
             Task::Review => crate::home::open_image(s),
             Task::Project => {

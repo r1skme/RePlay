@@ -63,7 +63,7 @@ fn recording(ui:&mut Ui,m:&mut Main,mut r:Rect,right:Rect)->bool{
         (tr("Выбрать все файлы","Select all files"),"Ctrl+A"),
         (tr("Переименовать","Rename selected file"),"F2"),
         (tr("Закрыть меню","Close menu"),"Esc"),
-        (tr("Открыть эту справку","Show this reference"),"F1"),
+        (tr("Мини-панель поверх окон","Floating mini controls"),"Ctrl+M"),
     ]);
     true
 }

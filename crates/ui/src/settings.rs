@@ -208,6 +208,7 @@ pub fn action_name(a: Action) -> &'static str {
         Action::Mic => tr("Выключить микрофон", "Mute the microphone"),
         Action::Share => tr("Последний клип для Discord", "Last clip for Discord"),
         Action::Open => tr("Открыть окно RePlay", "Open the window of RePlay"),
+        Action::Mini => tr("Показать мини-панель","Show mini controls"),
     }
 }
 
