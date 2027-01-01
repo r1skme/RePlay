@@ -7,6 +7,7 @@ mod decode;
 mod encode;
 pub mod effects;
 pub mod dub;
+pub mod inset;
 pub mod motion;
 mod export;
 mod mux;

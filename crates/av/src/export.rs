@@ -496,6 +496,7 @@ fn render_once(r: &Render, plan: &AudioPlan, bits: i64, progress: Progress, mut 
     let total = r.seconds();
     let (mut slot, mut done) = (0i64, 0.0);
     let mut chapters = Vec::new();
+    let mut overlays=crate::inset::Frames::default();
     for part in &r.parts {
         let mut source = PictureSource::open_device(&part.path, part.from, device)?;
         for (time, name) in &source.reader.info().chapters {
@@ -513,7 +514,8 @@ fn render_once(r: &Render, plan: &AudioPlan, bits: i64, progress: Progress, mut 
             if let Some(f) = source.at((t + 0.0005).min(part.to - 0.00001)).map_err(encoding)? {
                 let mut to = pictures.next().map_err(encoding)?;
                 let size = (f.get().width as u32, f.get().height as u32);
-                let scene = r.effects.at(&part.path, size, t, slot as f64 / rate, total, r.size, r.shape);
+                let mut scene = r.effects.at(&part.path, size, t, slot as f64 / rate, total, r.size, r.shape);
+                overlays.apply(&mut scene)?;
                 if let Some(gpu) = processor.as_deref_mut() {
                     gpu.draw(f, &mut to, r.shape, &scene).map_err(device_error)?;
                 } else {
@@ -679,7 +681,8 @@ pub fn still(part: &Part, at: f64, movie_time: f64, duration: f64, size: (u32, u
     let mut scaler = Scaler::new(filters()?, size, shape);
     let frame = source.at((time + 0.0005).min(part.to - 0.00001))?.ok_or_else(|| Error::new("missing frame"))?;
     let input = (frame.get().width as u32, frame.get().height as u32);
-    let scene = effects.at(&part.path, input, time, movie_time, duration, size, shape);
+    let mut scene = effects.at(&part.path, input, time, movie_time, duration, size, shape);
+    crate::inset::Frames::default().apply(&mut scene)?;
     let mut output = Frame::picture(w as i32, h as i32, AV_PIX_FMT_NV12)?;
     scaler.draw(frame, &mut output, &scene)?;
     scene.paint(&mut output);
@@ -999,6 +1002,7 @@ pub fn gif_edited(parts: &[Part], to: &Path, size: (u32, u32), fps: u32, shape: 
         let mut work = || -> Result<u64> {
             let mut slot = 0i64;
             let mut done = 0.0;
+            let mut overlays=crate::inset::Frames::default();
             for part in parts {
                 let mut source = PictureSource::open(&part.path, part.from)?;
                 let mut scaler = Scaler::new(f, (width, height), shape);
@@ -1008,7 +1012,8 @@ pub fn gif_edited(parts: &[Part], to: &Path, size: (u32, u32), fps: u32, shape: 
                     if let Some(p) = source.at((t + 0.0005).min(part.to - 0.00001))? {
                         let mut small = Frame::picture(width as i32, height as i32, AV_PIX_FMT_NV12)?;
                         let input = (p.get().width as u32, p.get().height as u32);
-                        let scene = effects.at(&part.path, input, t, slot as f64 / fps as f64, total, (width, height), shape);
+                        let mut scene = effects.at(&part.path, input, t, slot as f64 / fps as f64, total, (width, height), shape);
+                        overlays.apply(&mut scene)?;
                         scaler.draw(p, &mut small, &scene)?;
                         scene.paint(&mut small);
                         let s = small.get_mut();

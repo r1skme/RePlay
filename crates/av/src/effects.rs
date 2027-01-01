@@ -96,6 +96,7 @@ pub enum Animation {
 
 #[derive(Debug, Clone)]
 pub struct Layer {
+    pub video:Option<crate::inset::Video>,
     pub from: f64,
     pub to: f64,
     pub stamp: Stamp,
@@ -205,6 +206,7 @@ pub struct Effects {
 
 #[derive(Debug, Clone)]
 pub struct Scene {
+    pub inserts:Vec<crate::inset::Request>,
     /// Crop within the source and destination inside the output, normalized.
     pub crop: [f32; 4],
     pub area: [f32; 4],
@@ -214,7 +216,7 @@ pub struct Scene {
 
 impl Default for Scene {
     fn default() -> Self {
-        Self { crop: WHOLE, area: WHOLE, grade: Grade::default(), stamps: Vec::new() }
+        Self { inserts:vec![],crop: WHOLE, area: WHOLE, grade: Grade::default(), stamps: Vec::new() }
     }
 }
 
@@ -292,7 +294,15 @@ impl Effects {
                 scene.stamps.push(Stamp { bitmap: arrow(), rect, opacity: view.opacity, clip: scene.area });
             }
         }
-        scene.stamps.extend(self.layers.iter().filter_map(|layer| layer.sample(t)));
+        for (index,layer) in self.layers.iter().enumerate(){
+            let Some(stamp)=layer.sample(t) else{continue};
+            if let Some(video)=&layer.video{
+                let [w,h]=layer.path.keys().iter().fold([layer.stamp.rect[2],layer.stamp.rect[3]],|[w,h],key|[w.max(key.size[0]),h.max(key.size[1])]);
+                let bounds=((output.0 as f32*w).ceil() as u32,(output.1 as f32*h).ceil() as u32);
+                scene.inserts.push(crate::inset::Request{layer:index,stamp:scene.stamps.len(),video:video.clone(),time:video.source_time(t-layer.from),bounds});
+            }
+            scene.stamps.push(stamp);
+        }
         scene
     }
 }
@@ -478,7 +488,7 @@ mod tests {
     fn short_overlay_reaches_its_requested_opacity_and_keeps_centre() {
         let mut stamp = Stamp::new(Bitmap::solid([10, 20, 30, 255]), [0.3, 0.4, 0.4, 0.2]);
         stamp.opacity = 0.6;
-        let mut layer = Layer { from: 1., to: 1.25, stamp, path:Default::default(),fade: 0.3, animation: Animation::Pop };
+        let mut layer = Layer { video:None,from: 1., to: 1.25, stamp, path:Default::default(),fade: 0.3, animation: Animation::Pop };
         assert!(layer.sample(0.).is_none());
         assert!(layer.sample(1.25).is_none());
         assert_eq!(layer.sample(1.125).unwrap().opacity, 0.6);

@@ -17,7 +17,11 @@ impl Drop for Fixture {
 }
 
 fn scene(folder: &Path) -> (PathBuf, Effects) {
-    let path = folder.join("Урок.mp4");
+    make_scene(folder,false)
+}
+
+fn make_scene(folder:&Path,changes:bool)->(PathBuf,Effects){
+    let path = folder.join(if changes{"Вставка.mp4"}else{"Урок.mp4"});
     let wish = Wish { width: 640, height: 360, fps: (30, 1), quality: Quality::Balanced, ..Default::default() };
     let mut encoder = VideoEncoder::open_named("h264_mf", Codec::H264, &wish, None).unwrap();
     let mut packets = Vec::new();
@@ -28,8 +32,9 @@ fn scene(folder: &Path) -> (PathBuf, Effects) {
         let f = picture.get_mut();
         for y in 0..360 {
             let row = unsafe { std::slice::from_raw_parts_mut(f.data[0].add(y * f.linesize[0] as usize), 640) };
-            row[..320].fill(24);
-            row[320..].fill(180);
+            let flip=changes && slot>=45;
+            row[..320].fill(if flip{180}else{24});
+            row[320..].fill(if flip{24}else{180});
         }
         for y in 0..180 {
             unsafe { std::slice::from_raw_parts_mut(f.data[1].add(y * f.linesize[1] as usize), 640) }.fill(128);
@@ -56,6 +61,7 @@ fn scene(folder: &Path) -> (PathBuf, Effects) {
     let mut effects = Effects::default();
     effects.guides.insert(path.clone(), Guide { track, style });
     effects.layers.push(Layer {
+        video:None,
         from: 0.65,
         to: 1.8,
         path:Default::default(),
@@ -150,4 +156,76 @@ fn click_zoom_mask_and_return_are_visible_in_export() {
         let pixels = still(&dip.parts[1], 1.5, 1.5, 3., dip.size, dip.shape, &dip.effects).unwrap();
         assert!(pixels.chunks_exact(4).all(|px| px[1] < 9));
     }
+}
+
+#[test]
+fn two_moving_insets_reuse_frames_at_different_times_without_changing_the_background(){
+    let dir=std::env::temp_dir().join(format!("replay-tutorial-{}-inset-{}",std::process::id(),replay_core::files::unix_ms()));
+    std::fs::create_dir(&dir).unwrap();
+    let fixture=Fixture(dir);
+    let (path,_)=scene(&fixture.0);
+    let (source,_)=make_scene(&fixture.0,true);
+    let mut effects=Effects::default();
+    let video=inset::Video::open(source.clone()).unwrap();
+    for n in 0..2{
+        let input=inset::Video{start:0.25,speed:if n==0{1.}else{0.5},frame:inset::Frame::Circle,mirror:n==0,..video.clone()};
+        effects.layers.push(Layer{
+            from:0.5,to:2.75,stamp:Stamp::new(Bitmap::solid([0;4]),[0.05+0.25*n as f32,0.15,0.225,0.4]),
+            path:Default::default(),video:Some(input),fade:0.,animation:Default::default()
+        });
+    }
+    let mut samples=inset::Frames::default();
+    let part=Part{path:path.clone(),from:0.,to:3.,speed:1.};
+    for at in [1.,2.,1.2,2.5]{
+        let s=effects.at(&path,(640,360),at,at,3.,(640,360),Shape::Bars);
+        let images=samples.decode(&s.inserts,&mut ||true).unwrap().unwrap();
+        let again=samples.decode(&s.inserts,&mut ||true).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&images[0],&again[0]));
+        let patch=|i:usize|{let img=&images[i];img.pixels[(img.width*img.height/2+img.width/4)as usize*4]};
+        assert_eq!(patch(0)>140,at<1.75);
+        assert!(patch(1)<40);
+        let still=still(&part,at,at,3.,(640,360),Shape::Bars,&effects).unwrap();
+        assert_eq!(still[(640*120+70)*4]>140,at<1.75);
+        assert!(still[(640*56+34)*4]<40);
+        assert!(still[(640*120+300)*4]>140);
+    }
+    for accelerated in [false,true]{
+        let to=fixture.0.join(format!("overlay-{accelerated}.mp4"));
+        let job=Render{
+            parts:vec![part.clone()],to:to.clone(),container:Container::Mp4,size:(640,360),fps:(30,1),
+            shape:Shape::Bars,codec:CodecWish::H264,quality:Quality::High,most_bytes:0,gains:vec![],kbps:96,
+            fade:0.,vendor:0,effects:effects.clone(),
+        };
+        let run=if accelerated{replay_engine::gpu::editing::render}else{render};
+        run(&job,&mut |_|true).unwrap();
+        let mut reader=PictureSource::open(&to,0.).unwrap();
+        for at in [0.1,0.9,1.7,1.8,2.6,2.9]{
+            let pixels=luma(&mut reader,at);
+            let visible=(0.5..2.75).contains(&at);
+            let a=pixels[120*640+70];
+            let b=pixels[120*640+300];
+            println!("accelerated={accelerated} at={at} overlay luma {a} {b}");
+            assert_eq!(a>140,visible && at<1.75);
+            assert_eq!(b>140,visible);
+            assert!(pixels[56*640+34]<45);
+        }
+    }
+    let gif=fixture.0.join("overlay.gif");
+    gif_edited(std::slice::from_ref(&part),&gif,(640,360),12,Shape::Bars,&effects,&mut |_|true).unwrap();
+    let animation=inset::Video::open(gif).unwrap();
+    assert!((animation.duration-3.).abs()<0.03,"{}",animation.duration);
+    let mut frames=inset::Frames::default();
+    for at in [1.,2.,4.0]{
+        let request=inset::Request{video:animation.clone(),time:animation.source_time(at),layer:0,stamp:0,bounds:(640,360)};
+        let frame=frames.decode(&[request],&mut||true).unwrap().unwrap();
+        let blue=frame[0].pixels[(120*640+70)*4];
+        assert_eq!(blue>120,at!=2.);
+    }
+    // Broken references must fail the export and never emit an old poster.
+    drop(frames);
+    drop(samples);
+    std::fs::rename(&source,fixture.0.join("moved.mp4")).unwrap();
+    let failed=fixture.0.join("missing.gif");
+    assert!(gif_edited(&[part],&failed,(320,180),12,Shape::Bars,&effects,&mut |_|true).is_err());
+    assert!(!failed.exists());
 }

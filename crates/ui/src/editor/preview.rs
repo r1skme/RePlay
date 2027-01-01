@@ -143,7 +143,7 @@ impl Editor {
                 stamp.opacity = g.opacity;
             }
             let animation = g.motion();
-            self.effects.layers.push(Layer { from: g.from, to: g.to, stamp, path,fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
+            self.effects.layers.push(Layer { video:None, from: g.from, to: g.to, stamp, path,fade: if animation == Animation::Fade { 0.14 } else { 0.28 }, animation });
         }
     }
 

@@ -60,7 +60,34 @@ impl Back {
     }
 }
 
+/// Uploaded video frames change every tick. Retain a texture per visible
+/// inset instead of filling the immutable artwork cache with full frames.
+struct Moving {
+    image:Arc<Bitmap>,
+    texture:ID3D11Texture2D,
+    view:ID3D11ShaderResourceView,
+}
+
+impl Moving{
+    fn refill(slot:&mut Option<Self>,gpu:&Gpu,image:&Arc<Bitmap>)->Result<ID3D11ShaderResourceView>{
+        if !image.valid(){return Err(Error::from(E_INVALIDARG))}
+        let (w,h)=(image.width,image.height);
+        if let Some(last)=slot && (last.image.width,last.image.height)==(w,h){
+            if !Arc::ptr_eq(&last.image,image){
+                unsafe{gpu.context.UpdateSubresource(&last.texture,0,None,image.pixels.as_ptr() as _,w*4,0)};
+                last.image=image.clone();
+            }
+            return Ok(last.view.clone())
+        }
+        let texture=gpu.filled(w,h,DXGI_FORMAT_B8G8R8A8_UNORM,w*4,&image.pixels)?;
+        let view=gpu.view(&texture)?;
+        *slot=Some(Self{texture,view:view.clone(),image:image.clone()});
+        Ok(view)
+    }
+}
+
 struct Processor {
+    moving:[Option<Moving>;replay_av::inset::MAX_ACTIVE],
     converter: Converter,
     source: Option<Source>,
     background: Option<Back>,
@@ -106,7 +133,7 @@ impl Processor {
             gpu.device.CreateBlendState(&desc, Some(&mut state))?;
         }
         let blend = state.ok_or(Error::from(E_POINTER))?;
-        Ok(Self { converter, source: None, background: None, y, uv, blur, stamp, blend, assets: Vec::new() })
+        Ok(Self { moving:Default::default(),converter, source: None, background: None, y, uv, blur, stamp, blend, assets: Vec::new() })
     }
 
     fn process(&mut self, source: &Frame, target: &mut Frame, shape: Shape, scene: &Scene) -> Result<()> {
@@ -196,12 +223,14 @@ impl Processor {
         let cv = &mut self.converter;
         let n = cv.target(target)?;
         let (w, h) = (cv.size.0 as f32, cv.size.1 as f32);
-        for stamp in &scene.stamps {
+        for (index,stamp) in scene.stamps.iter().enumerate() {
             let Some([x, y, bw, bh]) = stamp.bounds() else {
                 continue;
             };
             let bitmap = &stamp.bitmap;
-            let view = if let Some((_, v)) = self.assets.iter().find(|(b, _)| Arc::ptr_eq(bitmap, b)) {
+            let view = if let Some(slot)=scene.inserts.iter().position(|r|r.stamp==index){
+                Moving::refill(&mut self.moving[slot],&cv.gpu,bitmap)?
+            } else if let Some((_, v)) = self.assets.iter().find(|(b, _)| Arc::ptr_eq(bitmap, b)) {
                 v.clone()
             } else {
                 let tex = cv.gpu.filled(bitmap.width, bitmap.height, DXGI_FORMAT_B8G8R8A8_UNORM, bitmap.width * 4, &bitmap.pixels)?;

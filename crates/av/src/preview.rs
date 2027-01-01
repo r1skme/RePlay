@@ -138,12 +138,16 @@ unsafe impl Send for Preview {}
 impl Preview {
     /// `device` is an `ID3D11Device` whose card decodes, if it can.
     pub fn open(path: &Path, device: Option<*mut c_void>, most: (u32, u32)) -> Result<Self> {
+        Self::open_threads(path,device,most,0)
+    }
+
+    pub(crate) fn open_threads(path:&Path,device:Option<*mut c_void>,most:(u32,u32),threads:u32)->Result<Self>{
         let mut reader = Reader::open(path)?;
         let video = reader.video.ok_or(Error::new(replay_core::tr("В этом файле нет видео", "There is no video in this file")))?;
         reader.select(&[video]);
         let decoder = match device.map(|d| VideoDecoder::open(&reader, Some(d), 0)) {
             Some(Ok(d)) => d,
-            _ => VideoDecoder::open(&reader, None, 0)?,
+            _ => VideoDecoder::open(&reader, None, threads)?,
         };
         let size = fit_into((reader.info().width, reader.info().height), most);
         Ok(Preview { reader, decoder, to: ToScreen::new(size)?, held: None, pending: None, ended: false })
@@ -188,7 +192,7 @@ impl Preview {
         Ok(())
     }
 
-    fn show(&mut self) -> Result<Option<Shown>> {
+    pub(crate) fn show(&mut self) -> Result<Option<Shown>> {
         let Some((f, time)) = &self.held else { return Ok(None) };
         let pixels = self.to.convert(f)?;
         Ok(Some(Shown { time: *time, width: self.to.size.0, height: self.to.size.1, pixels }))
@@ -203,6 +207,11 @@ impl Preview {
 
     /// Exactly the picture that is on the screen at `t`. Gives up with None when `alive` says so.
     pub fn at(&mut self, t: f64, alive: &mut dyn FnMut() -> bool) -> Result<Option<Shown>> {
+        if self.prepare_at(t,alive)?.is_none(){return Ok(None)}
+        self.show()
+    }
+
+    pub(crate) fn prepare_at(&mut self,t:f64,alive:&mut dyn FnMut()->bool)->Result<Option<f64>>{
         // The times in files are rounded.
         let t = t + 0.0008;
         if self.held.as_ref().is_none_or(|h| h.1 > t || t - h.1 > 1.0) {
@@ -220,7 +229,7 @@ impl Preview {
                 return Ok(None);
             }
         }
-        self.show()
+        Ok(self.held.as_ref().map(|(_,when)|*when))
     }
 
     /// The picture after the last one, or None at the end.
