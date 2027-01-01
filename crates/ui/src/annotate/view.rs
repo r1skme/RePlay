@@ -164,7 +164,9 @@ impl Editor {
         if let Some((_, texture)) = &self.texture {
             ui.c.shadow(image, 1., 0.35);
             ui.c.clip(image);
-            ui.c.fill(image, 0., hex(0xffffff));
+            if self.has_alpha && self.config.shots.format==ShotFormat::Png{
+                crate::images::checker(ui.c,image.common(r),10.);
+            }else{ui.c.fill(image, 0., hex(0xffffff));}
             ui.c.placed(map.at.0, map.at.1, map.k, || {
                 self.sheet.draw(ui.c, texture);
                 if let Some(Drag::Draw(m)) = &self.drag {

@@ -88,13 +88,23 @@ fn by_gdi(wanted: Wanted) -> Result<Shot> {
 
 /// Saves and copies it, as the settings say. Returns the file.
 pub fn keep(s: &mut Shot, c: &Config, title: &str) -> std::io::Result<Option<PathBuf>> {
+    store(s,c,title,false)
+}
+
+/// The markup editor can also work on PNGs that already have an alpha
+/// channel. Live captures continue using the opaque fast path.
+pub fn keep_art(s:&mut Shot,c:&Config,title:&str)->std::io::Result<Option<PathBuf>>{
+    store(s,c,title,true)
+}
+
+fn store(s:&mut Shot,c:&Config,title:&str,alpha:bool)->std::io::Result<Option<PathBuf>>{
     let mut path = None;
     if c.shots.save || !c.shots.clipboard {
         let folder = if c.shots.subfolder {c.output.folder.join("Screenshots")} else if c.output.by_game { c.output.folder.join(files::clean(title)) } else { c.output.folder.clone() };
         let extension = if c.shots.format == ShotFormat::Jpg { "jpg" } else { "png" };
         let p = files::new_path(&folder, title, extension)?;
         let pending = files::Pending::new(&p)?;
-        picture::save(pending.path(), s.width, s.height, &mut s.pixels).map_err(|e| std::io::Error::other(e.message()))?;
+        picture::save_image(pending.path(), s.width, s.height, &mut s.pixels,alpha,94).map_err(|e| std::io::Error::other(e.message()))?;
         pending.publish()?;
         path = Some(p);
     }

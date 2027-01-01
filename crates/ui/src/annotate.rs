@@ -53,6 +53,7 @@ type Job = Receiver<Result<Finished, String>>;
 struct Editor {
     panel: Option<extract::Panel>,
     source: Arc<Shot>,
+    has_alpha:bool,
     title: String,
     config: Config,
     waker: Waker,
@@ -86,6 +87,7 @@ impl Editor {
         let weight = (source.width.max(source.height) as f32 / 480.).round().clamp(3., 8.);
         Self {
             panel: None,
+            has_alpha:source.pixels.chunks_exact(4).any(|p|p[3]!=255),
             source: Arc::new(source),
             title,
             config,
@@ -184,6 +186,7 @@ impl Editor {
         let (source, doc, title, mut c, waker, percent) =
             (self.source.clone(), self.sheet.clone(), self.title.clone(), self.config.clone(), self.waker, self.percent);
         let (tx, rx) = mpsc::channel();
+        let alpha=self.has_alpha && c.shots.format==ShotFormat::Png && matches!(action,Action::Save|Action::Folder);
         let worker = move || -> Result<Finished, String> {
             replay_engine::keep_com();
             if action == Action::Folder {
@@ -194,12 +197,13 @@ impl Editor {
                 c.output.by_game = false;
                 c.shots.subfolder=false;
             }
-            let mut out = doc.render(&source, percent).map_err(|e| e.message())?;
+            let mut out = doc.render_image(&source, percent,alpha).map_err(|e| e.message())?;
             let path = match action {
                 Action::Save | Action::Folder => {
                     c.shots.save = true;
                     c.shots.clipboard = false;
-                    let path = shot::keep(&mut out, &c, &title).map_err(|e| e.to_string())?;
+                    let save=if alpha{shot::keep_art}else{shot::keep};
+                    let path = save(&mut out, &c, &title).map_err(|e| e.to_string())?;
                     if !waker.handle().is_invalid() {
                         let _ = ipc::ask(&Command::Taken { path: path.clone(), copied: false });
                     }

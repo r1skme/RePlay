@@ -213,12 +213,15 @@ impl Sheet {
         }
     }
     pub fn render(&self, source: &Shot, percent: u32) -> windows::core::Result<Shot> {
+        self.render_image(source,percent,false)
+    }
+    pub fn render_image(&self,source:&Shot,percent:u32,transparent:bool)->windows::core::Result<Shot>{
         let p = percent as f32 / 100.;
         let width = (self.crop.w * p).round().max(1.) as u32;
         let height = (self.crop.h * p).round().max(1.) as u32;
         let c = Canvas::new(None, (width, height), 1.)?;
         let image = c.load(source.width, source.height, &filters::apply(source, &self.marks))?;
-        c.begin(hex(0xffffff));
+        c.begin(if transparent{hex(0).fade(0.)}else{hex(0xffffff)});
         c.placed(-self.crop.x * p, -self.crop.y * p, p, || self.draw(&c, &image));
         c.end()?;
         Ok(Shot { width, height, pixels: c.read()? })

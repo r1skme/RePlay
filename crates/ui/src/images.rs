@@ -493,7 +493,7 @@ impl Pictures {
         Ok(())
     }
 }
-fn checker(c: &Canvas, area: Rect, step: f32) {
+pub(crate) fn checker(c: &Canvas, area: Rect, step: f32) {
     c.fill(area, 0., hex(0xdfe3e9));
     c.clip(area);
     let mut n = 0;

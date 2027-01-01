@@ -214,3 +214,60 @@ fn code_panel_saves_a_new_png_and_keeps_the_editor_open() {
     assert!(e.panel.is_none());
     assert!(e.sheet.marks.is_empty());
 }
+
+#[test]
+fn magnifier_enlarges_the_off_center_selected_point(){
+    let mut shot=Shot{width:360,height:250,pixels:[18,32,48,255].repeat(360*250)};
+    for y in 136..164{
+        for x in 214..246{
+            shot.pixels[(360*y+x)*4..(360*y+x)*4+4].copy_from_slice(&[61,120,241,255]);
+        }
+    }
+    let mut sheet=Sheet::new(&shot);
+    let mut lens=Mark::new(Tool::Lens,(180.,100.),0xffffff,2.);
+    lens.stretch((280.,200.),false);
+    sheet.marks.push(lens);
+    for crop in [rect(0.,0.,360.,250.),rect(92.,40.,244.,183.)]{
+        sheet.crop=crop;
+        let result=sheet.render(&shot,100).unwrap();
+        let pixel=|x,y|{
+            let p=((y-crop.y as usize)*result.width as usize+x-crop.x as usize)*4;
+            &result.pixels[p..p+4]
+        };
+        assert_eq!(pixel(230,150),&[61,120,241,255]);
+        assert_eq!(pixel(255,150),&[61,120,241,255]);
+        assert_eq!(pixel(271,150),&[18,32,48,255]);
+    }
+}
+
+#[test]
+fn annotation_preserves_transparency_and_opaque_redactions_in_saved_png(){
+    let home=std::env::temp_dir().join(format!("replay-image-alpha-{}",std::process::id()));
+    let mut cfg=Config::default();
+    cfg.output.folder=home.clone();
+    cfg.output.by_game=false;
+    cfg.shots.format=ShotFormat::Png;
+    let shot=Shot{width:192,height:128,pixels:[30,60,90,128].repeat(192*128)};
+    let mut editor=Editor::new(shot,"Alpha".into(),cfg,Waker::NONE);
+    assert!(editor.has_alpha);
+    let mut mark=Mark::new(Tool::Cover,(33.,22.),0xffffff,2.);
+    mark.stretch((83.,78.),false);
+    editor.sheet.marks.push(mark);
+    let mut stage=Stage::new((840.,540.),1.25).unwrap();
+    stage.frame(&mut editor);
+    stage.key(&mut editor,VK_S,true);
+    let start=Instant::now();
+    while editor.busy.is_some(){
+        assert!(start.elapsed().as_secs()<10);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        stage.frame(&mut editor);
+    }
+    let path=editor.last.take().unwrap();
+    let (w,h,pixels)=picture::load(&path).unwrap();
+    assert_eq!((w,h),(192,128));
+    let pos=(192*46+57)*4;
+    assert_eq!(&pixels[pos..pos+4],&[14,14,14,255]);
+    for (a,b) in pixels[..4].iter().zip([30,60,90,128]){assert!(a.abs_diff(b)<=1);}
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(home).unwrap();
+}
