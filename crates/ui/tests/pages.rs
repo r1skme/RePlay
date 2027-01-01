@@ -425,6 +425,14 @@ fn import_local_caption_and_picture_then_reopen_and_verify_the_encoded_frame() {
     settle(&mut stage, &mut m);
     stage.point(&mut m, 400., 490.);
     keep(&stage, "editor-captions");
+    stage.click(&mut m,1047.,452.);
+    assert!(stage.state.has_popup());
+    stage.click(&mut m,999.,137.);
+    stage.key(&mut m,VK_A,true);
+    stage.input.text="#DBF7FF".to_string();
+    stage.frame(&mut m);
+    stage.key(&mut m,VK_RETURN,false);
+    assert!(!stage.state.has_popup());
     stage.press(&mut m, 180., 382.);
     stage.point(&mut m, 150., 375.);
     stage.release(&mut m);
@@ -448,6 +456,7 @@ fn import_local_caption_and_picture_then_reopen_and_verify_the_encoded_frame() {
     assert_eq!(graphics[0]["image"], "Мой логотип.png");
     assert!((graphics[1]["centre"][1].as_f64().unwrap() - 0.85).abs() < 0.001);
     assert!((graphics[1]["size"][1].as_f64().unwrap() - 0.095).abs() < 0.001);
+    assert_eq!(graphics[1]["custom"], 0xdbf7ff);
     assert_eq!(graphics[1]["from"], 2.);
     assert_eq!(graphics[1]["to"], 5.3);
     m.s.go = Some(replay_ui::app::Go::Edit(vec![project]));
@@ -470,6 +479,8 @@ fn import_local_caption_and_picture_then_reopen_and_verify_the_encoded_frame() {
     assert_eq!((width, height), (640, 360));
     let point = (58 * width as usize + 525) * 4;
     assert!(pixels[point + 2] > 195 && pixels[point] < 82);
+    assert!(pixels.chunks_exact(4).skip(276*640).take(55*640)
+        .filter(|p|p[0]>250 && p[1].abs_diff(247)<4 && p[2].abs_diff(219)<4).count()>50,"the custom subtitle ink did not survive reopening and saving the still");
     stage.key(&mut m, VK_PRIOR, false);
     until(&mut stage, &mut m, "previous cut", |m| m.editor.time() < 0.01);
     let mut decoder = replay_av::Preview::open(&info.path, None, (640, 360)).unwrap();

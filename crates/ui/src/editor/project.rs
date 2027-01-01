@@ -33,6 +33,8 @@ pub(super) struct Graphic {
     pub kind: GraphicKind,
     pub text: String,
     pub colour: u8,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub custom: Option<u32>,
     pub centre: [f32; 2],
     pub size: [f32; 2],
     pub from: f64,
@@ -59,7 +61,7 @@ impl Graphic {
             Picture => ([0.82, 0.16], [0.26, 0.20], 1),
         };
         let to = if matches!(kind, Mask | Picture) { total } else { (from + 3.).min(total) };
-        Self { kind, text, colour, centre, size, from, to, image: None, lettering: Default::default(), opacity: 1., animation: None }
+        Self { kind, text, colour, custom:None,centre, size, from, to, image: None, lettering: Default::default(), opacity: 1., animation: None }
     }
     pub fn motion(&self) -> Animation {
         if self.kind == GraphicKind::Mask {
@@ -448,6 +450,7 @@ impl Snapshot {
                 return Err(invalid());
             }
             g.colour = g.colour.min(5);
+            g.custom=g.custom.filter(|rgb| *rgb<=0xffffff);
             g.opacity = g.opacity.clamp(0.02, 1.);
             if g.kind == GraphicKind::Mask {
                 g.opacity = 1.;

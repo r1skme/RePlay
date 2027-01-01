@@ -8,8 +8,10 @@ fn within(b: Rect, [x, y, w, h]: [f32; 4]) -> Rect {
     rect(b.x + x * b.w, b.y + y * b.h, w * b.w, h * b.h)
 }
 
-fn colour_of(n: u8) -> Colour {
-    hex(COLOURS[n.min(5) as usize])
+impl Graphic {
+    pub(super) fn rgb(&self)->u32 {
+        self.custom.unwrap_or(COLOURS[self.colour.min(5) as usize])
+    }
 }
 
 impl Editor {
@@ -19,11 +21,11 @@ impl Editor {
         if g.kind == Picture {
             return self.images.get(g.image.as_ref()?).cloned();
         }
-        let key = (g.kind, g.colour, g.text.clone(), g.lettering);
+        let key = (g.kind, g.rgb(), g.text.clone(), g.lettering);
         if let Some(bitmap) = self.assets.get(&key) {
             return Some(bitmap.clone());
         }
-        let colour = colour_of(g.colour);
+        let colour = hex(g.rgb());
         let bitmap = if g.kind == Mask {
             Bitmap::solid([(colour.b * 255.) as u8, (colour.g * 255.) as u8, (colour.r * 255.) as u8, 255])
         } else {
@@ -63,7 +65,7 @@ impl Editor {
                         let _ = c.end();
                         return None;
                     }
-                    let contrast = if g.colour == 0 { hex(0xF3F3F1) } else { hex(0x101217) };
+                    let contrast = if colour.r*0.299+colour.g*0.587+colour.b*0.114<0.47 { hex(0xF3F3F1) } else { hex(0x101217) };
                     if g.lettering == Lettering::Card {
                         c.fill(rect(0., 0., w, h), 7., contrast.fade(0.92));
                     }
@@ -100,7 +102,7 @@ impl Editor {
         };
         if self.assets.len() > self.graphics.len() + 8 {
             self.assets.retain(|(kind, colour, text, lettering), _| {
-                self.graphics.iter().any(|g| g.kind == *kind && g.colour == *colour && g.text == *text && g.lettering == *lettering)
+                self.graphics.iter().any(|g| g.kind == *kind && g.rgb() == *colour && g.text == *text && g.lettering == *lettering)
             });
         }
         self.assets.insert(key, bitmap.clone());

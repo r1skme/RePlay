@@ -643,15 +643,20 @@ impl Editor {
             c.y += 6.;
         }
         if g.kind != Picture {
-            let palette = c.row(35.);
+            let mut palette = c.row(35.);
+            if let Some(custom)=ui.colour_button(id("layer custom",i),palette.take_right(32.),g.rgb(),g.custom.is_some()){
+                g.custom=Some(custom);
+            }
+            palette.take_right(5.);
             for (n, hex_code) in preview::COLOURS.into_iter().enumerate() {
                 let x = palette.x + 14. + n as f32 * (palette.w - 28.) / 5.;
                 let circle = (x, palette.y + 17.);
                 let hit = ui.touch(id("ink", n), rect(x - 14., palette.y, 28., 34.));
                 if hit.clicked {
                     g.colour = n as u8;
+                    g.custom=None;
                 }
-                if g.colour == n as u8 || hit.hot {
+                if (g.custom.is_none() && g.colour == n as u8) || hit.hot {
                     ui.c.disc(circle, 13., ui.t.accent);
                 }
                 ui.c.disc(circle, 11., ui.t.raised);

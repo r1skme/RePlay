@@ -404,3 +404,34 @@ fn fast_filter_changes_never_replace_newer_masks_with_old_content() {
     assert!(app.preview.cached(&app.sheet).is_none());
     assert_eq!(app.preview.sample(&app.sheet,&app.source),Some(app.source.pixels.as_slice()));
 }
+
+#[test]
+fn a_custom_hex_colour_is_one_undo_step_and_escape_keeps_the_selection() {
+    if std::env::var_os("REPLAY_RENDER_RU").is_some(){i18n::set(config::Lang::Ru);}
+    let mut app = Editor::new(fixture(),"Orbit".into(),Config::default(),Waker::NONE);
+    let mut stage=Stage::new((1200.,780.),1.).unwrap();
+    stage.frame(&mut app);
+    drag(&mut stage,&mut app,(746.,316.),(896.,199.));
+    let original=app.sheet.clone();
+    stage.click(&mut app,307.,68.);
+    assert!(stage.state.has_popup());
+    stage.click(&mut app,359.,130.);
+    stage.key(&mut app,VK_A,true);
+    stage.input.text="#249AE9".to_string();
+    stage.frame(&mut app);
+    stage.point(&mut app,405.,268.);
+    snap(&stage,"palette");
+    assert_eq!(app.sheet,original);
+    stage.key(&mut app,VK_RETURN,false);
+    assert!(!stage.state.has_popup());
+    assert_eq!(app.sheet.marks[0].colour,0x249ae9);
+    stage.click(&mut app,307.,68.);
+    stage.click(&mut app,365.,217.);
+    stage.key(&mut app,VK_ESCAPE,false);
+    assert_eq!(app.selected,Some(0));
+    assert_eq!(app.sheet.marks[0].colour,0x249ae9);
+    stage.key(&mut app,VK_Z,true);
+    assert_eq!(app.sheet,original);
+    stage.key(&mut app,VK_Y,true);
+    assert_eq!(app.sheet.marks[0].colour,0x249ae9);
+}

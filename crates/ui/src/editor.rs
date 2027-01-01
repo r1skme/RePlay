@@ -106,7 +106,7 @@ pub struct Editor {
     graphics: Vec<Graphic>,
     selected_layer: usize,
     moving_layer: Option<placement::Placement>,
-    assets: HashMap<(GraphicKind, u8, String, Lettering), Arc<Bitmap>>,
+    assets: HashMap<(GraphicKind, u32, String, Lettering), Arc<Bitmap>>,
     images: HashMap<PathBuf, Arc<Bitmap>>,
     import: assets::Inbox,
     textures: Vec<(Arc<Bitmap>, Image)>,

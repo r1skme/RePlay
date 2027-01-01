@@ -2,6 +2,7 @@
 //! each one on the spot whether it was used. Between changes nothing runs.
 
 mod typing;
+mod palette;
 use crate::canvas::*;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -146,6 +147,8 @@ pub struct State {
     eases: HashMap<Id, f32>,
     scrolls: HashMap<Id, (f32, f32)>,
     popup: Option<Popup>,
+    palette: Option<palette::Palette>,
+    recent:Vec<u32>,
     chosen: Option<(Id, usize)>,
     edit: Edit,
     tip: Option<(Id, Instant)>,
@@ -170,7 +173,7 @@ impl State {
     }
 
     pub fn has_popup(&self) -> bool {
-        self.popup.is_some()
+        self.popup.is_some() || self.palette.is_some()
     }
 
     pub fn has_choice(&self) -> bool {
@@ -226,13 +229,14 @@ impl<'a> Ui<'a> {
         if !i.down && !i.released {
             s.active = 0;
         }
-        let free = s.popup.is_none();
+        let free = !s.has_popup();
         Ui { c, i, s, t, clips: Vec::new(), enabled: free }
     }
 
     /// Draws what lies above everything and handles the keyboard. Has to come last.
     pub fn finish(mut self) {
         self.draw_popup();
+        self.draw_palette();
         self.draw_tip();
         if self.i.key(VK_TAB) && !self.s.order.is_empty() {
             let back = self.i.shift;

@@ -320,7 +320,7 @@ impl Editor {
             } else {
                 30.
             };
-            let visible=(((tools.w-92.)/cell).floor() as usize).clamp(2,swatches.len());
+            let visible=(((tools.w-132.)/cell).floor() as usize).clamp(2,swatches.len());
             for (n, colour) in swatches.iter().take(visible).enumerate() {
                 let box_ = tools.take_left(cell);
                 let t = ui.control(id("image colour", n), box_);
@@ -338,7 +338,16 @@ impl Editor {
                     }
                 }
             }
-            tools.take_left(12.);
+            tools.take_left(6.);
+            let custom=!swatches[..visible].contains(&self.colour);
+            if let Some(colour)=ui.colour_button(id("markup custom",0),tools.take_left(32.),self.colour,custom){
+                if let Some(k)=self.selected{
+                    self.remember();
+                    self.sheet.marks[k].colour=colour;
+                }
+                self.colour=colour;
+            }
+            tools.take_left(8.);
         }
         if matches!(tool, Select | Cover | Crop | Dropper) {
             let hint = match tool {
