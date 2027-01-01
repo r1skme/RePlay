@@ -964,7 +964,7 @@ impl Editor {
                 let (codec, quality, gains) = (if limited { CodecWish::H264 } else { self.codec }, self.quality, self.gains());
                 s.jobs.add(tr("Кодирование", "Encoding"), move |p| {
                     let r = Render { parts, to: to.clone(), container: Container::Mp4, size, fps: rate(fps), shape, codec, quality, most_bytes: most, gains, kbps, fade: 0.0, vendor: vendor() };
-                    replay_av::render(&r, p).map_err(text)?;
+                    replay_engine::gpu::editing::render(&r, p).map_err(text)?;
                     refresh();
                     Ok(done(to))
                 });

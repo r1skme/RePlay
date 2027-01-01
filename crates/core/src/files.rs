@@ -90,28 +90,6 @@ pub fn free(folder: &Path, name: &str, extension: &str) -> PathBuf {
     path
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn both_clocks_agree() {
-        let (a, b) = (now(), local(unix_ms()));
-        assert_eq!((a.year, a.month, a.day, a.hour), (b.year, b.month, b.day, b.hour));
-        assert!(local(0).year.abs_diff(1970) < 2);
-    }
-
-    #[test]
-    fn names_are_safe() {
-        assert_eq!(clean("Counter-Strike 2"), "Counter-Strike 2");
-        assert_eq!(clean("NieR:Automata™ / test?"), "NieR Automata™ test");
-        assert_eq!(clean("com1"), "_com1");
-        assert_eq!(clean(" ... "), "_");
-        assert_eq!(clean("Ведьмак 3: Дикая Охота"), "Ведьмак 3 Дикая Охота");
-    }
-}
-
-
 /// Stage a new file next to its destination. A cancelled or failed job can
 /// remove only its own temporary file, never a clip owned by another job.
 pub struct Pending {
@@ -175,4 +153,25 @@ fn concurrent_exports_never_replace_a_finished_file() {
     assert!(Pending::new(&to).is_err());
     assert_eq!(std::fs::read(&to).unwrap(), b"first");
     std::fs::remove_file(to).unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_clocks_agree() {
+        let (a, b) = (now(), local(unix_ms()));
+        assert_eq!((a.year, a.month, a.day, a.hour), (b.year, b.month, b.day, b.hour));
+        assert!(local(0).year.abs_diff(1970) < 2);
+    }
+
+    #[test]
+    fn names_are_safe() {
+        assert_eq!(clean("Counter-Strike 2"), "Counter-Strike 2");
+        assert_eq!(clean("NieR:Automata™ / test?"), "NieR Automata™ test");
+        assert_eq!(clean("com1"), "_com1");
+        assert_eq!(clean(" ... "), "_");
+        assert_eq!(clean("Ведьмак 3: Дикая Охота"), "Ведьмак 3 Дикая Охота");
+    }
 }

@@ -5,6 +5,8 @@ use std::{path::PathBuf, time::Instant};
 
 fn main() {
     let path = PathBuf::from(std::env::args_os().nth(1).expect("input file"));
+    let accelerated = !std::env::args_os().any(|arg| arg == "--memory");
+    println!("D3D11: {accelerated}");
     let info = Reader::open(&path).unwrap().info().clone();
     let seconds = info.seconds.min(60.);
     let vendor = std::env::var("REPLAY_BENCH_VENDOR").ok().and_then(|s| u32::from_str_radix(&s, 16).ok()).unwrap_or(0x10de);
@@ -25,13 +27,13 @@ fn main() {
             cut(&parts, &to, Container::Mp4, &mut go).unwrap();
         } else {
             let job = Render { parts, to: to.clone(), container: Container::Mp4, size, fps: (60,1), shape, codec: CodecWish::H264, quality: Quality::High, most_bytes: 0, gains, kbps: 192, fade: 0., vendor };
-            render(&job, &mut go).unwrap();
+            if accelerated { replay_engine::gpu::editing::render(&job, &mut go).unwrap(); } else { render(&job, &mut go).unwrap(); }
         }
         let elapsed = start.elapsed().as_secs_f64();
         let result = Reader::open(&to).unwrap().info().clone();
         println!("{name}: {elapsed:.3}s ({:.2}x), {}x{}, {:.3}s, {} audio, {} bytes", seconds / elapsed, result.width, result.height, result.seconds, result.sound.len(), to.metadata().unwrap().len());
         assert!((result.seconds - seconds).abs() < 0.12);
         assert_eq!((result.width, result.height), size);
-        std::fs::remove_file(to).unwrap();
+        if !std::env::args_os().any(|arg| arg == "--keep") { std::fs::remove_file(to).unwrap(); } else { println!("{}", to.display()); }
     }
 }

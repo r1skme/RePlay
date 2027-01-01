@@ -302,8 +302,35 @@ impl Render {
 
 /// Decodes, cuts, scales and encodes again. Tries again with fewer bits when a limited file got too large.
 pub fn render(r: &Render, progress: Progress) -> Result<u64> {
+    render_accelerated(r, progress, || None)
+}
+
+/// A video processor on the same adapter as the decoder and encoder.
+///
+/// # Safety
+/// The device must be a non-null ID3D11Device valid for this object's lifetime.
+pub unsafe trait VideoProcessor {
+    fn device(&self) -> *mut std::ffi::c_void;
+    fn vendor(&self) -> u32;
+    fn draw(&mut self, source: &Frame, target: &mut Frame, shape: Shape) -> Result<()>;
+}
+
+const PROCESSOR_FAILURE: i32 = -1456765087;
+
+fn device_error(mut e: Error) -> Error {
+    e.code = PROCESSOR_FAILURE;
+    e
+}
+
+/// Lazily created so volume-only edits never spin up a GPU. Unsupported
+/// formats and driver failures retry once in memory. Cancelling never retries.
+pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() -> Option<Box<dyn VideoProcessor>>) -> Result<u64> {
     let seconds = r.seconds();
-    if seconds <= 0.0 {
+    if r.size.0 < 2 || r.size.1 < 2 || r.size.0 % 2 != 0 || r.size.1 % 2 != 0 || r.fps.1 == 0 || r.fps.0 == 0
+        || r.parts.iter().any(|p| !p.speed.is_finite() || p.speed <= 0.0 || p.from < 0.0 || p.to <= p.from || !p.from.is_finite() || !p.to.is_finite()) {
+        return Err(Error::new("invalid export settings"));
+    }
+    if !seconds.is_finite() || seconds <= 0.0 {
         return Err(Error::new("nothing to save"));
     }
     if r.parts.iter().any(|p| p.path == r.to) { return Err(Error::new("source and destination are the same")); }
@@ -324,8 +351,15 @@ pub fn render(r: &Render, progress: Progress) -> Result<u64> {
     if r.most_bytes > 0 && bits < 80_000 {
         return Err(Error::new(replay_core::tr("Клип слишком длинный для такого размера файла", "The clip is too long for a file of this size")));
     }
+    let mut processor = create();
     for attempt in 0..4 {
-        render_once(r, bits, progress)?;
+        if let Err(e) = render_once(r, bits, progress, processor.as_deref_mut()) {
+            if e.code != PROCESSOR_FAILURE || processor.is_none() { return Err(e); }
+            replay_core::log!("D3D11 export: {e}. Retrying with system memory.");
+            processor = None;
+            if !progress(0.0) { return Err(stopped()); }
+            render_once(r, bits, progress, None)?;
+        }
         let size = std::fs::metadata(&r.to)?.len();
         if r.most_bytes == 0 || size <= r.most_bytes {
             output.publish()?;
@@ -337,10 +371,19 @@ pub fn render(r: &Render, progress: Progress) -> Result<u64> {
     Err(Error::new(replay_core::tr("Не получилось уложиться в размер", "The file could not be made small enough")))
 }
 
-fn render_once(r: &Render, bits: i64, progress: Progress) -> Result<()> {
+fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<&mut (dyn VideoProcessor + 'static)>) -> Result<()> {
     let filters = filters()?;
-    let wish = Wish { width: r.size.0, height: r.size.1, fps: r.fps, codec: r.codec, quality: r.quality, vendor: r.vendor, gop: 2.0, exact_bits: bits, ..Default::default() };
-    let mut video = VideoEncoder::open_in_memory(&wish)?;
+    let vendor = processor.as_ref().map_or(r.vendor, |p| p.vendor());
+    let wish = Wish { width: r.size.0, height: r.size.1, fps: r.fps, codec: r.codec, quality: r.quality, vendor, gop: 2.0, exact_bits: bits, offline: true, ..Default::default() };
+    let device = processor.as_ref().map(|p| p.device());
+    let mut video = if let Some(device) = device {
+        let encoder = VideoEncoder::open(&wish, device).map_err(device_error)?;
+        if !encoder.hardware { return Err(device_error(Error::new("no hardware encoder"))); }
+        encoder
+    } else {
+        VideoEncoder::open_in_memory(&wish)?
+    };
+    let encoding = |e| if device.is_some() { device_error(e) } else { e };
     let mut sound = SoundEncoder::open(SoundCodec::Aac, r.kbps, 0)?;
     let mut pictures = video.pictures();
     let mut out = Out2 { muxer: None, format: None, early: Vec::new(), render: r };
@@ -348,8 +391,14 @@ fn render_once(r: &Render, bits: i64, progress: Progress) -> Result<()> {
     let total = r.seconds();
     let (mut slot, mut samples, mut done) = (0i64, 0i64, 0.0);
     let mut mixed = Vec::new();
+    let mut chapters = Vec::new();
     for part in &r.parts {
-        let mut source = PictureSource::open(&part.path, part.from)?;
+        let mut source = PictureSource::open_device(&part.path, part.from, device)?;
+        for (time, name) in &source.reader.info().chapters {
+            if *time >= part.from && *time < part.to {
+                chapters.push((((time - part.from) / part.speed + done) * 1e6, name.clone()));
+            }
+        }
         let mut scaler = Scaler::new(filters, r.size, r.shape);
         let mut music = SoundSource::open(&part.path, &r.gains)?;
         music.seek(part.from)?;
@@ -360,11 +409,15 @@ fn render_once(r: &Render, bits: i64, progress: Progress) -> Result<()> {
         let (mut taken, first_sample) = (0i64, samples);
         while slot < end_slot {
             let t = part.from + (slot - first_slot) as f64 / rate * part.speed;
-            if let Some(f) = source.at(t + 0.25 / rate)? {
-                let mut to = pictures.next()?;
-                scaler.draw(f, &mut to)?;
-                video.send(&to, slot, slot == 0)?;
-                video.receive(|o| out.keep(0, o.key, o.pts, o.dts, o.data))?;
+            if let Some(f) = source.at(t + 0.25 / rate).map_err(encoding)? {
+                let mut to = pictures.next().map_err(encoding)?;
+                if let Some(gpu) = processor.as_deref_mut() {
+                    gpu.draw(f, &mut to, r.shape).map_err(device_error)?;
+                } else {
+                    scaler.draw(f, &mut to)?;
+                }
+                video.send(&to, slot, slot == 0).map_err(encoding)?;
+                video.receive(|o| out.keep(0, o.key, o.pts, o.dts, o.data)).map_err(encoding)?;
                 out.begin(&video, &sound)?;
             }
             slot += 1;
@@ -411,8 +464,12 @@ fn render_once(r: &Render, bits: i64, progress: Progress) -> Result<()> {
     sound.finish(|o| out.keep(1, true, o.pts, o.dts, o.data))?;
     out.begin(&video, &sound)?;
     out.flush()?;
+    if !progress(1.0) { return Err(stopped()); }
     match out.muxer {
-        Some(m) => m.finish(),
+        Some(mut m) => {
+            for (time, name) in chapters { m.chapter(time as i64, &name); }
+            m.finish()
+        },
         None => Err(Error::new("no picture came out")),
     }
 }
@@ -465,11 +522,15 @@ pub struct PictureSource {
 
 impl PictureSource {
     pub fn open(path: &Path, from: f64) -> Result<Self> {
+        Self::open_device(path, from, None)
+    }
+
+    fn open_device(path: &Path, from: f64, device: Option<*mut std::ffi::c_void>) -> Result<Self> {
         let mut reader = Reader::open(path)?;
         let video = reader.video.ok_or(Error::new("no video in this file"))?;
         reader.select(&[video]);
         reader.seek(from)?;
-        let decoder = VideoDecoder::open(&reader, None, 0)?;
+        let decoder = VideoDecoder::open(&reader, device, u32::from(device.is_some())).map_err(|e| if device.is_some() { device_error(e) } else { e })?;
         Ok(PictureSource { reader, decoder, now: None, next: None, ended: false })
     }
 
@@ -482,8 +543,7 @@ impl PictureSource {
                 return Ok(None);
             }
             match self.reader.read()? {
-                // A damaged picture is skipped.
-                Some(p) => drop(self.decoder.send(&p)),
+                Some(p) => self.decoder.send(&p)?,
                 None => {
                     self.ended = true;
                     self.decoder.finish();

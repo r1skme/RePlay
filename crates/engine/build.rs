@@ -30,13 +30,16 @@ unsafe fn bytes(b: *mut Blob) -> Vec<u8> {
 fn main() {
     println!("cargo:rerun-if-changed=shaders/convert.hlsl");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=shaders/edit.hlsl");
+    let edit = std::fs::read("shaders/edit.hlsl").unwrap();
     let source = std::fs::read("shaders/convert.hlsl").unwrap();
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     unsafe {
         let module = LoadLibraryA(c"d3dcompiler_47.dll".as_ptr());
         assert!(!module.is_null(), "d3dcompiler_47.dll is part of Windows");
         let compile: Compile = std::mem::transmute(GetProcAddress(module, c"D3DCompile".as_ptr()));
-        for (entry, target) in [("corner", "vs_5_0"), ("luma", "ps_5_0"), ("chroma", "ps_5_0"), ("plain", "ps_5_0")] {
+        for (entry, target) in [("corner", "vs_5_0"), ("luma", "ps_5_0"), ("chroma", "ps_5_0"), ("plain", "ps_5_0"), ("edit_y", "ps_5_0"), ("edit_uv", "ps_5_0"), ("edit_back", "ps_5_0")] {
+            let source = if entry.starts_with("edit_") { &edit } else { &source };
             let (name, kind) = (CString::new(entry).unwrap(), CString::new(target).unwrap());
             let (mut code, mut errors) = (std::ptr::null_mut(), std::ptr::null_mut());
             const OPTIMIZE: u32 = 1 << 15;

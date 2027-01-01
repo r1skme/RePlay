@@ -215,20 +215,6 @@ fn missing_in(folder: &std::path::Path) -> Vec<&'static str> {
     ["avutil-60.dll", "swresample-6.dll", "avcodec-62.dll", "avformat-62.dll", "swscale-9.dll", "avfilter-11.dll"].into_iter().filter(|n| !folder.join(n).is_file()).collect()
 }
 
-#[cfg(test)]
-mod missing_tests {
-    #[test]
-    fn a_folder_without_libraries_is_noticed() {
-        assert_eq!(super::missing(), Vec::<&str>::new());
-        let empty = std::env::temp_dir().join(format!("replay-empty-{}", std::process::id()));
-        std::fs::create_dir_all(&empty).unwrap();
-        std::fs::write(empty.join("avutil-60.dll"), "").unwrap();
-        let list = super::missing_in(&empty);
-        std::fs::remove_dir_all(empty).unwrap();
-        assert_eq!((list.len(), list[0]), (5, "swresample-6.dll"));
-    }
-}
-
 unsafe fn find(dll: &str, function: &'static str) -> Result<*mut c_void> {
     const ALTERED_SEARCH_PATH: u32 = 8;
     let path = folder().join(dll);
@@ -498,5 +484,19 @@ pub(crate) fn d3d11_device(device: *mut c_void) -> Result<Shared> {
         (*((*context).hwctx as *mut D3d11Device)).device = device;
         check((a().av_hwdevice_ctx_init)(d.0), "Direct3D device")?;
         Ok(d)
+    }
+}
+
+#[cfg(test)]
+mod missing_tests {
+    #[test]
+    fn a_folder_without_libraries_is_noticed() {
+        assert_eq!(super::missing(), Vec::<&str>::new());
+        let empty = std::env::temp_dir().join(format!("replay-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(empty.join("avutil-60.dll"), "").unwrap();
+        let list = super::missing_in(&empty);
+        std::fs::remove_dir_all(empty).unwrap();
+        assert_eq!((list.len(), list[0]), (5, "swresample-6.dll"));
     }
 }

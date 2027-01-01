@@ -31,6 +31,8 @@ pub struct Wish {
     pub gop: f32,
     /// The highest bits per second, for files that must stay small. 0 for the usual limit.
     pub exact_bits: i64,
+    /// A complete export can drain reordered frames. A live replay cannot.
+    pub offline: bool,
 }
 
 impl Default for Wish {
@@ -49,6 +51,7 @@ impl Default for Wish {
             faster: 0,
             gop: 1.0,
             exact_bits: 0,
+            offline: false,
         }
     }
 }
@@ -301,6 +304,7 @@ impl VideoEncoder {
                     let intel = name.ends_with("_qsv");
                     let device = d3d11_device(device)?;
                     let frames = Shared((a().av_hwframe_ctx_alloc)(device.0));
+                    if frames.0.is_null() { return Err(Error::new("encoder frame allocation failed")); }
                     let f = &mut *((*frames.0).data as *mut AVHWFramesContext);
                     (f.format, f.sw_format, f.width, f.height) = (AV_PIX_FMT_D3D11, memory, x.width, x.height);
                     // Without a fixed size every picture is a texture of its own, which every driver can draw on.
@@ -354,9 +358,13 @@ impl VideoEncoder {
         x.rc_buffer_size = (x.rc_max_rate * if exact { 1 } else { 2 }).min(i32::MAX as i64) as i32;
         x.bit_rate = if by_rate { limit } else { 0 };
         x.max_b_frames = 0;
-        let async_depth = ((rate / 20.0) as u32).clamp(3, 16);
+        let async_depth = if w.offline { 8 } else { ((rate / 20.0) as u32).clamp(3, 16) };
         self.delay = async_depth;
-        let speed = w.speed();
+        let speed = if w.offline && !matches!(w.quality, Quality::Max | Quality::Lossless) {
+            w.speed().max(3)
+        } else {
+            w.speed()
+        };
         let name = self.name.clone();
         if name.ends_with("_nvenc") {
             self.set("preset", ["p6", "p5", "p4", "p3", "p2", "p1", "p1"][speed as usize]);
@@ -367,7 +375,7 @@ impl VideoEncoder {
             // A replay snapshot or pause can end on any packet. With reordered frames the
             // last P frame can be ahead of two B frames not yet returned by NVENC.
             // Only offline exports can always drain the encoder before cutting.
-            let b = if !self.hardware && attempt == 0 && rate <= 130.0 && self.codec != Codec::Av1 { 2 } else { 0 };
+            let b = if w.offline && attempt == 0 && rate <= 130.0 && self.codec != Codec::Av1 { 2 } else { 0 };
             x.max_b_frames = b;
             if b > 0 {
                 self.set("b_ref_mode", "middle");

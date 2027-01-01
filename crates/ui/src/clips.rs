@@ -535,7 +535,7 @@ pub fn make_small(path: &Path, title: &str, limit_mb: u32, progress: crate::link
         fade: 0.0,
         vendor: vendor(),
     };
-    replay_av::render(&r, progress).map_err(|e| e.to_string())?;
+    replay_engine::gpu::editing::render(&r, progress).map_err(|e| e.to_string())?;
     Ok(to)
 }
 

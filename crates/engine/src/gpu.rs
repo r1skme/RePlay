@@ -1,5 +1,7 @@
 //! Graphics cards, screens, and the conversion of a picture for the encoder.
 
+#[path = "editing.rs"]
+pub mod editing;
 use replay_av::Frame;
 use replay_core::ipc::Screen;
 use std::ffi::c_void;
@@ -208,7 +210,7 @@ fn white_level(monitor: HMONITOR) -> Option<f32> {
     unsafe {
         let mut level = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
         level.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, size: size_of_val(&level) as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
-        (DisplayConfigGetDeviceInfo(&mut level.header) == 0).then(|| level.SDRWhiteLevel as f32 / 1000.0 * 80.0)
+        (DisplayConfigGetDeviceInfo(&mut level.header) == 0).then_some(level.SDRWhiteLevel as f32 / 1000.0 * 80.0)
     }
 }
 
@@ -471,6 +473,11 @@ impl Converter {
             light: [look.linear as u32 as f32, hdr as u32 as f32, look.white, look.peak],
             range,
         };
+        self.bind(s, [Some(view), pointer.map(|p| p.0.shape.clone()), pointer.map(|p| p.0.flip.clone())]);
+        Ok(())
+    }
+
+    fn bind(&mut self, s: Settings, textures: [Option<ID3D11ShaderResourceView>; 3]) {
         unsafe {
             let c = &self.gpu.context;
             if s != self.sent {
@@ -485,9 +492,8 @@ impl Converter {
             c.OMSetDepthStencilState(None, 0);
             c.PSSetConstantBuffers(0, Some(&[Some(self.settings.clone())]));
             c.PSSetSamplers(0, Some(&[Some(self.smooth.clone())]));
-            c.PSSetShaderResources(0, Some(&[Some(view), pointer.map(|p| p.0.shape.clone()), pointer.map(|p| p.0.flip.clone())]));
+            c.PSSetShaderResources(0, Some(&textures));
         }
-        Ok(())
     }
 
     fn draw(&self, view: &ID3D11RenderTargetView, shader: &ID3D11PixelShader, width: u32, height: u32) {
