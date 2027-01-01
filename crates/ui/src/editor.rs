@@ -15,6 +15,7 @@ mod preview;
 mod project;
 pub use project::Relink;
 mod recovery;
+mod review;
 mod ripple;
 use ripple::Edit;
 mod waves;
@@ -103,6 +104,7 @@ pub struct Editor {
     panel: Panel,
     heights: [f32; 5],
     effects: Effects,
+    review:Option<review::Review>,
     graphics: Vec<Graphic>,
     selected_layer: usize,
     moving_layer: Option<placement::Placement>,
@@ -163,6 +165,7 @@ impl Editor {
             panel: Panel::Clip,
             heights: [0.; 5],
             effects: Effects::default(),
+            review:None,
             graphics: Vec::new(),
             selected_layer: 0,
             moving_layer: None,
@@ -272,6 +275,7 @@ impl Editor {
         self.fade = 0.;
         self.transition = 0.;
         self.effects = Effects::default();
+        self.review=None;
         self.graphics.clear();
         self.assets.clear();
         self.images.clear();
@@ -396,7 +400,7 @@ impl Editor {
         if let Some(path) = project::picked() {
             self.load(s, vec![path], false);
         }
-        if ui.enabled && !ui.is_editing() {
+        if ui.enabled && self.review.is_none() && !ui.is_editing() {
             if ui.i.ctrl_key('O') {
                 self.pick_project(s);
             }
@@ -430,6 +434,13 @@ impl Editor {
         }
         self.receive_asset(s);
         self.prepare_preview(ui, time, picture);
+        if let Some(review)=&self.review{
+            if review.for_part(&self.parts){
+                self.review_frame(ui,r,time,playing,&problem);
+                return;
+            }
+            self.review=None;
+        }
         let mut area = r;
         let side = area.take_right((r.w * 0.30).clamp(284., 352.));
         let line = area.take_bottom(196.0);

@@ -199,7 +199,8 @@ impl Editor {
                             rate: (self.infos[&p.path].rate() * p.speed).max(1.),
                         };
                         let ink = if ui.t.dark { hex(0x78C6F5) } else { hex(0x156D9E) };
-                        paint(ui, b, &format!("{:.1}×", z.power), ink, span, self.panel == Panel::Zoom && time >= from && time < to);
+                        let name=if z.disabled{tr("Выкл.", "Off").to_string()}else{format!("{:.1}×",z.power)};
+                        paint(ui, b,&name, if z.disabled {ui.t.muted}else{ink},span, self.panel == Panel::Zoom && time >= from && time < to);
                     }
                 }
                 start += p.seconds();
@@ -277,6 +278,7 @@ impl Editor {
                     let low = i.checked_sub(1).map_or(0., |k| zooms[k].to);
                     let high = zooms.get(i + 1).map_or(self.infos[&p.path].seconds, |z| z.from);
                     let original = |v: f64| (v - span.origin) * span.source_speed;
+                    zooms[i].automatic=false;
                     zooms[i].from = original(from).max(low);
                     zooms[i].to = original(to).min(high);
                 }

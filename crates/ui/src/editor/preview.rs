@@ -197,7 +197,8 @@ impl Editor {
         let part = self.parts[n].clone();
         let info = self.infos[&part.path].clone();
         let (output, _) = self.output();
-        let scene = self.effects.at(&part.path, (info.width, info.height), at, time, length(&self.parts), output, self.composition());
+        let preview=self.review.as_ref().map_or(&self.effects,review::Review::scene);
+        let scene = preview.at(&part.path, (info.width, info.height), at, time, length(&self.parts), output, self.composition());
         let mut size = ((b.w * ui.c.scale) as u32, (b.h * ui.c.scale) as u32);
         if self.frame != Frame::Same || self.effects.guides.contains_key(&part.path) {
             size.0 = size.0.max(size.1 * 2);
@@ -252,8 +253,12 @@ impl Editor {
                     self.remember();
                     let g = self.effects.guides.entry(part.path.clone()).or_insert_with(|| Guide { track: Default::default(), style: Default::default() });
                     if let Some(n) = g.style.selected(at) {
-                        g.style.zooms[n].focus = point;
-                        g.style.zooms[n].follow = false;
+                        let z=&mut g.style.zooms[n];
+                        z.follow=false;
+                        z.clicks_only=false;
+                        z.automatic=false;
+                        z.disabled=false;
+                        if ui.i.shift{z.pan_to=Some(point);}else{z.focus=point;}
                     } else {
                         g.style.insert(Zoom::new(at, point, info.seconds, g.style.power));
                     }

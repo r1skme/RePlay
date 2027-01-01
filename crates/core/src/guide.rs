@@ -258,11 +258,25 @@ pub struct Zoom {
     pub focus: [f32; 2],
     pub power: f32,
     pub follow: bool,
+    /// Hold each click location and pan to the next without tracing detours.
+    #[serde(default)]
+    pub clicks_only: bool,
+    /// Manual motion from focus to a second point within this interval.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub pan_to: Option<[f32;2]>,
+    #[serde(default)]
+    pub disabled: bool,
+    /// Edited and manually placed zooms survive a fresh round of suggestions.
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default="normal_ramp")]
+    pub ramp:f32,
 }
 
+fn normal_ramp()->f32{0.36}
 impl Zoom {
     pub fn new(time: f64, focus: [f32; 2], duration: f64, power: f32) -> Self {
-        Self { from: (time - 0.42).max(0.), to: (time + 1.65).min(duration), focus, power: power.clamp(1., 4.), follow: false }
+        Self { from: (time - 0.42).max(0.), to: (time + 1.65).min(duration), focus, power: power.clamp(1., 4.), follow: false,clicks_only:false,pan_to:None,disabled:false,automatic:false,ramp:normal_ramp() }
     }
 
     pub fn contains(self, time: f64) -> bool {
@@ -271,8 +285,37 @@ impl Zoom {
 
     /// Smooth approach and return with zero velocity at the endpoints.
     fn strength(self, t: f64) -> f32 {
-        let k = ((t - self.from) / 0.36).min((self.to - t) / 0.44);
+        let (rise,fall)=self.ramps();
+        let k = ((t - self.from) / rise).min((self.to - t) / fall);
         ease(k as f32)
+    }
+
+    fn ramps(self)->(f64,f64) {
+        let span=(self.to-self.from).max(0.001);
+        let rise=(self.ramp as f64).clamp(0.08,1.2).min(span*0.40);
+        (rise,(rise*11./9.).min(span*0.45))
+    }
+    fn manual(self,t:f64)->[f32;2] {
+        let Some(to)=self.pan_to else{return self.focus};
+        let (rise,fall)=self.ramps();
+        let start=self.from+rise*0.65;
+        let span=(self.to-fall*0.65-start).max(0.0001);
+        mix(self.focus,to,ease(((t-start)/span) as f32))
+    }
+    fn click_focus(self,track:&Track,t:f64)->[f32;2]{
+        let clicks=track.clicks();
+        let index=clicks.partition_point(|c|c.time<=t);
+        let left=index.checked_sub(1).and_then(|n|clicks.get(n)).filter(|c|self.contains(c.time));
+        let right=clicks.get(index).filter(|c|self.contains(c.time));
+        match (left,right){
+            (Some(a),Some(b))=>{
+                let span=(b.time-a.time).min(self.ramp.clamp(0.20,0.72) as f64*1.28).max(0.0001);
+                mix(a.at,b.at,ease((1.-(b.time-t)/span) as f32))
+            }
+            (Some(a),None)=>a.at,
+            (None,Some(b))=>b.at,
+            _=>self.focus
+        }
     }
 }
 
@@ -359,28 +402,44 @@ impl Style {
     /// Merge adjacent clicks into one camera motion. Avoid an endless closeup
     /// during repeated clicks and retain a little context at each end.
     pub fn suggest(&mut self, track: &Track, seconds: f64) {
-        let mut list = Vec::<Zoom>::new();
-        for click in track.clicks().iter().filter(|c| c.time <= seconds) {
-            let mut next = Zoom::new(click.time, click.at, seconds, self.power);
-            next.follow = true;
-            if let Some(last) = list.last_mut() {
-                if next.from < last.to + 0.18 {
-                    if next.to - last.from <= 9. {
-                        last.to = next.to;
-                        continue;
+        let proposals=self.proposals(track,0.,seconds);
+        self.accept(0.,seconds,proposals);
+    }
+
+    /// Only propose zooms in the selected source span. A suggested motion
+    /// is clipped around any hand-placed intervals instead of replacing them.
+    pub fn proposals(&self,track:&Track,from:f64,to:f64)->Vec<Zoom>{
+        if !from.is_finite() || !to.is_finite() || to<=from {return vec![]}
+        let locked:Vec<_>=self.zooms.iter().filter(|z|!z.automatic || z.from<from || z.to>to).collect();
+        let mut list=Vec::<Zoom>::new();
+        let clicks=track.clicks();
+        let begin=clicks.partition_point(|c|c.time<from);
+        for click in clicks[begin..].iter().take_while(|c|c.time<to) {
+            let next=locked.partition_point(|z|z.to<=click.time);
+            if locked.get(next).is_some_and(|z|z.from<=click.time){continue}
+            let low=next.checked_sub(1).map_or(from,|n|locked[n].to.max(from));
+            let high=locked.get(next).map_or(to,|z|z.from.min(to));
+            let mut z=Zoom::new(click.time,click.at,high,self.power);
+            z.from=z.from.max(low);
+            z.follow=true;
+            z.automatic=true;
+            if let Some(prev)=list.last_mut()
+                && prev.from>=low && z.from<prev.to+0.18 {
+                    if z.to-prev.from<=9. {
+                        prev.to=z.to;
+                        continue
                     }
-                    next.from = last.to + 0.25;
-                }
-                if next.to - next.from < 0.65 {
-                    continue;
-                }
+                    z.from=prev.to+0.25;
             }
-            list.push(next);
-            if list.len() == 8192 {
-                break;
-            }
+            if z.to-z.from<0.30 || z.from>click.time || list.len()+locked.len()>=8192 {continue}
+            list.push(z);
         }
-        self.zooms = list;
+        list
+    }
+    pub fn accept(&mut self,from:f64,to:f64,selected:impl IntoIterator<Item=Zoom>){
+        self.zooms.retain(|z|!z.automatic || z.from<from || z.to>to);
+        self.zooms.extend(selected);
+        self.zooms.sort_by(|a,b|a.from.total_cmp(&b.from));
     }
 
     pub fn selected(&self, t: f64) -> Option<usize> {
@@ -423,25 +482,31 @@ impl Style {
                 view.pulse = Some(Pulse { at: click.at, age, right: click.right });
             }
         }
-        if let Some(n) = self.selected(time) {
+        if let Some(n) = self.selected(time).filter(|&n|!self.zooms[n].disabled) {
             let z = self.zooms[n];
             let k = z.strength(time);
             let extent = 1. / (1. + (z.power.clamp(1., 4.) - 1.) * k);
-            let mut focus = z.focus;
-            if !z.follow
+            let mut focus = if z.clicks_only {z.click_focus(track,time)}else{z.manual(time)};
+            if (!z.follow || z.clicks_only)
                 && let Some(frame) = view.framing
             {
                 view.framing = Some(mix(frame, focus, k));
             }
-            if z.follow {
+            if z.follow && !z.clicks_only {
                 // Start moving before the click. A soft dead zone keeps
                 // small movements over menus and buttons from shaking text.
-                let t = (time + 0.065).max(z.from + 0.36).min(z.to);
+                let t = (time + 0.065).max(z.from + z.ramps().0).min(z.to);
                 let follow = track.filtered(t, 0.36, focus);
                 for axis in 0..2 {
                     let d = follow[axis] - focus[axis];
                     let amount = ease((d.abs() / extent - 0.08) / 0.23);
                     focus[axis] += d * amount;
+                    // Even when the pointer changes direction just before
+                    // a click, keep the actual hot spot within the frame.
+                    if let Some(p)=pointer{
+                        let room=extent*0.405;
+                        focus[axis]=focus[axis].clamp(p[axis]-room,p[axis]+room);
+                    }
                 }
             }
             let offset = |p: f32| (p - extent * 0.5).clamp(0., 1. - extent);
@@ -454,6 +519,62 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proposals_respect_trims_manual_zooms_and_short_intervals(){
+        let track=mouse();
+        let mut style=Style::default();
+        let mut manual=Zoom::new(1.5,[0.5,0.5],7.,2.);
+        manual.from=1.3;
+        manual.to=1.9;
+        style.insert(manual);
+        let edits=style.proposals(&track,0.68,5.9);
+        assert_eq!(edits.len(),2);
+        assert_eq!(edits[0].to,1.3);
+        assert_eq!(edits[0].from,0.68);
+        assert_eq!(edits[1].to,5.9);
+        style.accept(0.68,5.9,edits);
+        assert_eq!(style.zooms[1],manual);
+        assert!(style.zooms[0].strength(1.)>0.99);
+        let old=style.clone();
+        style.accept(0.68,5.9,style.proposals(&track,0.68,5.9));
+        assert_eq!(old,style);
+        style.zooms[0].disabled=true;
+        assert_eq!(style.view(&track,1.).rect,WHOLE);
+        let legacy: Zoom=serde_json::from_str(r#"{"from":0.8,"to":1.5,"power":1.6,"focus":[0.4,0.7],"follow":false}"#).unwrap();
+        assert!(!legacy.disabled && !legacy.automatic);
+        assert_eq!(legacy.ramp,0.36);
+    }
+
+    #[test]
+    fn a_camera_can_wait_for_clicks_or_track_the_pointer_at_either_edge(){
+        let mut track=Track::default();
+        for (ms,x,b) in [(0,0.03,0),(1100,0.03,LEFT),(1160,0.12,0),(1500,0.88,0),(1600,0.2,0),(1910,0.2,0),(1950,0.98,RIGHT),(2100,0.9,0)]{
+            track.add(ms,Point::at(x,0.5,b)).unwrap();
+        }
+        let mut style=Style{power:4.,..Default::default()};
+        style.suggest(&track,4.);
+        assert_eq!(style.zooms.len(),1);
+        for n in 0..4000{
+            let v=style.view(&track,n as f64/1000.);
+            let [x,y]=transform(v.rect,v.pointer.unwrap());
+            assert!((0.0..=1.).contains(&x) && (0.0..=1.).contains(&y));
+        }
+        style.zooms[0].clicks_only=true;
+        assert_eq!(style.view(&track,1.4).rect[0],0.);
+        assert_eq!(style.view(&track,1.95).rect[0],0.75);
+        let mut prev=0.;
+        for n in 0..500{
+            let x=style.view(&track,1.45+n as f64/1000.).rect[0];
+            assert!(x>=prev && x-prev<0.01);
+            prev=x;
+        }
+        let mut z=Zoom::new(1.,[0.05,0.3],3.,2.);
+        z.pan_to=Some([0.95,0.7]);
+        assert_eq!(z.manual(z.from),z.focus);
+        assert!((z.manual((z.to+z.from)/2.)[0]-0.5).abs()<0.06);
+        assert!((z.manual(z.to)[0]-0.95).abs()<0.0001);
+    }
 
     fn mouse() -> Track {
         let mut m = Track::default();

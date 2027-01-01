@@ -474,6 +474,10 @@ impl Snapshot {
                     return Err(invalid());
                 }
                 z.power = z.power.clamp(1., 4.);
+                z.ramp=z.ramp.clamp(0.08,1.2);
+                if let Some(pan)=&mut z.pan_to{
+                    for axis in pan{*axis=axis.clamp(0.,1.);}
+                }
                 for p in &mut z.focus {
                     *p = p.clamp(0., 1.);
                 }

@@ -972,3 +972,58 @@ fn games_are_opt_in_and_keep_control_keys_out_of_the_recorder_preview(){
     let after=stage.read().unwrap().2;
     assert!(before==after,"Changing values of the same length must not change the displayed pixels");
 }
+
+#[test]
+fn camera_review_is_optional_and_applies_only_chosen_zooms(){
+    use replay_core::guide::{LEFT,Point,Writer};
+    let p=clips("camera-proposals");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    let clip=m.s.library.list()[0].path.clone();
+    let mut track=Writer::default();
+    for n in 0..360{
+        let x=0.2+0.6*n as f32/360.;
+        let down=if matches!(n,45..=49|77..=81|158..=160|284..=287){LEFT}else{0};
+        track.push(&clip,n*1_000_000/30,Some(Point::at(x,0.55,down)));
+    }
+    track.finish(clip.metadata().unwrap().len()).unwrap();
+    m.s.go=Some(replay_ui::app::Go::Edit(vec![clip.clone()]));
+    stage.frame(&mut m);
+    ready(&mut stage,&mut m);
+    stage.click(&mut m,999.,423.);
+    until(&mut stage,&mut m,"first proposal",|m|(m.editor.time()-1.5).abs()<0.08);
+    stage.key(&mut m,VK_RIGHT,false);
+    until(&mut stage,&mut m,"second proposal",|m|(m.editor.time()-5.266).abs()<0.1);
+    stage.key(&mut m,VK_ESCAPE,false);
+    until(&mut stage,&mut m,"return to unchanged cut",|m|m.editor.time()<0.05);
+    stage.key(&mut m,VK_S,true);
+    let project=std::fs::read_dir(clip.parent().unwrap()).unwrap().flatten().map(|e|e.path()).find(|p|p.to_string_lossy().ends_with(".replay.json")).unwrap();
+    let zooms=||{
+        let value:serde_json::Value=serde_json::from_slice(&std::fs::read(&project).unwrap()).unwrap();
+        value["montage"]["styles"].as_object().unwrap().values().next().unwrap()["zooms"].as_array().unwrap().clone()
+    };
+    assert!(zooms().is_empty());
+    stage.click(&mut m,999.,423.);
+    until(&mut stage,&mut m,"preview again",|m|m.editor.time()>1.);
+    stage.click(&mut m,778.,303.);
+    stage.click(&mut m,989.,146.);
+    settle(&mut stage,&mut m);
+    keep(&stage,"camera-review");
+    stage.click(&mut m,965.,689.);
+    stage.key(&mut m,VK_S,true);
+    let plan=zooms();
+    assert_eq!(plan.len(),2);
+    assert!(plan.iter().all(|z|z["automatic"]==true && z["clicks_only"]==true));
+    assert!(plan[1]["from"].as_f64().unwrap()>8.);
+    stage.input.shift=true;
+    stage.click(&mut m,600.,301.);
+    stage.input.shift=false;
+    stage.key(&mut m,VK_S,true);
+    let changed=zooms();
+    assert!(changed[0]["pan_to"].is_array() && changed[0]["automatic"]==false);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert_eq!(zooms(),plan);
+    stage.key(&mut m,VK_Z,true);
+    stage.key(&mut m,VK_S,true);
+    assert!(zooms().is_empty());
+}

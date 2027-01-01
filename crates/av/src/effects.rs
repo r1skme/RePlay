@@ -233,7 +233,7 @@ impl Effects {
             && self.fade == 0.
             && self.joins.empty()
             && self.layers.is_empty()
-            && self.guides.values().all(|g| g.style.zooms.is_empty() && (g.track.is_empty() || (!g.style.show && !g.style.rings)))
+            && self.guides.values().all(|g| g.style.zooms.iter().all(|z|z.disabled) && (g.track.is_empty() || (!g.style.show && !g.style.rings)))
     }
 
     pub fn at(&self, path: &Path, input: (u32, u32), at: f64, t: f64, total: f64, output: (u32, u32), shape: Shape) -> Scene {

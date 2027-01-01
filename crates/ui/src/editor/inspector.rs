@@ -412,6 +412,7 @@ impl Editor {
         let g = self.effects.guides.entry(part.path.clone()).or_insert_with(|| Guide { track: Default::default(), style: Default::default() });
         let style = &mut g.style;
         let clicks = g.track.clicks();
+        let hits=clicks.partition_point(|c|c.time<part.to)-clicks.partition_point(|c|c.time<part.from);
         if !g.track.is_empty() {
             c.label(ui, tr("Курсор в видео", "Recorded pointer"));
             c.toggle(ui, "use pointer", tr("Показать курсор", "Show pointer"), &mut style.show);
@@ -422,22 +423,34 @@ impl Editor {
             }
             c.gap(ui);
         }
-        c.label(ui, tr("Приближения", "Zooms"));
-        if !clicks.is_empty() {
-            let button = if style.zooms.is_empty() {
-                tr("Создать по кликам", "Suggest from clicks")
-            } else {
-                tr("Пересобрать по кликам", "Rebuild from clicks")
-            };
-            let label = format!("{button}  ·  {}", clicks.len());
-            if ui.button(id("suggest zooms", 0), c.row(36.), &label, Some('\u{E945}'), Kind::Plain) {
-                style.suggest(&g.track, seconds);
-                if let Some(z) = style.zooms.iter().find(|z| z.to > part.from && z.from < part.to) {
-                    self.player.seek(global((z.from + 0.43).min(z.to)));
+        if hits>0 {
+            let mut heading=c.row(24.);
+            let name=format!("{} · {hits}",tr("Кликов","Clicks"));
+            ui.c.text(heading.take_right(96.),&name,Style::Small,ui.t.muted,Align::Right);
+            ui.text(heading,tr("Приближения","Zooms"),Style::Strong,ui.t.text);
+            let mut choices=c.row(36.);
+            let view=choices.take_right((choices.w*0.43).min(123.));
+            choices.take_right(6.);
+            let new=style.zooms.iter().all(|z|z.from>=part.to || z.to<=part.from);
+            let text=if new{tr("Добавить все","Add all")}else{tr("Пересобрать","Regenerate")};
+            let add=ui.button(id("suggest zooms", 0), choices, text, Some('\u{E945}'), Kind::Plain);
+            let preview=ui.button(id("review zooms",0),view,tr("Просмотр","Preview"),Some('\u{e890}'),Kind::Plain);
+            if preview || (add && !new){
+                self.review_zooms(n,time);
+                ui.s.again=true;
+                return
+            }
+            if add {
+                let proposed=style.proposals(&g.track,part.from,part.to);
+                if let Some(z)=proposed.first(){
+                    self.player.seek(global((z.from+0.42).min((z.from+z.to)*0.5)));
+                    style.accept(part.from,part.to,proposed);
+                }else{
+                    self.warning=Some(tr("Фрагмент слишком короткий для приближения","Clip too short for zoom").into());
                 }
             }
-            c.y += 8.;
-        }
+            c.y+=8.;
+        }else{c.label(ui,tr("Приближения","Zooms"));}
         let mut row = c.row(34.);
         if !style.zooms.is_empty() {
             if ui.icon_button(id("zoom clear", 0), row.take_right(34.), '\u{E74D}', tr("Снять все приближения", "Clear zooms")) {
@@ -461,13 +474,19 @@ impl Editor {
             style.power = (power * 10.).round() / 10.;
             if let Some(i) = selected {
                 style.zooms[i].power = style.power;
+                style.zooms[i].automatic=false;
             }
         }
         if let Some(i) = selected {
             let next = style.zooms.get(i + 1).map_or(seconds, |z| z.from);
             let z = &mut style.zooms[i];
-            if !g.track.is_empty() {
-                c.toggle(ui, "follow", tr("Следовать за мышью", "Follow pointer"), &mut z.follow);
+            let before=*z;
+            if !g.track.is_empty(){
+                let mut mode=if z.clicks_only {1}else if z.follow{0}else{2};
+                c.pick(ui,"camera follow",tr("Центр","Focus"),&[(0,tr("За курсором","Follow pointer")),(1,tr("По кликам","Clicks only")),(2,tr("Вручную","Manual"))],&mut mode);
+                z.clicks_only=mode==1;
+                z.follow=mode<2;
+                if z.follow{z.pan_to=None;}
             }
             let mut duration = z.to - z.from;
             let max = (next - z.from).min(12.);
@@ -477,6 +496,16 @@ impl Editor {
                 duration = ((f * 10.).round() / 10.) as f64;
                 z.to = (z.from + duration).min(next);
             }
+            let ramp=format!("{} {}",decimal(z.ramp),tr("с","s"));
+            if c.slide(ui,id("zoom ramp",i),tr("Время входа","Ease in"),&ramp,&mut z.ramp,0.08,1.2){
+                z.ramp=(z.ramp*100.).round()/100.;
+            }
+            let mut on=!z.disabled;
+            if c.toggle(ui,"zoom active",tr("Применять приближение","Enable zoom"),&mut on){z.disabled = !on;}
+            if !z.follow && z.pan_to.is_some() && ui.button(id("remove pan",i),c.row(32.),tr("Убрать движение камеры","Remove camera motion"),None,Kind::Plain){
+                z.pan_to=None;
+            }
+            if before!=*z{z.automatic=false;}
             if ui.button(id("zoom remove", i), c.row(33.), tr("Убрать это приближение", "Remove this zoom"), None, Kind::Ghost) {
                 style.zooms.remove(i);
             }
@@ -484,8 +513,8 @@ impl Editor {
         c.note(
             ui,
             tr(
-                "На паузе нажмите на кадр, чтобы задать центр. Полосы под клипом показывают приближения.",
-                "Pause and click the picture to set the focus. The bars below the clip mark zooms.",
+                "На паузе нажмите на кадр, чтобы задать центр. Shift + щелчок задаёт конечную точку движения.",
+                "Pause and click the picture to set the focus. Shift + click sets a second point for a smooth pan.",
             ),
         );
         if g.track.is_empty() {
