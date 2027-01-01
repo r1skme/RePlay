@@ -21,6 +21,10 @@ float4 corner(uint n : SV_VertexID) : SV_Position {
 }
 
 float3 raw(float2 p, bool exact) {
+    // Bilinear taps near a window/region edge must never mix in pixels
+    // outside the selected area, even when enlargement is requested.
+    if (any(source.zw != whole.xy))
+        p = clamp(p, source.xy + 0.5, source.xy + source.zw - 0.5);
     float2 at = p / whole.xy;
     if (whole.z == 1) at = float2(at.y, 1 - at.x);
     else if (whole.z == 2) at = 1 - at;

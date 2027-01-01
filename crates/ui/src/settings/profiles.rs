@@ -30,7 +30,11 @@ impl Settings {
             let label = tr("Вернуть прежние", "Undo preset");
             let width = f.ui.button_width(label, None);
             if f.ui.button(id("undo recording profile", 0), rect(f.x + f.w - width, y - 45., width, 32.), label, None, Kind::Ghost) {
-                *video = self.previous_profile.take().unwrap();
+                let old=self.previous_profile.take().unwrap();
+                // Undo only the fields a preset can change. In particular,
+                // never undo a later change of capture source.
+                (video.fps,video.quality,video.size,video.guide,video.cursor,video.constant)=
+                    (old.fps,old.quality,old.size,old.guide,old.cursor,old.constant);
                 f.ui.s.again = true;
             }
         }

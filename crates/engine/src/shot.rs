@@ -28,7 +28,7 @@ pub fn take(wanted: Wanted, cursor: bool) -> Result<Shot> {
         // A window-only shot must never fall back to the surrounding desktop.
         match wanted {
             Wanted::Screen(_) => by_gdi(wanted),
-            Wanted::Window(_) => Err(e),
+            Wanted::Window(_)|Wanted::Region(..) => Err(e),
         }
     })
 }

@@ -6,6 +6,7 @@ use crate::editor::Editor;
 use crate::home;
 use crate::library::{Clip, Library, Thumbs};
 mod activity;
+mod source;
 use crate::link::{Jobs, Link};
 use crate::settings::{self, Settings};
 use crate::ui::*;
@@ -45,6 +46,7 @@ pub enum Dialog {
     Rename { clip: Box<Clip>, name: String },
     Welcome,
     CloseJobs,
+    Source{next:config::Target, saving:Option<i64>, error:Option<String>},
     Queue { note: Option<(String, bool)> },
     Project { next: Option<(Vec<PathBuf>, bool)>, why: String },
     DiscardSettings(String),
@@ -94,13 +96,18 @@ impl Shared {
 
     /// Does something slow on another thread, and the rest here when it is done.
     pub fn aside<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Shared, T) + Send + 'static) {
+        let _=self.try_aside(work,then);
+    }
+
+    fn try_aside<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(&mut Shared, T) + Send + 'static)->std::io::Result<()> {
         let (later, waker) = (self.later.clone(), self.waker);
-        let _ = std::thread::Builder::new().name("aside".into()).spawn(move || {
+        std::thread::Builder::new().name("aside".into()).spawn(move || {
             let _com = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED) };
             let result = work();
             later.lock().unwrap().push(Box::new(move |s| then(s, result)));
             waker.wake();
-        });
+        })?;
+        Ok(())
     }
 
     pub fn key_of(&self, a: config::Action) -> String {
@@ -193,6 +200,13 @@ impl Main {
 
     /// Changes count as soon as the mouse lets go. There is no button for saving.
     fn save_settings(&mut self, ui: &mut Ui) {
+        // A Stage has no native window. Synthetic interactions must never
+        // replace the signed-in user's settings, even without REPLAY_HOME.
+        if self.s.waker.handle().is_invalid() {
+            i18n::set(self.s.c.lang);
+            self.saved=self.s.c.clone();
+            return;
+        }
         if self.s.c == self.saved {
             self.changed = None;
             return;
@@ -202,7 +216,7 @@ impl Main {
             return;
         }
         let since = *self.changed.get_or_insert_with(Instant::now);
-        if ui.i.down || ui.is_editing() || since.elapsed().as_millis() < 250 {
+        if self.s.c.video.target==self.saved.video.target && (ui.i.down || ui.is_editing() || since.elapsed().as_millis() < 250) {
             ui.s.later = Some(ui.s.later.unwrap_or(260).min(260));
             return;
         }
@@ -347,6 +361,7 @@ impl Main {
             Dialog::Rename { .. } => (440.0, 172.0),
             Dialog::Welcome => (540.0, 372.0),
             Dialog::CloseJobs => (584., 201.),
+            Dialog::Source{..}=>(592.,218.),
             Dialog::Queue { note } => (552., activity::height(ui, &self.s, note)),
             Dialog::Project { .. } => (576., 225.),
             Dialog::DiscardSettings(_) => (500., 197.),
@@ -427,6 +442,9 @@ impl Main {
                     }
                     keep = false;
                 }
+            }
+            Dialog::Source{next,saving,error}=>{
+                keep=keep && self.s.source_dialog(ui,inner,line,next,saving,error);
             }
             Dialog::CloseJobs => {
                 ui.text(rect(inner.x, inner.y, inner.w, 28.), tr("Завершить работу в фоне?", "Finish in the background?"), Style::Heading, t.text);
@@ -542,7 +560,7 @@ impl App for Main {
         if !self.editor.protect(&mut self.s, None) {
             return false;
         }
-        if self.s.c != self.saved && !self.discard_settings {
+        if self.s.c != self.saved && !self.discard_settings && !self.s.waker.handle().is_invalid() {
             self.s.c.repair();
             if let Err(e) = self.s.c.save() {
                 self.s.dialog = Some(Dialog::DiscardSettings(e.to_string().chars().take(140).collect()));

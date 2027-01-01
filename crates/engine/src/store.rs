@@ -37,6 +37,8 @@ pub enum Msg {
     Packet(Owned),
     /// None when there is no replay. What was kept goes away.
     Ring(Option<Settings>),
+    /// Explicit source changes form a privacy boundary for future saves.
+    SourceChanged,
     Save(Save),
     Record(Record),
     StopRecord,
@@ -47,6 +49,7 @@ pub enum Msg {
 }
 
 pub struct Save {
+    pub ticket: Option<i64>,
     pub seconds: Option<f64>,
     /// The moment of the key press. Waits until the video is there.
     pub at: i64,
@@ -67,6 +70,7 @@ pub struct Record {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Recoverable(f64),
+    Checkpoint(i64,Option<String>),
     Saved { path: PathBuf, seconds: f64, bytes: u64 },
     Recorded { path: PathBuf, seconds: f64, bytes: u64 },
     Shot { path: Option<PathBuf>, copied: bool },
@@ -134,6 +138,7 @@ struct Keeper<E> {
 }
 
 struct Job {
+    ticket: Option<i64>,
     snapshots: Vec<Snapshot>,
     markers: Vec<(i64, i64, String)>,
     title: String,
@@ -190,6 +195,18 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
 
     fn take(&mut self, m: Msg) {
         match m {
+            Msg::SourceChanged=>{
+                // Complete earlier hotkeys before dropping references to the
+                // previous target. Existing saved clips are never modified.
+                for s in std::mem::take(&mut self.waiting){self.save(s);}
+                self.markers.clear();
+                self.stats.markers.store(0,Ordering::Relaxed);
+                self.ring=None;
+                self.format=None;
+                self.early.clear();
+                self.newest=0;
+                self.count();
+            }
             Msg::Start => {
                 self.format = None;
                 self.early.clear();
@@ -261,7 +278,7 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
                 let found = replay_core::ring::leftovers(&folder);
                 for s in found {
                     let title = if s.format.game.is_empty() { tr("Восстановлено", "Recovered").to_string() } else { format!("{} ({})", s.format.game, tr("восстановлено", "recovered")) };
-                    self.hand_over(Job { snapshots: vec![s], markers: Vec::new(), title, output: output.clone(), audio: audio.clone() });
+                    self.hand_over(Job { ticket:None, snapshots: vec![s], markers: Vec::new(), title, output: output.clone(), audio: audio.clone() });
                 }
             }
             Msg::Quit => {}
@@ -342,10 +359,16 @@ impl<E: Fn(Event) + Send + Clone + 'static> Keeper<E> {
         match taken {
             Some(Ok(snapshots)) if !snapshots.is_empty() => {
                 let markers = self.markers.iter().map(|m| (m.1, m.2, m.3.clone())).collect();
-                self.hand_over(Job { snapshots, markers, title: s.title, output: s.output, audio: s.audio });
+                self.hand_over(Job { ticket:s.ticket,snapshots, markers, title: s.title, output: s.output, audio: s.audio });
             }
-            Some(Err(e)) => (self.events)(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"), why: e.to_string() }),
-            _ => (self.events)(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"), why: tr("Записи ещё нет", "There is nothing recorded yet").into() }),
+            other => {
+                let why=match other {
+                    Some(Err(e))=>e.to_string(),
+                    _=>tr("Записи ещё нет", "There is nothing recorded yet").into(),
+                };
+                if let Some(ticket)=s.ticket{(self.events)(Event::Checkpoint(ticket,Some(why.clone())));}
+                (self.events)(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"),why });
+            }
         }
     }
 
@@ -386,6 +409,7 @@ fn folder_of(output: &Output, title: &str) -> PathBuf {
 }
 
 fn save_job<E: Fn(Event)>(job: Job, events: &E) {
+    let mut error=None;
     for s in &job.snapshots {
         match write_snapshot(s, &job) {
             Ok((path, seconds, bytes)) => {
@@ -393,12 +417,14 @@ fn save_job<E: Fn(Event)>(job: Job, events: &E) {
                 events(Event::Saved { path, seconds, bytes });
             }
             Err(e) => {
+                error.get_or_insert_with(||e.to_string());
                 log!("Saving failed: {e}");
                 if s.is_recovery(){events(Event::Recoverable(s.seconds()));}
                 events(Event::Failed { what: tr("Повтор не сохранён", "Replay not saved"), why: e.to_string() });
             }
         }
     }
+    if let Some(ticket)=job.ticket {events(Event::Checkpoint(ticket,error));}
 }
 
 fn write_snapshot(s: &Snapshot, job: &Job) -> std::io::Result<(PathBuf, f64, u64)> {
@@ -699,7 +725,7 @@ mod tests{
         output.folder=root.join("occupied");
         std::fs::write(&output.folder,"occupied").unwrap();
         assert_eq!(leftovers_seconds(&recovered),15.);
-        let job=Job{snapshots:leftovers(&recovered),markers:vec![],title:"Demo".into(),output:output.clone(),audio:Audio::default()};
+        let job=Job{ticket:None,snapshots:leftovers(&recovered),markers:vec![],title:"Demo".into(),output:output.clone(),audio:Audio::default()};
         let errors=Mutex::new(Vec::new());
         save_job(job,&|e|errors.lock().unwrap().push(e));
         let observed=errors.into_inner().unwrap();

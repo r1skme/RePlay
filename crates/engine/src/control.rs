@@ -122,6 +122,7 @@ pub struct Control {
     busy_keys: Vec<Action>,
     integrations: Vec<(String, String)>,
     clips: u32,
+    checkpoint:Option<(i64,Option<String>)>,
     recoverable: f64,
     alert_until: i64,
     usage: (i64, i64, f32),
@@ -176,6 +177,7 @@ impl Control {
             busy_keys: Vec::new(),
             integrations: Vec::new(),
             clips: 0,
+            checkpoint:None,
             recoverable:0.,
             alert_until: 0,
             usage: (0, 0, 0.0),
@@ -336,21 +338,45 @@ impl Control {
         }
     }
 
+    /// Explicit windows and areas are fail-closed. Neither device changes
+    /// nor a stale HWND may silently select the whole desktop.
+    fn fixed_source(&mut self, allow_minimized:bool)->Result<Option<Wanted>,&'static str>{
+        let _pixels=gpu::physical_pixels();
+        match &self.c.video.target{
+            Target::Auto=>Ok(None),
+            Target::Game=>self.game.as_ref().map(|g|Some(Wanted::Window(g.window)))
+                .ok_or_else(||tr("Игра не найдена. Выбран режим «Только игра».","No game found in Game only mode.")),
+            Target::Screen(id)=>self.display.get(id).map(Some).ok_or_else(disconnected),
+            Target::Region{screen,crop}=>{
+                let m=self.display.get(screen).ok_or_else(disconnected)?.monitor();
+                let (r,_,_)=gpu::info(m).ok_or_else(disconnected)?;
+                if !crop.valid_for(((r.right-r.left) as u32,(r.bottom-r.top) as u32)){
+                    return Err(tr("Размер экрана изменился. Выберите область заново.","Display size changed. Select the area again."));
+                }
+                Ok(Some(Wanted::Region(m,*crop)))
+            }
+            Target::Window(id)=>{
+                let window=crate::capture::window::resolve(*id).ok_or_else(||tr("Выбранное окно закрыто","Selected window closed"))?;
+                if !allow_minimized && !crate::capture::window::selectable(window) {
+                    return Err(tr("Разверните выбранное окно","Restore the selected window"));
+                }
+                Ok(Some(Wanted::Window(window)))
+            }
+        }
+    }
+
     /// What should be filmed right now, if anything.
     fn wanted(&mut self) -> Option<Wanted> {
         self.unavailable="";
         let on = self.recording || (self.replay && (self.c.replay.run != Run::InGame || self.game.is_some()));
-        if self.asleep || !on {
-            return None;
-        }
-        match &self.c.video.target {
-            Target::Game => self.game.as_ref().map(|g| Wanted::Window(g.window)),
-            Target::Screen(id) => {
-                let monitor=self.display.get(id);
-                if monitor.is_none() { self.unavailable = disconnected(); }
-                monitor
+        if self.asleep || !on {return None;}
+        match self.fixed_source(self.session.is_some()){
+            Ok(Some(t))=>Some(t),
+            Err(why)=>{
+                if self.c.video.target!=Target::Game{self.unavailable=why;}
+                None
             }
-            Target::Auto => {
+            Ok(None)=>{
                 let current = self.session.as_ref().map(|s| s.wanted.monitor()).filter(|m| gpu::info(*m).is_some());
                 let game = self.game.as_ref().filter(|g| g.is_in_front()).map(|g| Wanted::Window(g.window).monitor());
                 Some(Wanted::Screen(game.or(current).unwrap_or_else(gpu::main_monitor)))
@@ -368,6 +394,15 @@ impl Control {
             && Some(s.wanted) != wanted
         {
             self.end_session();
+        }
+        // A closed window will never refer to a new instance. Finalize
+        // the existing file instead of continuing to report a running take.
+        if self.recording && !self.asleep && wanted.is_none() && matches!(self.c.video.target,Target::Window(_)|Target::Region{..}) {
+            self.recording=false;
+            self.paused=false;
+            self.store(Msg::StopRecord);
+            self.notice(Mark::Stopped,tr("Источник недоступен","Source unavailable"),self.unavailable,None);
+            self.apply_pending();
         }
         if let Some(w) = wanted
             && self.session.is_none()
@@ -388,7 +423,7 @@ impl Control {
             let h = self.highlight.take().unwrap();
             let seconds = (t - h.from) as f64 / SECOND as f64;
             let title = format!("{} - {}", self.title(), h.text);
-            self.save(Some(seconds), title);
+            self.save(Some(seconds), title,None);
         }
         let reactions = self.live.reactions.load(Relaxed);
         if reactions != std::mem::replace(&mut self.reactions, reactions) && self.c.integrations.reactions {
@@ -410,9 +445,13 @@ impl Control {
     fn bits(&self) -> i64 {
         let video = match &self.session {
             Some(s) => s.about.bits,
-            None => match gpu::info(gpu::main_monitor()) {
+            None => match &self.c.video.target {
+                Target::Region{crop,..} if crop.valid_for(crop.display)=>crate::session::preview(&self.c,(crop.area.2,crop.area.3)).1,
+                Target::Window(id)=>crate::capture::window::size(*id).map_or(30_000_000,|size|crate::session::preview(&self.c,size).1),
+                _=>match gpu::info(gpu::main_monitor()) {
                 Some((r,_,_)) => crate::session::preview(&self.c, ((r.right-r.left) as u32,(r.bottom-r.top) as u32)).1,
                 None => 30_000_000,
+                },
             },
         };
         video + sound::titles(&self.c.audio).len() as i64 * self.c.audio.kbps as i64 * 1000
@@ -519,6 +558,11 @@ impl Control {
     }
 
     fn title(&self) -> String {
+        match self.c.video.target{
+            Target::Region{..}=>return tr("Область","Region").into(),
+            Target::Window(_)=>return tr("Окно","Window").into(),
+            _=>{}
+        }
         if let Some(g) = &self.game {
             return g.name.clone();
         }
@@ -528,13 +572,13 @@ impl Control {
         }
     }
 
-    fn save(&mut self, seconds: Option<f64>, title: String) {
+    fn save(&mut self, seconds: Option<f64>, title: String,ticket:Option<i64>) {
         let mut output = self.c.output.clone();
         // The folder is that of the game, whatever this one clip is called.
         if std::mem::take(&mut output.by_game) {
             output.folder = output.folder.join(files::clean(&self.title()));
         }
-        self.store(Msg::Save(Save { seconds: Some(seconds.unwrap_or(self.c.replay.seconds as f64)), at: now(), title, output, audio: self.c.audio.clone() }));
+        self.store(Msg::Save(Save { ticket,seconds: Some(seconds.unwrap_or(self.c.replay.seconds as f64)), at: now(), title, output, audio: self.c.audio.clone() }));
     }
 
     fn command(&mut self, c: Command) -> Answer {
@@ -551,7 +595,15 @@ impl Control {
                 }
                 self.tone(Tone::Save);
                 let title = title.map_or_else(|| self.title(), |t| format!("{} - {t}", self.title()));
-                self.save(seconds.map(f64::from), title);
+                self.save(seconds.map(f64::from), title,None);
+            }
+            Command::KeepBeforeSwitch{ticket}=>{
+                self.checkpoint=None;
+                if self.ring.is_none() || self.store.stats.held_ms.load(Relaxed)==0 {
+                    self.checkpoint=Some((ticket,Some(tr("Сохранять пока нечего","There is nothing to save yet").into())));
+                }else{
+                    self.save(Some(self.c.buffer_seconds() as f64),self.title(),Some(ticket));
+                }
             }
             Command::Record => {
                 if self.recording {
@@ -565,13 +617,8 @@ impl Control {
                     self.apply_pending();
                     self.tone(Tone::Stop);
                 } else {
-                    if self.c.video.target == Target::Game && self.game.is_none() {
-                        return failed(tr("Игра не найдена, а записывать можно только её окно", "No game was found, and only its window may be recorded"));
-                    }
                     if self.asleep{return failed(tr("Экран недоступен","Screen is unavailable"));}
-                    if let Target::Screen(id)=&self.c.video.target && self.display.get(id).is_none(){
-                        return failed(disconnected());
-                    }
+                    if let Err(why)=self.fixed_source(false){return failed(why);}
                     self.recording = true;
                     self.next_try = 0;
                     let lead_in = if self.replay { self.c.replay.lead_in as f64 } else { 0.0 };
@@ -689,9 +736,21 @@ impl Control {
         self.end_session();
     }
 
+    fn retarget(&mut self){
+        self.highlight=None;
+        self.last_region=None;
+        self.shot_timer=None;
+        self.unavailable="";
+        self.ring=None;
+        self.display.invalidate();
+        self.problem.clear();
+        self.store(Msg::SourceChanged);
+    }
+
     fn apply_pending(&mut self) {
         if let Some((v,a))=self.pending.take() {
             self.reset_encoder();
+            if self.c.video.target!=v.target {self.retarget();}
             self.c.video=v;
             self.c.audio=a;
             (self.outside.settings)(&self.c);
@@ -718,6 +777,7 @@ impl Control {
         }
         if restart && self.pending.is_none() {
             self.reset_encoder();
+            if self.c.video.target!=old.video.target {self.retarget();}
         }
         if old.keys != self.c.keys {
             (self.outside.keys)(Some(&self.c));
@@ -731,16 +791,9 @@ impl Control {
         if Arc::strong_count(&self.shot_workers)>=3 {
             return Err(tr("Предыдущий снимок ещё обрабатывается","Previous screenshot is still processing").into());
         }
-        let target=match (&self.c.video.target,mode){
-            (Target::Game,ShotMode::Default)=>{
-                let g=self.game.as_ref().ok_or_else(||tr("Игра не найдена. Выбран режим «Только игра».","No game found in Game only mode.").to_owned())?;
-                Some(Wanted::Window(g.window))
-            }
-            (Target::Screen(id),ShotMode::Default)=>{
-                Some(self.display.get(id).ok_or_else(||disconnected().to_owned())?)
-            }
-            _=>None
-        };
+        let target=if mode==ShotMode::Default{
+            self.fixed_source(false).map_err(str::to_owned)?
+        }else{None};
         let (c,title,frame,handle)=(self.c.clone(),self.title(),self.outside.frame,self.handle.clone());
         let previous=self.last_region;
         let guard=self.shot_workers.clone();
@@ -778,6 +831,7 @@ impl Control {
 
     fn event(&mut self, e: Event) {
         match e {
+            Event::Checkpoint(ticket,why)=>self.checkpoint=Some((ticket,why)),
             Event::Recoverable(seconds)=>self.recoverable+=seconds,
             Event::Saved { path, seconds, bytes } => {
                 self.clips += 1;
@@ -912,6 +966,7 @@ impl Control {
             problem: self.problem.clone(),
             integrations: self.integrations.clone(),
             clips: self.clips,
+            checkpoint:self.checkpoint.clone(),
             can_repeat:self.last_region.is_some(),
             capture_in_ms:self.shot_timer.map_or(0,|(at,_)|((at-now()).max(0) as u64).div_ceil(10_000) as u32),
             disk_free: self.free.latest(&self.c.output.folder),
@@ -919,6 +974,7 @@ impl Control {
         };
         if let Some(x) = &self.session {
             let a = &x.about;
+            s.source_size=a.source_size;
             (s.source, s.encoder, s.hardware) = (a.source.clone(), a.encoder.clone(), a.hardware);
             (s.width, s.height, s.fps) = (a.width, a.height, x.stats.sampling.load(Relaxed));
             s.requested_fps=self.c.video.fps;

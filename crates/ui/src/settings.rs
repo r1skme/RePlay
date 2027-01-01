@@ -289,19 +289,27 @@ impl Settings {
         self.free.as_ref().and_then(|e| e.2)
     }
 
+    fn source_dimensions(s:&Shared, fallback:(u32,u32))->(u32,u32){
+        match &s.c.video.target{
+            Target::Region{crop,..} if crop.valid_for(crop.display)=>(crop.area.2,crop.area.3),
+            Target::Window(_)|Target::Game=>s.status.as_ref().map(|st|st.source_size).filter(|p|p.0>0 && p.1>0).unwrap_or(fallback),
+            _=>fallback
+        }
+    }
+
     fn video(&mut self, f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
         let screens = devices.map(|d| d.screens.clone()).unwrap_or_default();
         let main = screens
             .iter()
-            .find(|x| matches!(&s.c.video.target,Target::Screen(id) if id==&x.id))
+            .find(|x| s.c.video.target.screen()==Some(x.id.as_str()))
             .or_else(|| screens.iter().find(|x| x.main))
             .cloned()
             .unwrap_or_default();
-        let screen = if main.width > 0 { (main.width, main.height) } else { (1920, 1080) };
+        let screen=Self::source_dimensions(s,if main.width > 0 { (main.width, main.height) } else { (1920, 1080) });
         f.heading(tr("Запись видео", "Video recording"));
         self.profiles(f, &mut s.c.video, screen);
         let (size, bits) = self.estimate(&s.c, screen);
-        let v = &mut s.c.video;
+        let mut target=s.c.video.target.clone();
         let mut targets = vec![
             (Target::Auto, tr("Весь экран · авто", "Full screen · auto").to_string()),
             (Target::Game, tr("Только окно игры", "Only the window of the game").to_string()),
@@ -309,18 +317,27 @@ impl Settings {
         for x in &screens {
             targets.push((Target::Screen(x.id.clone()), format!("{} {}×{}", x.name, x.width, x.height)));
         }
-        if let Target::Screen(id) = &v.target
+        if let Target::Screen(id) = &target
             && !screens.iter().any(|x| x.id == *id)
         {
-            targets.push((v.target.clone(), tr("Отключённый экран", "A screen that is not connected").into()));
+            targets.push((target.clone(), tr("Отключённый экран", "A screen that is not connected").into()));
         }
-        let note = match v.target {
+        if matches!(target,Target::Window(_)|Target::Region{..}){targets.push((target.clone(),s.source_name(&target)));}
+        let note = match target {
+            Target::Window(_)=>tr("После закрытия окна выберите новое. Звук настраивается отдельно.","Choose another window if this one closes. Set audio separately."),
+            Target::Region{..}=>tr("Попадёт всё видимое в рамке. Звук настраивается отдельно.","Includes everything visible in the rectangle. Set audio separately."),
             Target::Game => tr("Запись начнётся, когда RePlay обнаружит игру.", "Capture starts when RePlay detects a game."),
             Target::Auto => tr("Основной монитор или экран с активной игрой.", "The main display or the one running your game."),
             _ => "",
         };
-        f.pick(id("target", 0), tr("Источник", "Source"), note, &targets, &mut v.target);
-
+        if f.pick(id("target", 0), tr("Источник", "Source"), note, &targets, &mut target) {
+            s.switch_source(target);
+        }
+        let tip=if s.status.as_ref().is_some_and(|st|st.recording){
+            tr("Источник можно сменить после остановки записи.","Finish this recording to change the source.")
+        }else{tr("Обведите фрагмент экрана или нажмите на нужное окно.","Drag a rectangle on the screen or click a window.")};
+        if f.button(id("select source",0),tr("Область или окно","Area or window"),tip,tr("Выбрать…","Choose…")){s.pick_source();}
+        let v=&mut s.c.video;
         let custom = matches!(v.size, Size::Exact(..));
         let mut sizes = vec![(Size::Native, tr("Как на экране", "As on the screen").to_string())];
         for (h, name) in [(8640, "16K"), (4320, "8K"), (2160, "4K"), (1440, "1440p"), (1080, "1080p"), (720, "720p"), (480, "480p")] {
@@ -479,12 +496,12 @@ impl Settings {
             .and_then(|d| {
                 d.screens
                     .iter()
-                    .find(|x| matches!(&s.c.video.target,Target::Screen(id) if id==&x.id))
+                    .find(|x| s.c.video.target.screen()==Some(x.id.as_str()))
                     .or_else(|| d.screens.iter().find(|x| x.main))
                     .map(|x| (x.width, x.height))
             })
             .unwrap_or((1920, 1080));
-        let (_, bits) = self.estimate(&s.c, screen);
+        let (_, bits) = self.estimate(&s.c, Self::source_dimensions(s,screen));
         let tracks = replay_engine::sound::titles(&s.c.audio).len() as i64;
         let bits = bits + tracks * s.c.audio.kbps as i64 * 1000;
         let plan = replay_engine::store::plan(&s.c, bits);

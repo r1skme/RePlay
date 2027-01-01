@@ -35,6 +35,7 @@ fn matches(query: &str) -> Vec<Hit> {
         }
     };
     entry(Video, "target", false, "Экран или окно игры", "Screen or game window", "снимать источник монитор видео screen capture display monitor");
+    entry(Video, "select source", false, "Запись области или окна", "Record an area or window", "фрагмент выделение кадр часть экрана источник регион source crop region display application");
     entry(Video, "size", false, "Разрешение видео", "Video resolution", "размер 4k 8k 16k 1080p 1440p ширина высота размер кадра size");
     entry(Video, "fps", false, "Частота кадров", "Frame rate", "кадров в секунду фпс fps 30 60 120 144 240 500 видео");
     entry(Video, "quality", false, "Качество и битрейт", "Quality and bitrate", "видео мбит качество сжатие mbps video recording");

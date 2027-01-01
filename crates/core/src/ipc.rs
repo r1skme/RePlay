@@ -45,6 +45,8 @@ pub enum Command {
     Status,
     /// The last `seconds`, or as many as the settings say.
     Save { seconds: Option<u32>, title: Option<String> },
+    /// Asynchronously keep the whole current buffer before a UI source change.
+    KeepBeforeSwitch { ticket: i64 },
     Record,
     Pause,
     Replay,
@@ -96,6 +98,7 @@ pub struct Status {
     pub on_disk: bool,
     pub game: String,
     pub source: String,
+    pub source_size: (u32,u32),
     pub encoder: String,
     pub hardware: bool,
     pub width: u32,
@@ -127,6 +130,8 @@ pub struct Status {
     pub integrations: Vec<(String, String)>,
     /// Changes when a new clip is there.
     pub clips: u32,
+    /// Ticket and first error (if any) after every part has been committed.
+    pub checkpoint: Option<(i64, Option<String>)>,
     pub can_repeat: bool,
     pub capture_in_ms: u32,
 }

@@ -117,6 +117,52 @@ pub enum Target {
     Game,
     /// A certain screen, by its device path.
     Screen(String),
+    /// Physical pixels relative to one monitor, never the virtual desktop.
+    Region { screen: String, crop: Crop },
+    /// One window instance. Titles and paths are not kept in settings.
+    Window(WindowId),
+}
+
+impl Target {
+    pub fn screen(&self)->Option<&str>{
+        match self{
+            Self::Region{screen,..}|Self::Screen(screen)=>Some(screen),
+            _=>None
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WindowId {
+    pub handle:isize,
+    pub process:u32,
+    pub thread:u32,
+    pub created:u64,
+    pub class:u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Crop {
+    pub display:(u32,u32),
+    pub area:(u32,u32,u32,u32),
+}
+
+impl Crop {
+    /// Round inward for 4:2:0. Never expand a private area or rescale
+    /// coordinates after the resolution/orientation of a display changed.
+    pub fn select(display:(u32,u32),area:(u32,u32,u32,u32))->Option<Self>{
+        let (x,y,w,h)=area;
+        let crop=Self{display,area:(x,y,w & !1,h & !1)};
+        crop.valid_for(display).then_some(crop)
+    }
+
+    pub fn valid_for(self,size:(u32,u32))->bool {
+        let (x,y,w,h)=self.area;
+        self.display==size && (32..=16_384).contains(&w) && (32..=16_384).contains(&h)
+            && w&1==0 && h&1==0 && x<=i32::MAX as u32 && y<=i32::MAX as u32
+            && x.checked_add(w).is_some_and(|r|r<=size.0)
+            && y.checked_add(h).is_some_and(|b|b<=size.1)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
@@ -510,6 +556,20 @@ pub fn key_name(k: Key) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_area_cannot_include_pixels_outside_a_selection() {
+        let size=(2560,1440);
+        let c=Crop::select(size,(101,239,777,551)).unwrap();
+        assert_eq!(c.area,(101,239,776,550));
+        assert!(c.valid_for(size));
+        assert!(!c.valid_for((1440,2560)));
+        for a in [(0,0,31,32),(u32::MAX,0,720,400),(2400,1240,162,202),(0,0,16386,100)]{
+            assert!(Crop::select(size,a).is_none());
+        }
+        let target=Target::Region{screen:"abc".into(),crop:c};
+        assert_eq!(serde_json::from_str::<Target>(&serde_json::to_string(&target).unwrap()).unwrap(),target);
+    }
 
     #[test]
     fn survives_a_round_trip() {

@@ -1,5 +1,6 @@
 //! Pictures of a screen or a window. Two ways lead there, and both only ask Windows: nothing is put into the game.
 
+pub mod window;
 use crate::gpu::{self, Gpu, Look, Pointer, now};
 use replay_core::SECOND;
 use replay_core::config::Method;
@@ -101,6 +102,7 @@ impl Drop for Timer {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Wanted {
     Screen(HMONITOR),
+    Region(HMONITOR,replay_core::config::Crop),
     Window(HWND),
 }
 
@@ -109,7 +111,7 @@ unsafe impl Send for Wanted {}
 impl Wanted {
     pub fn monitor(&self) -> HMONITOR {
         match *self {
-            Wanted::Screen(m) => m,
+            Wanted::Screen(m)|Wanted::Region(m,_) => m,
             Wanted::Window(w) => unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) },
         }
     }
@@ -157,17 +159,19 @@ const SILENT: i64 = SECOND * 3 / 2;
 // can use Desktop Duplication directly. WGC is still the first choice for
 // isolated windows and cursor-free footage (including editable guides).
 fn prefer_duplication(wanted:Wanted, options:&Options)->bool{
-    matches!(wanted,Wanted::Screen(_)) && (options.method==Method::Duplication || options.method==Method::Auto && options.cursor)
+    matches!(wanted,Wanted::Screen(_)|Wanted::Region(..)) && (options.method==Method::Duplication || options.method==Method::Auto && options.cursor)
 }
 
 impl Source {
     pub fn open(gpu: &Gpu, wanted: Wanted, options: &Options) -> Result<Self> {
         let kind = Self::choose(gpu, wanted, options)?;
-        Ok(Source { kind, gpu: gpu.clone(), wanted, options: options.clone(), opened: now(), alive: false })
+        let source=Source { kind, gpu: gpu.clone(), wanted, options: options.clone(), opened: now(), alive: false };
+        if !source.valid_area(){return Err(Error::new(E_INVALIDARG,"selected region no longer fits the display"));}
+        Ok(source)
     }
 
     fn duplicate(gpu: &Gpu, wanted: Wanted, options: &Options, why: &str) -> Result<Kind> {
-        let Wanted::Screen(m) = wanted else { return Err(Error::new(E_NOTIMPL, "only screens can be duplicated")) };
+        let (Wanted::Screen(m) | Wanted::Region(m,_)) = wanted else { return Err(Error::new(E_NOTIMPL, "only screens can be duplicated")) };
         let d = Duplicate::open(gpu, m, options)?;
         replay_core::log!("Screen capture: duplication{why}");
         Ok(Kind::Duplicate(Box::new(d)))
@@ -212,7 +216,17 @@ impl Source {
             Got::Nothing if !self.alive && now() - self.opened > SILENT => self.change()?,
             _ => {}
         }
+        // A backend change or a driver reset can alter the physical size.
+        // Never feed a texture with a stale selection to the video shader.
+        if !self.valid_area(){return Ok(Got::Changed);}
         Ok(got)
+    }
+
+    fn valid_area(&self)->bool{
+        match self.wanted{
+            Wanted::Region(_,crop)=>crop.valid_for(self.look().whole),
+            _=>true,
+        }
     }
 
     /// Tries the other way after this one stayed silent.
@@ -244,10 +258,15 @@ impl Source {
     }
 
     pub fn look(&self) -> Look {
-        match &self.kind {
+        let mut look=match &self.kind {
             Kind::Graphics(g) => g.look,
             Kind::Duplicate(d) => d.look,
+        };
+        if let Wanted::Region(_,crop)=self.wanted{
+            let (x,y,w,h)=crop.area;
+            look.part=(x as i32,y as i32,w,h);
         }
+        look
     }
 
     pub fn pointer(&self) -> Option<(&Pointer, (i32, i32))> {
@@ -300,7 +319,7 @@ impl Graphics {
             }
             let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
             let item: GraphicsCaptureItem = match wanted {
-                Wanted::Screen(m) => interop.CreateForMonitor(m)?,
+                Wanted::Screen(m)|Wanted::Region(m,_) => interop.CreateForMonitor(m)?,
                 Wanted::Window(w) => interop.CreateForWindow(w)?,
             };
             let size = item.Size()?;

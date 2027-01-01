@@ -1,6 +1,7 @@
 //! Runs the whole recorder the way the program does, and talks to it through its pipe. Needs `REPLAY_AV`.
 
 mod cleanup;
+mod capture_window;
 
 use replay_core::config::*;
 use replay_core::ipc::{Answer, Command, Status, ShotMode, Selection,ask};
@@ -54,6 +55,11 @@ fn a_whole_evening() {
     let mut c = Config::default();
     c.output.folder = home.join("clips");
     let monitor=replay_engine::gpu::screens().into_iter().find(|(_,s)|s.main).unwrap().1;
+    {
+        let _coord=replay_engine::gpu::physical_pixels();
+        let (rect,_,_)=replay_engine::gpu::info(replay_engine::gpu::main_monitor()).unwrap();
+        assert_eq!((monitor.width,monitor.height),((rect.right-rect.left) as u32,(rect.bottom-rect.top) as u32));
+    }
     c.video.target=Target::Screen(monitor.id.clone());
     c.video.size = Size::Height(360);
     c.video.fps = 30;
@@ -189,11 +195,77 @@ fn a_whole_evening() {
     assert!(missing.waiting && missing.width==0 && !missing.recording);
     assert!(matches!(ask(&Command::Record).unwrap(),Answer::Failed{..}));
     assert!(matches!(ask(&Command::Shot{region:false}).unwrap(),Answer::Failed{..}));
-    c.video.target=Target::Screen(monitor.id);
+    c.video.target=Target::Screen(monitor.id.clone());
     c.save().unwrap();
     assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
     until("waiting monitor restored",6,|s|s.unavailable.is_empty() && s.fps==15 && s.total>4);
+    // A different source must start with its own ring. A hotkey issued just
+    // before switching still gets the original images and markers.
+    until("old source has a replay",5,|s|s.held_secs>1.25);
+    let original=c.output.folder.clone();
+    let focused=home.join("focused");
+    c.output.folder=focused.clone();
+    c.output.by_game=false;
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    assert_eq!(ask(&Command::Marker{text:Some("before selection".into())}).unwrap(),Answer::Done);
+    assert_eq!(ask(&Command::Save{seconds:Some(1),title:Some("previous".into())}).unwrap(),Answer::Done);
+    let crop=Crop::select((monitor.width,monitor.height),(31,41,321,181)).unwrap();
+    c.video.target=Target::Region{screen:monitor.id.clone(),crop};
+    c.video.size=Size::Native;
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    let new=until("new source active",7,|s|s.width==320 && s.height==180 && s.held_secs>0.2 && s.clips==7);
+    assert_eq!(new.markers,0);
+    assert_eq!(ask(&Command::Shot{region:false}).unwrap(),Answer::Done);
+    until("cropped picture",7,|s|s.clips==8);
+    assert_eq!(ask(&Command::Record).unwrap(),Answer::Done);
+    std::thread::sleep(Duration::from_millis(1400));
+    assert_eq!(ask(&Command::Record).unwrap(),Answer::Done);
+    until("cropped video",6,|s|s.clips==9);
+    assert_eq!(ask(&Command::KeepBeforeSwitch{ticket:42}).unwrap(),Answer::Done);
+    let kept=until("cropped replay",6,|s|s.checkpoint.is_some());
+    assert_eq!(kept.clips,10);
+    assert_eq!(kept.checkpoint,Some((42,None)));
+    // A path occupied by a regular file simulates an unwritable destination.
+    let blocked=home.join("blocked");
+    std::fs::write(&blocked,b"untouched").unwrap();
+    c.output.folder=blocked.clone();
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    assert_eq!(ask(&Command::KeepBeforeSwitch{ticket:43}).unwrap(),Answer::Done);
+    let failed=until("save blocked",6,|s|matches!(s.checkpoint,Some((43,Some(_)))));
+    assert_eq!(failed.clips,10);
+    assert!(failed.held_secs>=kept.held_secs);
+    assert_eq!(std::fs::read(&blocked).unwrap(),b"untouched");
+    c.video.target=Target::Region{screen:monitor.id,crop:Crop{display:(monitor.width+100,monitor.height),..crop}};
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    until("wrong display resolution",5,|s|s.width==0 && s.held_secs==0. && !s.unavailable.is_empty());
+    assert!(matches!(ask(&Command::Record).unwrap(),Answer::Failed{..}));
+    assert!(matches!(ask(&Command::Shot{region:false}).unwrap(),Answer::Failed{..}));
+    c.video.target=Target::Window(WindowId{handle:0,process:0,thread:0,created:0,class:0});
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    assert!(matches!(ask(&Command::Record).unwrap(),Answer::Failed{..}));
+    assert!(matches!(ask(&Command::Shot{region:false}).unwrap(),Answer::Failed{..}));
+    capture_window::exercise(&mut c,&home);
     ask(&Command::Quit).unwrap();
+    c.output.folder=original;
+    let focused_list=clips(&focused);
+    println!("  > {focused_list:?}");
+    let png=focused_list.iter().find(|n|n.ends_with(".png")).unwrap();
+    let (w,h,_)=replay_engine::picture::load(&focused.join(png)).unwrap();
+    assert_eq!((w,h),(320,180));
+    assert_eq!(focused_list.iter().filter(|n|n.ends_with(".mp4")).count(),3);
+    for n in focused_list.iter().filter(|n|n.ends_with(".mp4")) {
+        let info=replay_av::Reader::open(&focused.join(n)).unwrap().info().clone();
+        if n.contains("previous"){assert_eq!(info.height,360);}
+        else {
+            assert_eq!((info.width,info.height),(320,180));
+            assert!(info.chapters.is_empty());
+        }
+    }
     engine.join().unwrap();
     // Highlights have names of their own, but the folder is that of the game.
     assert_eq!(clips(&c.output.folder), ["Desktop"]);

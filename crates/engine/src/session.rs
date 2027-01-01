@@ -44,6 +44,7 @@ pub enum End {
 #[derive(Clone, Debug)]
 pub struct About {
     pub source: String,
+    pub source_size: (u32,u32),
     pub encoder: String,
     pub hardware: bool,
     pub width: u32,
@@ -169,6 +170,7 @@ impl Session {
 
         let about = About {
             source: source.name().into(),
+            source_size:source.size(),
             encoder: encoder.name.clone(),
             hardware: encoder.hardware,
             width: size.0,
@@ -365,7 +367,7 @@ impl Film {
                     self.source = s;
                     return true;
                 }
-                Err(_) if matches!(self.wanted, Wanted::Window(_)) => return false,
+                Err(_) if matches!(self.wanted, Wanted::Window(_)|Wanted::Region(..)) => return false,
                 // Windows needs a moment to change the mode.
                 Err(_) => std::thread::sleep(std::time::Duration::from_millis(150)),
             }

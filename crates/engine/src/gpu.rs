@@ -284,6 +284,7 @@ pub fn find_screen(id:&str) -> Option<HMONITOR> {
 
 /// Screens with a name that stays the same when another one is plugged in.
 pub fn screens() -> Vec<(HMONITOR, Screen)> {
+    let _coordinates=physical_pixels();
     let active=paths();
     monitors()
         .into_iter()
@@ -625,6 +626,22 @@ mod tests {
         let y = (0..w * h).map(|n| at(0, n % w, n / w)).collect();
         let uv = (0..w * h / 4).map(|n| (at(1, n % (w / 2) * 2, n / (w / 2)), at(1, n % (w / 2) * 2 + 1, n / (w / 2)))).collect();
         (y, uv)
+    }
+
+    #[test]
+    fn private_border_cannot_bleed_into_a_scaled_selection(){
+        let gpu=Gpu::on(None).unwrap();
+        // A red field surrounds a black selection with odd offsets.
+        let t=colour(&gpu,100,80,|x,y|if (13..77).contains(&x)&&(17..49).contains(&y){[0,0,0,255]}else{[0,0,255,255]});
+        let mut src=look(100,80);
+        src.part=(13,17,64,32);
+        for size in [(64,32),(320,168),(160,80),(40,20)]{
+            for stretch in [true,false]{
+                let (y,uv)=convert(&gpu,&t,&src,size,stretch,(false,false));
+                assert!(y.iter().all(|&v|v==16),"luma leaked {size:?}");
+                assert!(uv.iter().all(|&v|v==(128,128)),"chroma leaked {size:?}");
+            }
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Chooses a part of a screen for a screenshot. The picture was taken before this window came up, so nothing moves and
 //! a menu that was open stays in it.
 
+mod video;
 use crate::canvas::*;
 use crate::ui::*;
 use crate::window::{self, App, Look, Waker};
@@ -11,6 +12,8 @@ use replay_engine::shot::{self, Shot};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+pub(crate) use video::choose;
+use video::{Choice, Video};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -34,6 +37,7 @@ pub struct Region {
     picture: Option<(Image, u32)>,
     /// Windows from the front to the back.
     windows: Vec<Area>,
+    video: Option<Video>,
     from: Option<(f32, f32)>,
     done: bool,
     mode: ShotMode,
@@ -56,21 +60,16 @@ impl Region {
             waker,
             picture: None,
             windows,
+            video: None,
             from: None,
             done: false,
             result: None,
         }
     }
 
-    /// The window under the mouse, or the whole screen.
-    fn under(&self, x: f32, y: f32) -> Area {
+    fn under(&self, x: f32, y: f32) -> Option<usize> {
         let (x, y) = (x.max(0.0) as u32, y.max(0.0) as u32);
-        self.windows.iter().copied().find(|w| (w.0..w.0 + w.2).contains(&x) && (w.1..w.1 + w.3).contains(&y)).unwrap_or((
-            0,
-            0,
-            self.shot.width,
-            self.shot.height,
-        ))
+        self.windows.iter().position(|w| (w.0..w.0 + w.2).contains(&x) && (w.1..w.1 + w.3).contains(&y))
     }
 
     fn take(&mut self, a: Area) {
@@ -132,6 +131,23 @@ impl App for Region {
         if ui.i.key(VK_TAB) {
             self.above = !self.above;
         }
+        if let Some(video) = &self.video {
+            let next = if ui.i.key(VK_LEFT) {
+                Some(Choice::Step(-1))
+            } else if ui.i.key(VK_RIGHT) {
+                Some(Choice::Step(1))
+            } else if ui.i.key(VK_F) {
+                Some(Choice::Full)
+            } else {
+                None
+            };
+            if let Some(choice) = next {
+                video.choose(choice);
+                self.done = true;
+                self.waker.close();
+                return;
+            }
+        }
         let actions = [
             (ShotMode::Area, VK_S, tr("S  Снимок", "S  Capture")),
             (ShotMode::Markup, VK_E, tr("E  Редактор", "E  Edit")),
@@ -145,6 +161,9 @@ impl App for Region {
         let f = (w - 16.) / actions.len() as f32;
         let slot = |n: usize| rect(b.x + 8. + n as f32 * f, b.y + 36., f - 2., 33.);
         for (n, (mode, key, _)) in actions.iter().enumerate() {
+            if self.video.is_some() {
+                break;
+            }
             let t = if toolbar { ui.touch(id("choose mode", n), slot(n)) } else { Touch::default() };
             if ui.i.key(*key) || t.clicked {
                 self.mode = *mode;
@@ -156,15 +175,32 @@ impl App for Region {
         if ui.i.pressed && !(toolbar && b.has(ui.i.mouse)) {
             self.from = Some(mouse);
         }
-        let drawn = self
+        let mut drawn = self
             .from
             .map(|f| (f.0.min(mouse.0) as u32, f.1.min(mouse.1) as u32, (f.0 - mouse.0).abs() as u32, (f.1 - mouse.1).abs() as u32))
             .filter(|a| a.2 >= 4 || a.3 >= 4)
             .map(|(x, y, w, h)| (x.min(self.shot.width - 1), y.min(self.shot.height - 1), w.max(1), h.max(1)));
         // A click without moving takes the window.
-        let a = drawn.unwrap_or_else(|| self.under(mouse.0, mouse.1));
+        let index = self.under(mouse.0, mouse.1);
+        if self.video.is_some()
+            && let Some(a) = &mut drawn
+        {
+            a.2 &= !1;
+            a.3 &= !1;
+        }
+        let a = drawn.or_else(|| index.map(|n| self.windows[n])).unwrap_or((0, 0, self.shot.width, self.shot.height));
         if ui.i.key(VK_RETURN) || (ui.i.released && self.from.is_some()) {
-            self.take(a);
+            if let Some(video) = &mut self.video {
+                self.from = None;
+                if video.select(drawn, index, (self.shot.width, self.shot.height)) {
+                    self.done = true;
+                    self.waker.close();
+                } else {
+                    ui.s.again = true;
+                }
+            } else {
+                self.take(a);
+            }
             return;
         }
         let r = rect(a.0 as f32 / scale, a.1 as f32 / scale, a.2 as f32 / scale, a.3 as f32 / scale);
@@ -175,10 +211,10 @@ impl App for Region {
         ui.c.fill(rect(r.right(), r.y, all.w - r.right(), r.h), 0.0, shade);
         ui.c.stroke(rect(r.x - 0.75, r.y - 0.75, r.w + 1.5, r.h + 1.5), 0.0, 1.5, ui.t.accent);
 
-        let text = format!("{} × {}", a.2, a.3);
-        let w = ui.c.measure(&text, Style::SmallStrong) + 16.0;
+        let text = if let Some(video) = &self.video { video.tag(drawn, index) } else { format!("{} × {}", a.2, a.3) };
+        let tag_width = ui.c.measure(&text, Style::SmallStrong) + 16.0;
         let y = if r.y > 30.0 { r.y - 28.0 } else { r.y + 6.0 };
-        let tag = rect(r.x.clamp(4.0, (all.w - w - 4.0).max(4.0)) + if r.y > 30.0 { 0.0 } else { 6.0 }, y, w, 22.0);
+        let tag = rect(r.x.clamp(4.0, (all.w - tag_width - 4.0).max(4.0)) + if r.y > 30.0 { 0.0 } else { 6.0 }, y, tag_width, 22.0);
         ui.c.fill(tag, 4.0, hex(0x0B0C0D).fade(0.85));
         ui.c.text(tag, &text, Style::SmallStrong, hex(0xFFFFFF), Align::Centre);
         if all.w > 520.0 && all.h > 310.0 {
@@ -201,6 +237,10 @@ impl App for Region {
             ui.c.text(rect(x, y + 121., 121., 26.), &format!("#{r:02X}{g:02X}{b:02X}"), Style::SmallStrong, DARK.text, Align::Centre);
         }
         if toolbar && self.from.is_none() {
+            if let Some(video) = &self.video {
+                video.help(ui, b);
+                return;
+            }
             let text = tr(
                 "Выделите область или нажмите на окно  ·  Tab — перенести панель  ·  Esc — отмена",
                 "Drag to select or click a window  ·  Tab moves the controls  ·  Esc cancels",
@@ -224,9 +264,9 @@ impl App for Region {
 }
 
 /// Windows that can be seen on this part of the desktop, with the corner of the picture as the origin.
-fn windows_on(origin: (i32, i32), size: (u32, u32)) -> Vec<Area> {
+fn windows_on(origin: (i32, i32), size: (u32, u32)) -> Vec<(Area, HWND)> {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
-        let list = unsafe { &mut *(l.0 as *mut Vec<RECT>) };
+        let list = unsafe { &mut *(l.0 as *mut Vec<(RECT, HWND)>) };
         unsafe {
             if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
                 return true.into();
@@ -237,18 +277,18 @@ fn windows_on(origin: (i32, i32), size: (u32, u32)) -> Vec<Area> {
             let mut r = RECT::default();
             // Without the invisible border that Windows draws shadows in.
             if cloaked == 0 && !through && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as _, size_of::<RECT>() as u32).is_ok() {
-                list.push(r);
+                list.push((r, h));
             }
         }
         true.into()
     }
-    let mut list: Vec<RECT> = Vec::new();
+    let mut list: Vec<(RECT, HWND)> = Vec::new();
     let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut list as *mut _ as isize)) };
     list.into_iter()
-        .filter_map(|r| {
+        .filter_map(|(r, h)| {
             let (l, t) = ((r.left - origin.0).max(0), (r.top - origin.1).max(0));
             let (right, bottom) = ((r.right - origin.0).min(size.0 as i32), (r.bottom - origin.1).min(size.1 as i32));
-            (right - l > 20 && bottom - t > 20).then(|| (l as u32, t as u32, (right - l) as u32, (bottom - t) as u32))
+            (right - l > 20 && bottom - t > 20).then(|| ((l as u32, t as u32, (right - l) as u32, (bottom - t) as u32), h))
         })
         .collect()
 }
@@ -258,7 +298,7 @@ pub fn run(s: Shot, origin: (i32, i32), title: String, mode: ShotMode) -> Result
     let c = Config::load();
     i18n::set(c.lang);
     let (w, h) = (s.width, s.height);
-    let list = windows_on(origin, (w, h));
+    let list = windows_on(origin, (w, h)).into_iter().map(|(a, _)| a).collect();
     let look = Look {
         class: "RePlayRegion",
         title: "RePlay".into(),

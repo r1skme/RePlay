@@ -5,7 +5,7 @@ use crate::canvas::*;
 use crate::clips;
 use crate::settings::{self, Section};
 use crate::ui::*;
-use replay_core::config::{Action, Run, Source};
+use replay_core::config::{Action, Run, Source, Target};
 use replay_core::ipc::{Command, ShotMode, Status};
 use replay_core::{i18n, tr};
 
@@ -305,13 +305,29 @@ fn studio(ui: &mut Ui, s: &mut Shared, status: Option<&Status>, mut area: Rect) 
     let st = status.unwrap_or(&empty);
     let active = status.is_some() && st.width > 0;
     let mut top = area.take_top(68.);
-    let video = top.take_right(146.);
-    let prefs = rect(video.x, video.y + 9., video.w, 36.);
-    if ui.button(id("video prefs", 0), prefs, tr("Видео и FPS", "Video & FPS"), Some('\u{e713}'), Kind::Plain) {
-        s.go = Some(Go::Settings(Section::Video));
-    }
+    let wide=top.w>600.;
+    let video=top.take_right(if wide {146.}else{38.});
+    let prefs=rect(video.x,video.y+9.,video.w,36.);
+    let label=tr("Видео и FPS","Video & FPS");
+    let video_open=if wide {ui.button(id("video prefs", 0),prefs,label,Some('\u{e713}'),Kind::Plain)}
+        else{ui.icon_button(id("video prefs", 0),prefs,'\u{e713}',label)};
+    if video_open {s.go=Some(Go::Settings(Section::Video));}
+    top.take_right(8.);
+    let full=top.w>403.;
+    let source=top.take_right(if full{125.}else{38.});
+    let pick=rect(source.x,source.y+9.,source.w,36.);
+    let button=if full{
+        ui.button(id("source",0),pick,tr("Источник","Source"),Some('\u{e7c9}'),Kind::Plain)
+    }else{
+        ui.icon_button(id("source",0),pick,'\u{e7c9}',tr("Выбрать область или окно","Choose area or window"))
+    };
+    if button{s.pick_source();}
     let title = if !st.unavailable.is_empty(){
-        st.unavailable.as_str()
+        tr("Нет источника","Source unavailable")
+    } else if matches!(s.c.video.target,Target::Region{..}) {
+        tr("Область экрана","Screen area")
+    } else if matches!(s.c.video.target,Target::Window(_)) {
+        tr("Выбранное окно","Selected window")
     } else if !st.game.is_empty() {
         st.game.as_str()
     } else if st.waiting {
@@ -339,7 +355,7 @@ fn studio(ui: &mut Ui, s: &mut Shared, status: Option<&Status>, mut area: Rect) 
         }else{format!("{} FPS",st.fps)};
         format!("{} × {}  ·  {rate}  ·  {codec} {device}{bitrate}", st.width, st.height)
     } else if !st.unavailable.is_empty() {
-        tr("Подключите его или выберите другой источник в настройках видео", "Reconnect it or select another source in Video").into()
+        st.unavailable.clone()
     } else if st.waiting {
         tr("Буфер начнёт заполняться при запуске игры", "The buffer starts filling when a game opens").to_owned()
     } else if status.is_none() {

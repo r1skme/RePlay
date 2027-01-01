@@ -101,7 +101,7 @@ fn both(method: Method, guide: bool) {
     std::thread::sleep(Duration::from_secs(2));
     store.send.send(Msg::Pause(false)).unwrap();
     std::thread::sleep(Duration::from_millis(1500));
-    store.send.send(Msg::Save(Save { seconds: Some(4.0), at: now(), title: "Replay".into(), output: c.output.clone(), audio: c.audio.clone() })).unwrap();
+    store.send.send(Msg::Save(Save { ticket:None, seconds: Some(4.0), at: now(), title: "Replay".into(), output: c.output.clone(), audio: c.audio.clone() })).unwrap();
     println!("  > {:?} {:?} ended {:?}", s.stats, store.stats, s.ended());
     let event = wait(&events);
     let Event::Saved { path, seconds, bytes } = event else { panic!("{event:?}") };

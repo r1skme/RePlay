@@ -490,3 +490,38 @@ fn import_local_caption_and_picture_then_reopen_and_verify_the_encoded_frame() {
         "no white subtitle pixels"
     );
 }
+
+#[test]
+fn a_source_change_waits_for_its_own_successful_save(){
+    let p=clips("switch-source");
+    let (mut stage,mut m,link)=window(&p,Lang::Ru);
+    let original=m.s.c.video.target.clone();
+    let next=config::Target::Region{screen:"b".into(),crop:config::Crop::select((1920,1080),(11,12,1440,900)).unwrap()};
+    let request=||Some(Dialog::Source{next:next.clone(),saving:None,error:None});
+    m.s.dialog=request();
+    settle(&mut stage,&mut m);
+    keep(&stage,"source");
+    stage.key(&mut m,VK_ESCAPE,false);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.s.c.video.target,original);
+    m.s.dialog=request();
+    settle(&mut stage,&mut m);
+    stage.click(&mut m,747.,427.);
+    let ticket=match m.s.dialog{Some(Dialog::Source{saving:Some(id),..})=>id,_=>panic!("pending save missing")};
+    let report=|ticket,error:Option<String>|{
+        link.seen.lock().unwrap().status=Some(Status{checkpoint:Some((ticket,error)),..status()});
+    };
+    report(ticket-1,None);
+    stage.frame(&mut m);
+    assert_eq!(m.s.c.video.target,original);
+    report(ticket,Some("Disk full".into()));
+    settle(&mut stage,&mut m);
+    assert!(matches!(m.s.dialog,Some(Dialog::Source{saving:None,error:Some(_),..})));
+    assert_eq!(m.s.c.video.target,original);
+    stage.click(&mut m,747.,427.);
+    let ticket=match m.s.dialog{Some(Dialog::Source{saving:Some(id),..})=>id,_=>panic!("retry save missing")};
+    report(ticket,None);
+    settle(&mut stage,&mut m);
+    assert!(m.s.dialog.is_none());
+    assert_eq!(m.s.c.video.target,next);
+}
