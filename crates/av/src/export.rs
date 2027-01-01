@@ -1,5 +1,9 @@
 //! Makes new files out of clips: cuts without any loss, and montages that are encoded again.
 
+#[path = "soundtrack.rs"]
+mod soundtrack;
+use soundtrack::{AudioBus, AudioPlan, Segment};
+
 #[path = "remix.rs"]
 mod remix;
 use crate::encode::RATE;
@@ -60,6 +64,12 @@ impl Part {
 /// Cuts and joins without encoding: takes seconds and loses nothing. Works for parts of clips that were recorded with
 /// the same settings. The first part begins exactly where it should, later ones at the keyframe before.
 pub fn cut(parts: &[Part], to: &Path, container: Container, progress: Progress) -> Result<()> {
+    cut_tracks(parts, to, container, None, progress)
+}
+
+/// Restrict stream copy to explicitly requested audio indices. An empty
+/// list creates a video without audio. None retains the original layout.
+pub fn cut_tracks(parts: &[Part], to: &Path, container: Container, audio: Option<&[usize]>, progress: Progress) -> Result<()> {
     let first = parts.first().ok_or(Error::new("nothing to save"))?;
     if parts.iter().any(|p| p.speed != 1.0) {
         return Err(Error::new("speed needs encoding"));
@@ -84,7 +94,18 @@ pub fn cut(parts: &[Part], to: &Path, container: Container, progress: Progress) 
     let output = Pending::new(to)?;
     let work = || -> Result<()> {
         let mut m = Muxer::begin(output.path(), name, 0)?;
-        let streams: Vec<usize> = r.video.into_iter().chain(r.sound.iter().copied()).collect();
+        let video = r.video.ok_or_else(|| Error::new("missing video"))?;
+        let mut streams = vec![video];
+        if let Some(audio) = audio {
+            for i in audio {
+                let source = *r.sound.get(*i).ok_or_else(|| Error::new("missing sound track"))?;
+                if !streams.contains(&source) {
+                    streams.push(source);
+                }
+            }
+        } else {
+            streams.extend_from_slice(&r.sound);
+        }
         for s in &streams {
             m.copy_stream(&r, *s)?;
         }
@@ -223,6 +244,16 @@ impl SoundSource {
 
     /// Adds `count` samples to `out`. After the end there is silence.
     pub fn next(&mut self, count: usize, out: &mut Vec<f32>) -> Result<()> {
+        self.split(count, out, &mut [], &[])
+    }
+
+    /// Decode each source once. Independently scaled stems and the mix
+    /// share timestamps and receive exactly the same number of samples.
+    fn split(&mut self, count: usize, out: &mut Vec<f32>, stems: &mut [Vec<f32>], routes: &[Option<(usize, f32)>]) -> Result<()> {
+        for channel in stems.iter_mut() {
+            channel.clear();
+            channel.resize(count * 2, 0.);
+        }
         let until = self.at + count as i64;
         while !self.ended && self.tracks.iter().any(|t| t.first + (t.queue.len() as i64) / 2 < until) {
             let Some(p) = self.reader.read()? else {
@@ -269,8 +300,17 @@ impl SoundSource {
             t.first = t.first.max(self.at);
             let late = (t.first - self.at) as usize * 2;
             let n = t.queue.len().min((count * 2).saturating_sub(late));
-            for (o, s) in out[from + late.min(count * 2)..].iter_mut().zip(t.queue.drain(..n)) {
-                *o += s * t.gain;
+            let base = late.min(count * 2);
+            if let Some((index, level)) = routes.get(t.number).copied().flatten() {
+                let stem = &mut stems[index][base..];
+                for ((o, track), s) in out[from + base..].iter_mut().zip(stem).zip(t.queue.drain(..n)) {
+                    *o += s * t.gain;
+                    *track += s * level;
+                }
+            } else {
+                for (o, s) in out[from + base..].iter_mut().zip(t.queue.drain(..n)) {
+                    *o += s * t.gain;
+                }
             }
             t.first += n as i64 / 2;
         }
@@ -365,14 +405,15 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
     let output = Pending::new(&r.to)?;
     let staged = Render { to: output.path().to_owned(), ..r.clone() };
     let r = &staged;
+    let plan = AudioPlan::new(r)?;
     if audio_only(r)? {
-        let size = remix(r, progress)?;
+        let size = remix(r, &plan, progress)?;
         output.publish()?;
         return Ok(size);
     }
     let mut bits = if r.most_bytes > 0 {
         let total = r.most_bytes as f64 * 8.0 * 0.96 / seconds;
-        (total - r.kbps as f64 * 1000.0 - 6000.0) as i64
+        (total - plan.count() as f64 * r.kbps as f64 * 1000.0 - 6000.0) as i64
     } else {
         0
     };
@@ -381,7 +422,7 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
     }
     let mut processor = create();
     for attempt in 0..4 {
-        if let Err(e) = render_once(r, bits, progress, processor.as_deref_mut()) {
+        if let Err(e) = render_once(r, &plan, bits, progress, processor.as_deref_mut()) {
             if e.code != PROCESSOR_FAILURE || processor.is_none() {
                 return Err(e);
             }
@@ -390,7 +431,7 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
             if !progress(0.0) {
                 return Err(stopped());
             }
-            render_once(r, bits, progress, None)?;
+            render_once(r, &plan, bits, progress, None)?;
         }
         let size = std::fs::metadata(&r.to)?.len();
         if r.most_bytes == 0 || size <= r.most_bytes {
@@ -403,7 +444,7 @@ pub fn render_accelerated(r: &Render, progress: Progress, create: impl FnOnce() 
     Err(Error::new(replay_core::tr("Не получилось уложиться в размер", "The file could not be made small enough")))
 }
 
-fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<&mut (dyn VideoProcessor + 'static)>) -> Result<()> {
+fn render_once(r: &Render, plan: &AudioPlan, bits: i64, progress: Progress, mut processor: Option<&mut (dyn VideoProcessor + 'static)>) -> Result<()> {
     let filters = filters()?;
     let vendor = processor.as_ref().map_or(r.vendor, |p| p.vendor());
     let wish = Wish {
@@ -429,13 +470,15 @@ fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<
         VideoEncoder::open_in_memory(&wish)?
     };
     let encoding = |e| if device.is_some() { device_error(e) } else { e };
-    let mut sound = SoundEncoder::open(SoundCodec::Aac, r.kbps, 0)?;
+    let pass = soundtrack::Passthrough::prepare(r)?;
+    let silent = AudioPlan::default();
+    let plan = if pass.is_some() { &silent } else { plan };
+    let mut sound = AudioBus::open(plan, r.kbps)?;
     let mut pictures = video.pictures();
-    let mut out = Out2 { muxer: None, format: None, early: Vec::new(), render: r };
+    let mut out = Out2 { muxer: None, format: None, early: Vec::new(), render: r, pass };
     let rate = r.fps.0 as f64 / r.fps.1 as f64;
     let total = r.seconds();
-    let (mut slot, mut samples, mut done) = (0i64, 0i64, 0.0);
-    let mut mixed = Vec::new();
+    let (mut slot, mut done) = (0i64, 0.0);
     let mut chapters = Vec::new();
     for part in &r.parts {
         let mut source = PictureSource::open_device(&part.path, part.from, device)?;
@@ -445,13 +488,10 @@ fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<
             }
         }
         let mut scaler = Scaler::new(filters, r.size, r.shape);
-        let mut music = SoundSource::open(&part.path, r.volumes(&part.path))?;
-        music.seek(part.from)?;
-        let mut tempo = if part.speed == 1.0 { None } else { Some(Tempo::new(filters, part.speed)?) };
+        let mut audio = Segment::open(plan, part, done, r.fade, total)?;
         let length = part.seconds();
         let end_slot = ((done + length) * rate).round() as i64;
-        let (first_slot, end_sample) = (slot, ((done + length) * RATE as f64) as i64);
-        let (mut taken, first_sample) = (0i64, samples);
+        let first_slot = slot;
         while slot < end_slot {
             let t = part.from + (slot - first_slot) as f64 / rate * part.speed;
             if let Some(f) = source.at(t + 0.25 / rate).map_err(encoding)? {
@@ -469,49 +509,34 @@ fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<
                 out.begin(&video, &sound)?;
             }
             slot += 1;
-            // Sound up to this picture.
-            let goal = (((slot as f64 / rate) * RATE as f64) as i64).min(end_sample);
-            while samples < goal {
-                mixed.clear();
-                let want = (goal - samples).max(1024) as usize;
-                match &mut tempo {
-                    None => {
-                        music.next(want.min((end_sample - samples) as usize), &mut mixed)?;
-                    }
-                    Some(tempo) => {
-                        let mut raw = Vec::new();
-                        music.next((want as f64 * part.speed) as usize + 1, &mut raw)?;
-                        taken += raw.len() as i64 / 2;
-                        tempo.run(&raw, &mut mixed)?;
-                        mixed.truncate(((end_sample - samples) * 2) as usize);
-                    }
-                }
-                for (n, s) in mixed.chunks_exact_mut(2).enumerate() {
-                    let now = (samples + n as i64) as f64 / RATE as f64;
-                    // A few milliseconds at every cut, so nothing clicks.
-                    let edge = ((samples + n as i64 - first_sample).min(end_sample - samples - n as i64) as f32 / 240.0).clamp(0.0, 1.0);
-                    let fade = if r.fade > 0.0 { (now / r.fade).min((total - now) / r.fade).clamp(0.0, 1.0) as f32 } else { 1.0 };
-                    s[0] *= edge * fade;
-                    s[1] *= edge * fade;
-                }
-                samples += mixed.len() as i64 / 2;
-                sound.push(&mixed, |o| out.keep(1, true, o.pts, o.dts, o.data))?;
-                if taken > (part.to * RATE as f64) as i64 * 4 {
-                    return Err(Error::new("the sound can't be stretched"));
-                }
-            }
+            let goal = (slot as f64 / rate * RATE as f64).round() as i64;
+            audio.advance(goal, &mut sound, |track, p| {
+                out.keep(track, true, p.pts, p.dts, p.data);
+                Ok(())
+            })?;
             out.flush()?;
             if slot % 8 == 0 && !progress((slot as f64 / rate / total).min(1.0)) {
                 return Err(stopped());
             }
         }
+        audio.advance(i64::MAX, &mut sound, |track, p| {
+            out.keep(track, true, p.pts, p.dts, p.data);
+            Ok(())
+        })?;
+        out.flush()?;
         done += length;
     }
     video.finish()?;
     video.receive(|o| out.keep(0, o.key, o.pts, o.dts, o.data))?;
-    sound.finish(|o| out.keep(1, true, o.pts, o.dts, o.data))?;
+    sound.finish(|track, o| {
+        out.keep(track, true, o.pts, o.dts, o.data);
+        Ok(())
+    })?;
     out.begin(&video, &sound)?;
     out.flush()?;
+    if let (Some(pass), Some(mux)) = (&mut out.pass, &mut out.muxer) {
+        pass.advance(mux, f64::INFINITY)?;
+    }
     if !progress(1.0) {
         return Err(stopped());
     }
@@ -528,6 +553,7 @@ fn render_once(r: &Render, bits: i64, progress: Progress, mut processor: Option<
 
 /// Packets wait here until the encoder has described its stream.
 struct Out2<'a> {
+    pass: Option<soundtrack::Passthrough>,
     muxer: Option<Muxer>,
     format: Option<Format>,
     early: Vec<(u8, bool, i64, i64, Vec<u8>)>,
@@ -539,17 +565,17 @@ impl Out2<'_> {
         self.early.push((stream, key, pts, dts, data.to_vec()));
     }
 
-    fn begin(&mut self, video: &VideoEncoder, sound: &SoundEncoder) -> Result<()> {
+    fn begin(&mut self, video: &VideoEncoder, sound: &AudioBus) -> Result<()> {
         if self.muxer.is_some() {
             return Ok(());
         }
         let Some(first) = self.early.iter().find(|p| p.0 == 0 && p.1) else { return Ok(()) };
         let mut picture = video.stream(Some(&first.4));
         picture.bitrate = 0;
-        let format = Format { streams: vec![picture, sound.stream("")], began: 0, game: String::new() };
+        let format = Format { streams: std::iter::once(picture).chain(sound.streams.iter().cloned()).collect(), began: 0, game: String::new() };
         let title = Reader::open(&self.render.parts[0].path).map(|r| r.info().title.clone()).unwrap_or_default();
         let options = FileOptions { container: self.render.container, survives: false, title, streams: Vec::new() };
-        self.muxer = Some(Muxer::create(&self.render.to, &format, &options, 0)?);
+        self.muxer = Some(Muxer::with_audio(&self.render.to, &format, &options, 0, self.pass.as_ref().map(|p| p.input()))?);
         self.format = Some(format);
         Ok(())
     }
@@ -558,6 +584,12 @@ impl Out2<'_> {
         let Some(m) = &mut self.muxer else { return Ok(()) };
         for (stream, key, pts, dts, data) in self.early.drain(..) {
             m.write(&Packet { pointer: None, stream, key, pts, dts, data: &data })?;
+            if let Some(pass) = &mut self.pass
+                && stream == 0
+            {
+                let t = (pts + 1) as f64 * self.render.fps.1 as f64 / self.render.fps.0 as f64;
+                pass.advance(m, t)?;
+            }
         }
         Ok(())
     }
@@ -824,8 +856,26 @@ impl Tempo {
             std::ptr::copy_nonoverlapping(sound.as_ptr(), f.get().data[0] as *mut f32, sound.len());
             self.sent += sound.len() as i64 / 2;
             check((self.f.av_buffersrc_add_frame_flags)(self.from, f.raw(), 0), "speed")?;
+            self.drain(out)
+        }
+    }
+
+    pub(crate) fn finish(&mut self, out: &mut Vec<f32>) -> Result<()> {
+        unsafe {
+            check((self.f.av_buffersrc_add_frame_flags)(self.from, std::ptr::null_mut(), 0), "finishing tempo filter")?;
+        }
+        self.drain(out)
+    }
+
+    fn drain(&mut self, out: &mut Vec<f32>) -> Result<()> {
+        unsafe {
             let o = Frame::empty()?;
-            while (self.f.av_buffersink_get_frame)(self.to, o.raw()) >= 0 {
+            loop {
+                let rc = (self.f.av_buffersink_get_frame)(self.to, o.raw());
+                if rc == AGAIN || rc == END {
+                    break;
+                }
+                check(rc, "tempo filter")?;
                 out.extend_from_slice(std::slice::from_raw_parts(o.get().data[0] as *const f32, o.get().nb_samples as usize * 2));
                 (a().av_frame_unref)(o.raw());
             }

@@ -266,6 +266,30 @@ impl Editor {
         let Some((n, _)) = locate(&self.parts, time) else { return };
         let part = &self.parts[n];
         let info = self.infos[&part.path].clone();
+        if self.product == Product::Gif {
+            c.note(ui, tr("У GIF нет звука. Для звуковых дорожек выберите видео.", "GIF has no audio. Choose video to include sound."));
+        }
+        c.pick(
+            ui,
+            "sound export",
+            tr("Звук при экспорте", "Export audio"),
+            &[
+                (AudioMode::Mix, tr("Общий звук", "Stereo mix")),
+                (AudioMode::Separate, tr("Общий и отдельные дорожки", "Mix and separate tracks")),
+                (AudioMode::Silent, tr("Без звука", "No audio")),
+            ],
+            &mut self.effects.audio,
+        );
+        if self.effects.audio == AudioMode::Silent {
+            c.note(
+                ui,
+                tr(
+                    "Файл сохранится без звуковых дорожек. Настройки громкости останутся в проекте.",
+                    "The video will have no audio streams. The project keeps your volume settings.",
+                ),
+            );
+            return;
+        }
         let levels = self.volumes.entry(part.path.clone()).or_insert_with(|| default_levels(&info));
         let mut row = c.row(32.);
         if ui.icon_button(id("reset audio", 0), row.take_right(32.), '\u{E72C}', tr("Вернуть исходный звук", "Restore original sound")) {
@@ -305,17 +329,16 @@ impl Editor {
         }
         c.gap(ui);
         c.seconds(ui, id("sound fade", 0), tr("Плавный вход и выход", "Audio fade in and out"), &mut self.fade, 3.);
-        if mixed(&info) {
-            c.note(
-                ui,
-                tr(
-                    "Без изменений сохранится исходный микс. При правках RePlay сведёт выбранные дорожки.",
-                    "Original mix by default. Changing a slider mixes the selected tracks into one.",
+        c.note(
+            ui,
+            match self.effects.audio {
+                AudioMode::Separate => tr(
+                    "Первая дорожка — общий звук. За ней сохранятся включённые источники. Ноль исключает источник.",
+                    "The first track is the stereo mix, followed by enabled sources. Set a source to zero to exclude it.",
                 ),
-            );
-        } else {
-            c.note(ui, tr("Регулируйте громкость во время просмотра. Ноль выключает дорожку.", "Adjust volume while playing. Set a track to zero to mute it."));
-        }
+                _ => tr("В файле останется только то, что слышно при просмотре.", "Only the sound you hear in the preview goes into the file."),
+            },
+        );
     }
 
     fn zoom_panel(&mut self, ui: &mut Ui, c: &mut Column, time: f64) {
@@ -768,13 +791,44 @@ impl Editor {
         effects.guides.retain(|p, _| parts.iter().any(|part| &part.path == p));
         let mix = self.mix();
         effects.mixes = mix.levels.clone();
+        if effects.audio == AudioMode::Separate {
+            for part in &parts {
+                if effects.stems.contains_key(&part.path) {
+                    continue;
+                }
+                if let Some(levels) = self.volumes.get(&part.path) {
+                    let mut gains = levels.clone();
+                    if mixed(&self.infos[&part.path]) {
+                        gains.insert(0, 0.);
+                    }
+                    effects.stems.insert(part.path.clone(), gains);
+                }
+            }
+        }
+        let copy_tracks = match effects.audio {
+            AudioMode::Silent => Some(Vec::new()),
+            AudioMode::Mix => Some(if first.sound.is_empty() { Vec::new() } else { vec![0] }),
+            AudioMode::Separate => {
+                // Only identical mappings can be copied across source files.
+                let tracks = |path: &Path| {
+                    let info = &self.infos[path];
+                    if !mixed(info) {
+                        return None;
+                    }
+                    let mut list = vec![0];
+                    list.extend(effects.stems.get(path)?.iter().enumerate().filter_map(|(i, g)| (*g > 0.).then_some(i)));
+                    Some(list)
+                };
+                tracks(&first.path).filter(|v| parts.iter().all(|part| tracks(&part.path).as_ref() == Some(v) && self.infos[&part.path].sound == first.sound))
+            }
+        };
         let codec = if self.bounded { CodecWish::H264 } else { self.codec };
         let (container, quality, fade) = (self.container, self.quality, self.fade);
         let copy = !gif
             && most == 0
             && effects.is_empty()
-            && effects.mixes.is_empty()
-            && fade == 0.
+            && copy_tracks.is_some()
+            && (effects.audio == AudioMode::Silent || (effects.mixes.is_empty() && fade == 0.))
             && shape == Shape::Bars
             && (first.width, first.height) == size
             && (first.rate() - fps).abs() < 0.01
@@ -787,7 +841,7 @@ impl Editor {
             if gif {
                 replay_av::gif_edited(&parts, &to, size, fps as u32, shape, &effects, p).map_err(text)?;
             } else if copy && replay_av::can_copy(&parts, container).map_err(text)? {
-                replay_av::cut(&parts, &to, container, p).map_err(text)?;
+                replay_av::cut_tracks(&parts, &to, container, copy_tracks.as_deref(), p).map_err(text)?;
             } else {
                 let r = Render {
                     parts,

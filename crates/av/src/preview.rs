@@ -241,11 +241,19 @@ pub struct PartSound {
     tempo: Option<Tempo>,
     speed: f64,
     ready: Vec<f32>,
+    remaining: usize,
+    finished: bool,
 }
 
 impl PartSound {
     /// Begins at `from`, in seconds of the clip.
     pub fn open(path: &Path, from: f64, speed: f64, gains: &[f32]) -> Result<Self> {
+        Self::section(path, from, f64::INFINITY, speed, gains)
+    }
+
+    /// Preview only the selected source samples, including at non-unit speeds.
+    pub fn section(path: &Path, from: f64, to: f64, speed: f64, gains: &[f32]) -> Result<Self> {
+        let remaining = ((to - from).max(0.) * RATE as f64).round() as usize;
         // Silent tracks are opened as well, because somebody may turn them up.
         // A default mix may have only one non-zero gain. Keep its isolated
         // sources available so a slider can unmute them during playback.
@@ -255,7 +263,7 @@ impl PartSound {
         source.set_gains(gains);
         source.seek(from)?;
         let tempo = if speed == 1.0 { None } else { Some(Tempo::new(filters()?, speed)?) };
-        Ok(PartSound { source, tempo, speed, ready: Vec::new() })
+        Ok(PartSound { source, tempo, speed, ready: Vec::new(), remaining, finished: false })
     }
 
     pub fn set_gains(&mut self, gains: &[f32]) {
@@ -264,15 +272,31 @@ impl PartSound {
 
     /// Adds `count` samples to `out`.
     pub fn next(&mut self, count: usize, out: &mut Vec<f32>) -> Result<()> {
-        let Some(tempo) = &mut self.tempo else { return self.source.next(count, out) };
+        let Some(tempo) = &mut self.tempo else {
+            let n = count.min(self.remaining);
+            self.remaining -= n;
+            if n > 0 {
+                self.source.next(n, out)?;
+            }
+            out.resize(out.len() + (count - n) * 2, 0.);
+            return Ok(());
+        };
         // The filter keeps some of it for itself at first.
         for _ in 0..64 {
-            if self.ready.len() >= count * 2 {
+            if self.ready.len() >= count * 2 || self.finished {
                 break;
             }
             let mut raw = Vec::new();
-            self.source.next(((count as f64 * self.speed) as usize).max(512), &mut raw)?;
-            tempo.run(&raw, &mut self.ready)?;
+            let n = ((count as f64 * self.speed) as usize).max(512).min(self.remaining);
+            if n > 0 {
+                self.source.next(n, &mut raw)?;
+                tempo.run(&raw, &mut self.ready)?;
+                self.remaining -= n;
+            }
+            if self.remaining == 0 {
+                tempo.finish(&mut self.ready)?;
+                self.finished = true;
+            }
         }
         self.ready.resize(self.ready.len().max(count * 2), 0.0);
         out.extend(self.ready.drain(..count * 2));

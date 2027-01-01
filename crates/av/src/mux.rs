@@ -54,6 +54,10 @@ pub(crate) fn codec_id(c: Codec) -> AVCodecID {
 
 impl Muxer {
     pub fn create(path: &Path, format: &Format, options: &FileOptions, base: i64) -> Result<Self> {
+        Self::with_audio(path, format, options, base, None)
+    }
+
+    pub(crate) fn with_audio(path: &Path, format: &Format, options: &FileOptions, base: i64, audio: Option<(&Reader, &[usize])>) -> Result<Self> {
         let name = match options.container {
             Container::Mp4 => "mp4",
             Container::Mkv => "matroska",
@@ -96,6 +100,11 @@ impl Muxer {
         } else {
             list.push(("cluster_time_limit".into(), "2000".into()));
             list.push(("cues_to_front".into(), if options.survives { "0" } else { "1" }.into()));
+        }
+        if let Some((reader, tracks)) = audio {
+            for &stream in tracks {
+                m.copy_stream(reader, stream)?;
+            }
         }
         m.write_header(&list)?;
         Ok(m)
@@ -147,7 +156,9 @@ impl Muxer {
             p.bit_rate = s.bitrate;
             if !s.extradata.is_empty() {
                 let room = (a().av_mallocz)(s.extradata.len() + AV_INPUT_BUFFER_PADDING_SIZE as usize) as *mut u8;
-                if room.is_null() { return Err(Error::new("out of memory")); }
+                if room.is_null() {
+                    return Err(Error::new("out of memory"));
+                }
                 std::ptr::copy_nonoverlapping(s.extradata.as_ptr(), room, s.extradata.len());
                 (p.extradata, p.extradata_size) = (room, s.extradata.len() as i32);
             }
@@ -162,7 +173,8 @@ impl Muxer {
                 p.framerate = q(s.fps.0, s.fps.1);
                 p.color_range = AVCOL_RANGE_MPEG;
                 p.chroma_location = AVCHROMA_LOC_LEFT;
-                (p.color_primaries, p.color_trc, p.color_space) = if s.hdr { (AVCOL_PRI_BT2020, AVCOL_TRC_SMPTE2084, AVCOL_SPC_BT2020_NCL) } else { (AVCOL_PRI_BT709, AVCOL_TRC_BT709, AVCOL_SPC_BT709) };
+                (p.color_primaries, p.color_trc, p.color_space) =
+                    if s.hdr { (AVCOL_PRI_BT2020, AVCOL_TRC_SMPTE2084, AVCOL_SPC_BT2020_NCL) } else { (AVCOL_PRI_BT709, AVCOL_TRC_BT709, AVCOL_SPC_BT709) };
                 st.avg_frame_rate = q(s.fps.0, s.fps.1);
                 st.r_frame_rate = st.avg_frame_rate;
                 if s.codec == Codec::Hevc {
@@ -199,9 +211,14 @@ impl Muxer {
     /// Pair a copied video track with a new mix. The video retains its original
     /// extradata, colour tags and time base, including HDR.
     pub(crate) fn add_mix(&mut self, stream: &Stream) -> Result<()> {
-        if self.ticks.len() != 1 || stream.is_video() { return Err(Error::new("invalid mix layout")); }
-        unsafe { self.add(stream, 1)?; }
-        self.places = vec![Some(0), Some(1)];
+        let index = self.ticks.len();
+        if index == 0 || index > 254 || stream.is_video() {
+            return Err(Error::new("invalid mix layout"));
+        }
+        unsafe {
+            self.add(stream, index)?;
+        }
+        self.places = (0..=index).map(Some).collect();
         Ok(())
     }
 

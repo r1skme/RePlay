@@ -132,8 +132,22 @@ impl Layer {
     }
 }
 
+/// The first stream is always the monitored stereo mix. When requested,
+/// additional tracks contain only the enabled sources. A silent movie
+/// contains no audio stream, even when the original clip had one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum AudioMode {
+    #[default]
+    Mix,
+    Separate,
+    Silent,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Effects {
+    pub audio: AudioMode,
+    /// Source gains for extra tracks. The recorded mix is never a stem.
+    pub stems: HashMap<PathBuf, Vec<f32>>,
     pub guides: HashMap<PathBuf, Guide>,
     /// Per-source audio overrides. A video can use the original encoded
     /// pictures even when these are present.

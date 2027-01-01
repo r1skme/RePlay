@@ -20,6 +20,10 @@ fn paint(f: &mut Frame, n: i64) {
 }
 
 fn clip(container: Container, survives: bool, sound: SoundCodec) -> (std::path::PathBuf, Info) {
+    patterned_clip(container, survives, sound, false)
+}
+
+fn patterned_clip(container: Container, survives: bool, sound: SoundCodec, tail: bool) -> (std::path::PathBuf, Info) {
     let wish = Wish { width: 640, height: 360, quality: Quality::Balanced, ..Default::default() };
     let mut video = VideoEncoder::open_named("h264_mf", Codec::H264, &wish, None).unwrap();
     let mut first = SoundEncoder::open(sound, 160, 0).unwrap();
@@ -31,8 +35,9 @@ fn clip(container: Container, survives: bool, sound: SoundCodec) -> (std::path::
         video.send(&f, n, n % 60 == 0).unwrap();
         video.receive(|o| packets.push((0, o.key, o.pts, o.dts, o.data.to_vec()))).unwrap();
         let tone: Vec<f32> = (0..800).flat_map(|i| [((n * 800 + i) as f32 * 0.0576).sin() * 0.5; 2]).collect();
-        first.push(&tone, |o| packets.push((1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
-        second.push(&vec![0.0; 1600], |o| packets.push((2, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
+        let blank = vec![0.; 1600];
+        first.push(if tail && n < 90 { &blank } else { &tone }, |o| packets.push((1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
+        second.push(if tail { &tone } else { &blank }, |o| packets.push((2, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
     }
     first.finish(|o| packets.push((1, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
     second.finish(|o| packets.push((2, true, o.pts, o.dts, o.data.to_vec()))).unwrap();
@@ -382,4 +387,103 @@ fn selecting_an_audio_track_also_filters_probe_packets() {
     }
     std::fs::remove_file(path).unwrap();
     assert!(mismatches.is_empty(), "{} unexpected audio packets, first = {:?}", mismatches.len(), mismatches.first());
+}
+
+#[test]
+fn exported_stems_follow_mutes_and_speed_without_sound_past_a_trim() {
+    use replay_av::effects::AudioMode;
+    let (path, _) = patterned_clip(Container::Mp4, false, SoundCodec::Aac, true);
+    let out = path.with_extension("privacy.mp4");
+    let mut job = Render {
+        effects: Default::default(),
+        parts: vec![Part { path: path.clone(), from: 0., to: 1.47, speed: 1. }],
+        to: out.clone(),
+        container: Container::Mp4,
+        size: (640, 360),
+        fps: (60, 1),
+        shape: Shape::Bars,
+        codec: replay_core::config::CodecWish::Auto,
+        quality: Quality::High,
+        most_bytes: 0,
+        gains: vec![],
+        kbps: 128,
+        fade: 0.,
+        vendor: 0,
+    };
+    let peak = |track: usize| {
+        let mut source = SoundSource::open(&out, &if track == 0 { vec![1., 0.] } else { vec![0., 1.] }).unwrap();
+        source.seek(0.).unwrap();
+        let mut data = Vec::new();
+        for _ in 0..36 {
+            source.next(4096, &mut data).unwrap();
+        }
+        data.into_iter().map(f32::abs).fold(0., f32::max)
+    };
+    job.effects.audio = AudioMode::Separate;
+    job.effects.stems.insert(path.clone(), vec![0., 0.4]);
+    for speed in [1., 0.5, 2., 4.] {
+        job.parts[0].speed = speed;
+        render(&job, &mut |_| true).unwrap();
+        let info = Reader::open(&out).unwrap().info().clone();
+        assert_eq!(info.sound.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Mix", "Mic"]);
+        assert!((info.seconds - 1.47 / speed).abs() < 0.07);
+        let quiet = peak(0);
+        let independent = peak(1);
+        assert!(quiet < 0.001, "{speed}x leaked the loud marker after trim: {quiet}");
+        assert!((0.13..0.3).contains(&independent), "stem peak {independent}");
+        let mut preview = PartSound::section(&path, 0., 1.47, speed, &[]).unwrap();
+        let mut audible = vec![];
+        for _ in 0..36 {
+            preview.next(4096, &mut audible).unwrap();
+        }
+        assert!(audible.iter().all(|s| s.abs() < 0.001));
+        std::fs::remove_file(&out).unwrap();
+    }
+    job.parts[0].speed = 1.;
+    job.effects.stems.insert(path.clone(), vec![0., 0.]);
+    render(&job, &mut |_| true).unwrap();
+    assert_eq!(Reader::open(&out).unwrap().info().sound.len(), 1);
+    std::fs::remove_file(&out).unwrap();
+    job.effects.audio = AudioMode::Silent;
+    for size in [(640, 360), (320, 180)] {
+        job.size = size;
+        render(&job, &mut |_| true).unwrap();
+        let info = Reader::open(&out).unwrap().info().clone();
+        assert!(info.sound.is_empty());
+        assert_eq!((info.width, info.height), size);
+        std::fs::remove_file(&out).unwrap();
+    }
+    for subset in [vec![0usize], vec![]] {
+        cut_tracks(&job.parts, &out, Container::Mp4, Some(&subset), &mut |_| true).unwrap();
+        assert_eq!(Reader::open(&out).unwrap().info().sound.len(), subset.len());
+        std::fs::remove_file(&out).unwrap();
+    }
+    // Composing a new picture does not require a new generation of AAC.
+    let encoded = |p: &std::path::Path, track: usize| {
+        let mut r = Reader::open(p).unwrap();
+        let stream = r.sound[track];
+        r.select(&[stream]);
+        let mut packets = Vec::new();
+        while let Some(p) = r.read().unwrap() {
+            packets.push(((p.time * 48000.).round() as i64, p.bytes().to_vec()));
+        }
+        packets
+    };
+    job.parts[0].to = Reader::open(&path).unwrap().info().seconds;
+    job.effects.audio = AudioMode::Separate;
+    job.effects.stems.insert(path.clone(), vec![0., 1.]);
+    render(&job, &mut |_| true).unwrap();
+    for track in 0..2 {
+        let before = encoded(&path, track);
+        let after = encoded(&out, track);
+        assert!(before.len() > 130);
+        assert_eq!(before.len(), after.len());
+        assert!(before == after, "AAC or its time changed for track {track}");
+    }
+    std::fs::remove_file(&out).unwrap();
+    job.effects.stems.insert(path.clone(), vec![0., 0.]);
+    render(&job, &mut |_| true).unwrap();
+    assert_eq!(Reader::open(&out).unwrap().info().sound.len(), 1);
+    std::fs::remove_file(&out).unwrap();
+    std::fs::remove_file(path).unwrap();
 }

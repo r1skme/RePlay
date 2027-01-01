@@ -54,6 +54,13 @@ pub struct Piece<'a> {
     pub(crate) packet: &'a Pack,
 }
 
+impl Piece<'_> {
+    /// Encoded packet contents. Valid only until this reader advances.
+    pub fn bytes(&self) -> &[u8] {
+        self.packet.bytes()
+    }
+}
+
 impl Reader {
     pub fn open(path: &Path) -> Result<Self> {
         unsafe {
@@ -138,18 +145,24 @@ impl Reader {
         unsafe {
             loop {
                 (a().av_packet_unref)(self.packet.0);
-                let code = (a().av_read_frame)(self.ctx,self.packet.0);
-                if code == END { return Ok(None); }
-                check(code,"reading the file")?;
+                let code = (a().av_read_frame)(self.ctx, self.packet.0);
+                if code == END {
+                    return Ok(None);
+                }
+                check(code, "reading the file")?;
                 let p = &*self.packet.0;
                 let stream = p.stream_index as usize;
-                if stream >= (*self.ctx).nb_streams as usize { return Err(Error::new("invalid media stream")); }
+                if stream >= (*self.ctx).nb_streams as usize {
+                    return Err(Error::new("invalid media stream"));
+                }
                 // Probing may already have queued packets from other streams
                 // before select() set AVDISCARD_ALL. Never send a video packet
                 // to an audio decoder or leak another track into an extraction.
-                if self.stream(stream).discard == AVDISCARD_ALL { continue; }
-                let pts=if p.pts!=i64::MIN {p.pts} else {p.dts};
-                return Ok(Some(Piece { stream,time:self.seconds(stream,pts),key:p.flags & AV_PKT_FLAG_KEY as i32 != 0,packet:&self.packet }));
+                if self.stream(stream).discard == AVDISCARD_ALL {
+                    continue;
+                }
+                let pts = if p.pts != i64::MIN { p.pts } else { p.dts };
+                return Ok(Some(Piece { stream, time: self.seconds(stream, pts), key: p.flags & AV_PKT_FLAG_KEY as i32 != 0, packet: &self.packet }));
             }
         }
     }
@@ -317,14 +330,25 @@ impl SoundDecoder {
                 if self.convert.is_null() {
                     let mut stereo: AVChannelLayout = std::mem::zeroed();
                     (a().av_channel_layout_default)(&mut stereo, 2);
-                    let made = (a().swr_alloc_set_opts2)(&mut self.convert, &stereo, AV_SAMPLE_FMT_FLT, RATE as i32, &f.ch_layout, f.format, f.sample_rate, 0, std::ptr::null_mut());
+                    let made = (a().swr_alloc_set_opts2)(
+                        &mut self.convert,
+                        &stereo,
+                        AV_SAMPLE_FMT_FLT,
+                        RATE as i32,
+                        &f.ch_layout,
+                        f.format,
+                        f.sample_rate,
+                        0,
+                        std::ptr::null_mut(),
+                    );
                     check(made, "sound converter")?;
                     check((a().swr_init)(self.convert), "sound converter")?;
                 }
                 let room = (f.nb_samples as i64 * RATE as i64 / f.sample_rate.max(1) as i64 + 64) as usize;
                 let mut samples = vec![0f32; room * 2];
                 let to = [samples.as_mut_ptr() as *mut u8];
-                let count = check((a().swr_convert)(self.convert, to.as_ptr(), room as i32, f.extended_data as *const *const u8, f.nb_samples), "sound converter")?;
+                let count =
+                    check((a().swr_convert)(self.convert, to.as_ptr(), room as i32, f.extended_data as *const *const u8, f.nb_samples), "sound converter")?;
                 let time = f.best_effort_timestamp as f64 * self.tick.num as f64 / self.tick.den as f64 - self.start;
                 out(time, &samples[..count as usize * 2]);
             }

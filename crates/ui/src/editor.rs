@@ -16,7 +16,7 @@ mod waves;
 use crate::ui::*;
 use crate::window::Waker;
 use project::{Graphic, GraphicKind, Lettering, Snapshot, default_levels, mixed};
-use replay_av::effects::{Animation, Bitmap, Effects, Grade, Guide};
+use replay_av::effects::{Animation, AudioMode, Bitmap, Effects, Grade, Guide};
 use replay_av::{Info, Part, Render, Shape};
 use replay_core::config::{CodecWish, Container, Quality};
 use replay_core::guide::{self, Zoom};
@@ -269,6 +269,9 @@ impl Editor {
         self.parts = list;
         if let Some(part) = self.parts.first() {
             self.container = project::container_of(&part.path);
+            if self.infos.get(&part.path).is_some_and(|info| mixed(info)) {
+                self.effects.audio = AudioMode::Separate;
+            }
             if self.effects.guides.contains_key(&part.path) {
                 self.panel = Panel::Zoom;
             }
@@ -297,7 +300,9 @@ impl Editor {
         let mut mix = Mix { fade: self.fade, ..Default::default() };
         for part in &self.parts {
             let path = &part.path;
-            if let (Some(levels), Some(info)) = (self.volumes.get(path), self.infos.get(path))
+            if self.effects.audio == AudioMode::Silent {
+                mix.levels.insert(path.clone(), vec![0.; self.infos[path].sound.len()]);
+            } else if let (Some(levels), Some(info)) = (self.volumes.get(path), self.infos.get(path))
                 && *levels != default_levels(info)
             {
                 let mut gains = levels.clone();
@@ -864,7 +869,7 @@ impl Editor {
             };
             let seconds = |x: f32| (p.from + (x - b.x) as f64 * per).clamp(p.from, p.to);
             let middle = wave.y + wave.h / 2.;
-            if volume == 0. {
+            if volume == 0. || self.effects.audio == AudioMode::Silent {
                 ui.c.hair(seen.x, middle, seen.w, 0., t.muted.fade(0.5));
             } else if let Some(region) = self.peaks.visible(&p.path, track, seconds(seen.x), seconds(seen.right()), self.waker) {
                 let mut x = seen.x.max(b.x + 2.0);

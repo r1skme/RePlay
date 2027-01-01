@@ -86,6 +86,8 @@ pub(super) struct Snapshot {
     place: f32,
     fade: f64,
     picture_fade: f64,
+    #[serde(default)]
+    audio: AudioMode,
     grade: Grade,
     styles: HashMap<PathBuf, guide::Style>,
     graphics: Vec<Graphic>,
@@ -156,6 +158,7 @@ impl Editor {
             place: self.place,
             fade: self.fade,
             picture_fade: self.effects.fade,
+            audio: self.effects.audio,
             grade: self.effects.grade,
             styles: self.effects.guides.iter().map(|(p, g)| (p.clone(), g.style.clone())).collect(),
             graphics: self.graphics.clone(),
@@ -210,6 +213,7 @@ impl Editor {
         self.fade = state.fade;
         self.effects.grade = state.grade;
         self.effects.fade = state.picture_fade;
+        self.effects.audio = state.audio;
         self.effects.guides.retain(|path, g| state.styles.contains_key(path) || !g.track.is_empty());
         for (path, guide) in &mut self.effects.guides {
             guide.style = state.styles.get(path).cloned().unwrap_or_default();

@@ -36,9 +36,10 @@ pub fn can_copy(parts: &[Part], _container: Container) -> Result<bool> {
 
 pub(super) fn audio_only(r: &Render) -> Result<bool> {
     if !r.effects.is_empty()
+        || r.quality != Quality::High
         || r.most_bytes != 0
         || r.shape != Shape::Bars
-        || (r.gains.is_empty() && r.effects.mixes.is_empty() && r.fade == 0.0)
+        || (r.gains.is_empty() && r.effects.mixes.is_empty() && r.fade == 0.0 && r.effects.audio == effects::AudioMode::Mix)
         || r.fps.1 == 0
     {
         return Ok(false);
@@ -59,19 +60,19 @@ pub(super) fn audio_only(r: &Render) -> Result<bool> {
     can_copy(&r.parts, r.container)
 }
 
-pub(super) fn remix(r: &Render, progress: Progress) -> Result<u64> {
-    let mut sound = SoundEncoder::open(SoundCodec::Aac, r.kbps, 0)?;
+pub(super) fn remix(r: &Render, plan: &AudioPlan, progress: Progress) -> Result<u64> {
+    let mut sound = AudioBus::open(plan, r.kbps)?;
     let first = Reader::open(&r.parts[0].path)?;
     let mut mux = Muxer::begin(&r.to, extension(r.container).replace("mkv", "matroska").as_str(), 0)?;
     mux.copy_stream(&first, first.video.ok_or_else(|| Error::new("no video"))?)?;
-    mux.add_mix(&sound.stream("Mix"))?;
+    for stream in &sound.streams {
+        mux.add_mix(stream)?;
+    }
     mux.about("title", &first.info().title);
     mux.about("comment", "RePlay");
     mux.start(if r.container == Container::Mkv { &[] } else { &[("movflags", "+faststart+use_metadata_tags")] })?;
     let total = r.seconds();
     let mut offset = 0.0;
-    let mut samples = 0i64;
-    let mut block = Vec::with_capacity(8192);
     let mut tick = 0;
     for part in &r.parts {
         let mut input = Reader::open(&part.path)?;
@@ -79,35 +80,7 @@ pub(super) fn remix(r: &Render, progress: Progress) -> Result<u64> {
         let frame = 1.0 / input.info().rate().max(1.0);
         input.select(&[video]);
         input.seek(part.from)?;
-        let mut music = SoundSource::open(&part.path, r.volumes(&part.path))?;
-        music.seek(part.from)?;
-        let first_sample = samples;
-        let end = ((offset + part.seconds()) * RATE as f64).round() as i64;
-        let mut advance = |goal: i64, mux: &mut Muxer| -> Result<()> {
-            while samples < goal.min(end) {
-                let count = (goal.min(end) - samples).min(4096) as usize;
-                block.clear();
-                music.next(count, &mut block)?;
-                for (n, pair) in block.chunks_exact_mut(2).enumerate() {
-                    let at = samples + n as i64;
-                    let edge = ((at - first_sample).min(end - at - 1) as f32 / 240.0).clamp(0.0, 1.0);
-                    let t = at as f64 / RATE as f64;
-                    let fade = if r.fade > 0.0 { (t.min(total - t) / r.fade).clamp(0.0, 1.0) as f32 } else { 1.0 };
-                    for s in pair {
-                        *s *= edge * fade;
-                    }
-                }
-                let mut written = Ok(());
-                sound.push(&block, |p| {
-                    if written.is_ok() {
-                        written = audio_packet(mux, p);
-                    }
-                })?;
-                written?;
-                samples += count as i64;
-            }
-            Ok(())
-        };
+        let mut audio = Segment::open(plan, part, offset, r.fade, total)?;
         let mut found = false;
         while let Some(p) = input.read()? {
             if p.stream != video {
@@ -125,7 +98,7 @@ pub(super) fn remix(r: &Render, progress: Progress) -> Result<u64> {
             found = true;
             mux.copy(&p, 0, offset - part.from)?;
             let elapsed = offset + p.time - part.from;
-            advance(((elapsed + frame) * RATE as f64).round() as i64, &mut mux)?;
+            audio.advance(((elapsed + frame) * RATE as f64).round() as i64, &mut sound, |track, packet| audio_packet(&mut mux, track, packet))?;
             tick += 1;
             if tick % 8 == 1 && !progress((elapsed / total).clamp(0.0, 1.0)) {
                 return Err(stopped());
@@ -134,7 +107,7 @@ pub(super) fn remix(r: &Render, progress: Progress) -> Result<u64> {
         if !found {
             return Err(Error::new("empty video section"));
         }
-        advance(end, &mut mux)?;
+        audio.advance(i64::MAX, &mut sound, |track, packet| audio_packet(&mut mux, track, packet))?;
         for (t, label) in &input.info().chapters {
             if *t >= part.from && *t < part.to {
                 mux.chapter(((offset + t - part.from) * 1e6) as i64, label);
@@ -142,13 +115,7 @@ pub(super) fn remix(r: &Render, progress: Progress) -> Result<u64> {
         }
         offset += part.seconds();
     }
-    let mut written = Ok(());
-    sound.finish(|p| {
-        if written.is_ok() {
-            written = audio_packet(&mut mux, p);
-        }
-    })?;
-    written?;
+    sound.finish(|track, packet| audio_packet(&mut mux, track, packet))?;
     if !progress(1.0) {
         return Err(stopped());
     }
@@ -156,6 +123,6 @@ pub(super) fn remix(r: &Render, progress: Progress) -> Result<u64> {
     Ok(std::fs::metadata(&r.to)?.len())
 }
 
-fn audio_packet(mux: &mut Muxer, p: Out<'_>) -> Result<()> {
-    mux.write(&Packet { pointer: None, stream: 1, key: true, pts: p.pts, dts: p.dts, data: p.data })
+fn audio_packet(mux: &mut Muxer, stream: u8, p: Out<'_>) -> Result<()> {
+    mux.write(&Packet { pointer: None, stream, key: true, pts: p.pts, dts: p.dts, data: p.data })
 }

@@ -46,7 +46,7 @@ pub enum Cmd {
 
 #[derive(Default)]
 pub struct View {
-    revision:u64,
+    revision: u64,
     pub picture: Option<(u32, u32, Vec<u8>)>,
     /// Seconds of the montage.
     pub time: f64,
@@ -65,22 +65,37 @@ impl Player {
         let (send, receive) = channel();
         let view: Arc<Mutex<View>> = Default::default();
         let shared = view.clone();
-        let worker = std::thread::Builder::new().name("player".into()).spawn(move || {
-            Work { waker, revision:0,view: shared, parts: Vec::new(), gains: Arc::new(Mutex::new(Arc::new(Mix::default()))), open: None, gpu: None, most: (1280, 720), time: 0.0, step: 1.0 / 60.0 }.run(receive);
-        }).ok();
+        let worker = std::thread::Builder::new()
+            .name("player".into())
+            .spawn(move || {
+                Work {
+                    waker,
+                    revision: 0,
+                    view: shared,
+                    parts: Vec::new(),
+                    gains: Arc::new(Mutex::new(Arc::new(Mix::default()))),
+                    open: None,
+                    gpu: None,
+                    most: (1280, 720),
+                    time: 0.0,
+                    step: 1.0 / 60.0,
+                }
+                .run(receive);
+            })
+            .ok();
         Player { worker, send, view }
     }
 
     /// Publish the new playhead synchronously. A frame decoded for a
     /// previous edit list must never reset the position of a reopened project.
-    pub fn set_parts(&self,parts:Vec<Part>,time:f64) {
-        let mut view=self.view.lock().unwrap();
-        view.revision=view.revision.wrapping_add(1);
-        view.time=time.clamp(0.,length(&parts));
-        view.playing=false;
-        view.picture=None;
+    pub fn set_parts(&self, parts: Vec<Part>, time: f64) {
+        let mut view = self.view.lock().unwrap();
+        view.revision = view.revision.wrapping_add(1);
+        view.time = time.clamp(0., length(&parts));
+        view.playing = false;
+        view.picture = None;
         view.problem.clear();
-        let _=self.send.send(Cmd::Parts(parts,view.time,view.revision));
+        let _ = self.send.send(Cmd::Parts(parts, view.time, view.revision));
     }
 
     pub fn tell(&self, c: Cmd) {
@@ -133,7 +148,7 @@ struct Open {
 }
 
 struct Work {
-    revision:u64,
+    revision: u64,
     waker: Waker,
     view: Arc<Mutex<View>>,
     parts: Vec<Part>,
@@ -163,14 +178,16 @@ impl Work {
             let mut list = vec![first];
             list.append(&mut early);
             list.extend(commands.try_iter());
-            if list.iter().any(|c| matches!(c, Cmd::Shutdown)) { return; }
+            if list.iter().any(|c| matches!(c, Cmd::Shutdown)) {
+                return;
+            }
             let mut go = None;
             let mut play = false;
             for c in list {
                 match c {
                     Cmd::Shutdown => return,
-                    Cmd::Parts(p, t,revision) => {
-                        self.revision=revision;
+                    Cmd::Parts(p, t, revision) => {
+                        self.revision = revision;
                         self.parts = p;
                         go = Some((t, true));
                     }
@@ -179,10 +196,10 @@ impl Work {
                     Cmd::Drag(t) => go = Some((t, false)),
                     Cmd::Play(on) => play = on,
                     Cmd::Step(n) => {
-                        let t=go.map_or(self.time,|g|g.0);
-                        let speed=locate(&self.parts,t).map_or(1.,|(i,_)|self.parts[i].speed);
-                        go=Some((t+n as f64*self.step/speed.max(0.25),true));
-                    },
+                        let t = go.map_or(self.time, |g| g.0);
+                        let speed = locate(&self.parts, t).map_or(1., |(i, _)| self.parts[i].speed);
+                        go = Some((t + n as f64 * self.step / speed.max(0.25), true));
+                    }
                     Cmd::Size(w, h) => {
                         if (w, h) != self.most {
                             self.most = (w.max(64), h.max(64));
@@ -212,7 +229,9 @@ impl Work {
 
     fn report(&self, r: replay_av::Result<()>) {
         let mut v = self.view.lock().unwrap();
-        if v.revision!=self.revision{return;}
+        if v.revision != self.revision {
+            return;
+        }
         v.time = self.time;
         v.problem = match r {
             Ok(()) => String::new(),
@@ -228,7 +247,9 @@ impl Work {
     fn show(&mut self, s: Shown, t: f64) {
         self.time = t;
         let mut v = self.view.lock().unwrap();
-        if v.revision!=self.revision{return;}
+        if v.revision != self.revision {
+            return;
+        }
         v.picture = Some((s.width, s.height, s.pixels));
         v.time = t;
         drop(v);
@@ -278,9 +299,11 @@ impl Work {
         let total = length(&self.parts);
         let Some((mut n, _)) = locate(&self.parts, self.time) else { return Ok(()) };
         {
-            let mut v=self.view.lock().unwrap();
-            if v.revision!=self.revision{return Ok(());}
-            v.playing=true;
+            let mut v = self.view.lock().unwrap();
+            if v.revision != self.revision {
+                return Ok(());
+            }
+            v.playing = true;
         }
         self.waker.wake();
         let speaker = Speaker::start(self.parts.clone(), self.time, self.gains.clone());
@@ -446,7 +469,9 @@ impl Drop for OutputStream {
             if self.1 {
                 if let Ok(volume) = self.0.GetService::<IAudioStreamVolume>() {
                     for gain in [0.60, 0.25, 0.06, 0.0] {
-                        if volume.SetAllVolumes(&[gain, gain]).is_err() { break; }
+                        if volume.SetAllVolumes(&[gain, gain]).is_err() {
+                            break;
+                        }
                         std::thread::sleep(Duration::from_millis(4));
                     }
                 }
@@ -463,15 +488,18 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(text)?;
         let client: IAudioClient = all.GetDefaultAudioEndpoint(eRender, eConsole).map_err(text)?.Activate(CLSCTX_ALL, None).map_err(text)?;
-        let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+        let format =
+            WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
         // 150 ms, so that a busy PC does not make it stutter.
-        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1_500_000, 0, &format, None).map_err(text)?;
+        client
+            .Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1_500_000, 0, &format, None)
+            .map_err(text)?;
         let room = client.GetBufferSize().map_err(text)?;
         let render: IAudioRenderClient = client.GetService().map_err(text)?;
         let (mut n, at) = locate(parts, from).ok_or("nothing to play")?;
         let mut done: f64 = parts[..n].iter().map(Part::seconds).sum();
         let mut volumes = gains.lock().unwrap().clone();
-        let mut source = PartSound::open(&parts[n].path, at, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
+        let mut source = PartSound::section(&parts[n].path, at, parts[n].to, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
         let mut written = 0i64;
         let mut stream = OutputStream(client.clone(), false);
         let total = ((length(parts) - from).max(0.0) * RATE as f64).round() as i64;
@@ -485,7 +513,7 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
                 continue;
             }
             let now = gains.lock().unwrap().clone();
-            if !Arc::ptr_eq(&now,&volumes) {
+            if !Arc::ptr_eq(&now, &volumes) {
                 volumes = now;
                 source.set_gains(volumes.at(&parts[n]));
             }
@@ -499,28 +527,36 @@ fn speak(parts: &[Part], from: f64, gains: &Mutex<Arc<Mix>>, stop: &AtomicBool, 
             } else if n + 1 < parts.len() {
                 done += parts[n].seconds();
                 n += 1;
-                source = PartSound::open(&parts[n].path, parts[n].from, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
+                source = PartSound::section(&parts[n].path, parts[n].from, parts[n].to, parts[n].speed, volumes.at(&parts[n])).map_err(words)?;
                 continue;
             } else {
                 sound.resize(free as usize * 2, 0.0);
             }
             let count = sound.len() as u32 / 2;
-            if stop.load(Ordering::Acquire) { break; }
-            if count == 0 || count > free || sound.len() % 2 != 0 { return Err("invalid preview block".into()); }
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            if count == 0 || count > free || sound.len() % 2 != 0 {
+                return Err("invalid preview block".into());
+            }
             let to = render.GetBuffer(count).map_err(text)? as *mut f32;
             for (i, s) in sound.iter().enumerate() {
                 let index = written + (i / 2) as i64;
                 let fade = if volumes.fade > 0. {
                     let a = from + index as f64 / RATE as f64;
                     let b = (total - index - 1) as f64 / RATE as f64;
-                    (a.min(b)/volumes.fade).clamp(0.,1.) as f32
-                } else { 1. };
+                    (a.min(b) / volumes.fade).clamp(0., 1.) as f32
+                } else {
+                    1.
+                };
                 *to.add(i) = preview_level(*s * fade, index, total - index - 1);
             }
             render.ReleaseBuffer(count, 0).map_err(text)?;
             written += count as i64;
             if !stream.1 {
-                if stop.load(Ordering::Acquire) { break; }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
                 client.Start().map_err(text)?;
                 stream.1 = true;
                 let _ = begun.send(());
