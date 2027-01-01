@@ -144,6 +144,8 @@ pub struct Devices {
     pub outputs: Vec<(String, String)>,
     /// Encoders that open on this PC, best first.
     pub encoders: Vec<Encoder>,
+    /// True only after a user-initiated capability test.
+    pub tested:bool,
     pub card: String,
 }
 
@@ -166,6 +168,7 @@ pub struct Encoder {
     pub codec: crate::ring::Codec,
     pub hardware: bool,
     pub ten_bit: bool,
+    /// Zero means the driver limit is unknown. Never infer it from a smaller successful probe.
     pub max_width: u32,
 }
 

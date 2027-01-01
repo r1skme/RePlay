@@ -128,6 +128,7 @@ pub fn status() -> Status {
 pub fn devices() -> Devices {
     let encoder = |name: &str, codec, ten_bit, max_width| Encoder { name: name.into(), codec, hardware: true, ten_bit, max_width };
     Devices {
+        tested:true,
         screens: vec![
             Screen { id: "a".into(), name: "XG27AQ".into(), width: 2560, height: 1440, hz: 165, main: true, hdr: false },
             Screen { id: "b".into(), name: "VG248".into(), width: 1920, height: 1080, hz: 144, main: false, hdr: true },

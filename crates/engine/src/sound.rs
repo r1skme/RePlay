@@ -467,6 +467,7 @@ fn id_of(d: &IMMDevice) -> Result<String> {
 
 /// Ids and names of everything that is plugged in.
 pub fn devices(microphones: bool) -> Vec<(String, String)> {
+    if std::env::var_os("REPLAY_TEST_SILENT").is_some(){return Vec::new();}
     // PKEY_Device_FriendlyName
     const NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
     let list = || -> Result<Vec<(String, String)>> {

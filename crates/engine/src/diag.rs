@@ -31,14 +31,30 @@ fn wish(codec: Codec, width: u32, height: u32, fps: u32, ten_bit: bool, vendor: 
     Wish { width, height, fps: (fps, 1), codec, quality: Quality::High, ten_bit, vendor, ..Default::default() }
 }
 
-/// Encoders that open on the card of this screen. Takes a second, so the answer is kept.
-pub fn encoders(monitor: HMONITOR) -> (String, Vec<Encoder>) {
-    use std::sync::Mutex;
-    static KNOWN: Mutex<Option<(String, Vec<Encoder>)>> = Mutex::new(None);
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(k) = &*known {
-        return k.clone();
+/// Fast discovery. Opening Settings must not start extra encoder sessions,
+/// allocate 8K surfaces, or stall the recorder while the driver loads.
+pub fn devices(selected: Option<&str>,test:bool)->replay_core::ipc::Devices{
+    crate::keep_com();
+    let screens=gpu::screens();
+    let display=screens.iter().find(|(_,s)|Some(s.id.as_str())==selected)
+        .or_else(||screens.iter().find(|(_,s)|s.main))
+        .map_or_else(gpu::main_monitor,|s|s.0);
+    let (card,encoders)=if test {encoders(display)}
+        else{
+            let name=gpu::output_of(display).and_then(|(adapter,_)|unsafe{adapter.GetDesc1()}.ok())
+                .map(|desc|gpu::text(&desc.Description)).unwrap_or_default();
+            (name,Vec::new())
+        };
+    replay_core::ipc::Devices{
+        screens:screens.into_iter().map(|(_,s)|s).collect(),card,encoders,tested:test,
+        microphones:sound::devices(true),outputs:sound::devices(false),
     }
+}
+
+/// A user-initiated 720p trial on this display's adapter. The full report
+/// separately measures throughput at larger sizes. An encoder opening
+/// at 7680 pixels does not prove it can accept 8192.
+pub fn encoders(monitor: HMONITOR) -> (String, Vec<Encoder>) {
     let mut list = Vec::new();
     let Ok(gpu) = Gpu::open(monitor) else { return (String::new(), list) };
     if !gpu.software {
@@ -46,15 +62,13 @@ pub fn encoders(monitor: HMONITOR) -> (String, Vec<Encoder>) {
             let codec = codec_of(name);
             let opens = |w, h, ten| VideoEncoder::open_named(name, codec, &wish(codec, w, h, 60, ten, gpu.vendor), Some(gpu.device.as_raw())).is_ok();
             if opens(1280, 720, false) {
-                let max_width = if codec != Codec::H264 && opens(7680, 4320, false) { 8192 } else { 4096 };
-                list.push(Encoder { name: name.to_string(), codec, hardware: true, ten_bit: codec != Codec::H264 && opens(1280, 720, true), max_width });
+                list.push(Encoder { name: name.to_string(), codec, hardware: true, ten_bit: codec != Codec::H264 && opens(1280, 720, true), max_width:0 });
             }
         }
     }
     if VideoEncoder::open_named("h264_mf", Codec::H264, &wish(Codec::H264, 1280, 720, 30, false, 0), None).is_ok() {
-        list.push(Encoder { name: "h264_mf".into(), codec: Codec::H264, hardware: false, ten_bit: false, max_width: 4096 });
+        list.push(Encoder { name: "h264_mf".into(), codec: Codec::H264, hardware: false, ten_bit: false, max_width: 0 });
     }
-    *known = Some((gpu.name.clone(), list.clone()));
     (gpu.name, list)
 }
 
@@ -103,8 +117,34 @@ fn speed(gpu: &Gpu, name: &str, width: u32, height: u32, ten_bit: bool) -> Resul
     Ok(format!("{:.0} FPS, first packet after {} ms, {} KB", got as f64 / seconds, first / 10_000, bytes / 1024))
 }
 
-/// Everything a developer wants to know about this PC. Names of files and people are left out.
+/// Write only the requested settings, not the user's raw configuration.
+/// Do not include paths, identifiers, window handles, app names or tokens.
+fn settings(c:&Config)->String{
+    use replay_core::config::Target;
+    let v=&c.video;
+    let source=match &v.target{
+        Target::Auto=>"automatic",Target::Screen(_)=>"display",Target::Window(_)=>"window",
+        Target::Region{..}=>"region",Target::Game=>"game",
+    };
+    let r=&c.replay;
+    let a=&c.audio;
+    serde_json::json!({
+        "source":source,"size":v.size,"fit":v.fit,"fps":v.fps,"constant":v.constant,
+        "codec":v.codec,"ten_bit":v.ten_bit,"hdr":v.hdr,"quality":v.quality,"mbps":v.mbps,
+        "method":v.method,"priority":v.priority,"cursor":v.cursor,"guide":v.guide,
+        "replay":{"run":r.run,"seconds":r.seconds,"lead_in":r.lead_in,"keep":r.keep,"limit_gb":r.limit_gb},
+        "audio":{"codec":a.codec,"kbps":a.kbps,"separate":a.separate,"gate":a.mic_gate,
+            "tracks":a.tracks.iter().map(|t|(t.source,t.on,t.volume)).collect::<Vec<_>>()}
+    }).to_string()
+}
+
 pub fn report(c: &Config, mut progress: impl FnMut(&str)) -> String {
+    checked_report(c,|s|{progress(s);true}).unwrap_or_default()
+}
+
+/// Stop between short probes. Never publish a partially completed report.
+pub fn checked_report(c:&Config, mut progress:impl FnMut(&str)->bool)->Option<String>{
+    if !progress("devices"){return None;}
     // Without it Windows lists no sound devices.
     crate::keep_com();
     let mut r = String::new();
@@ -137,10 +177,10 @@ pub fn report(c: &Config, mut progress: impl FnMut(&str)) -> String {
     let main = screens.iter().find(|s| s.1.main).map_or_else(gpu::main_monitor, |s| s.0);
     let Ok(gpu) = Gpu::open(main) else {
         line("Direct3D does not work.".into());
-        return r;
+        return Some(r);
     };
     for method in [Method::Wgc, Method::Duplication] {
-        progress("screen");
+        if !progress("screen"){return None;}
         let text = match Source::open(&gpu, Wanted::Screen(main), &Options { method, cursor: true, fps: 500.0, hdr: true }) {
             Ok(mut s) => {
                 let (Ok(stop), begin, mut pictures) = (Signal::new(true), now(), 0) else { continue };
@@ -164,15 +204,15 @@ pub fn report(c: &Config, mut progress: impl FnMut(&str)) -> String {
             _ => &[(1920, 1080, false), (3840, 2160, true), (7680, 4320, false)],
         };
         for (w, h, ten) in sizes {
-            progress(name);
+            if !progress(name){return None;}
             let result = speed(&gpu, name, *w, *h, *ten).unwrap_or_else(|e| format!("does not work: {e}"));
             line(format!("{name} {w}x{h}{}: {result}", if *ten { " 10 bit" } else { "" }));
         }
     }
     line(String::new());
     line("Settings:".into());
-    line(serde_json::to_string(&(&c.video, &c.replay, &c.audio.tracks.iter().map(|t| (t.source, t.on, t.volume)).collect::<Vec<_>>())).unwrap_or_default());
-    r
+    line(settings(c));
+    progress("complete").then_some(r)
 }
 
 fn windows_version() -> String {
@@ -189,6 +229,25 @@ fn windows_version() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_leave_private_settings_out_and_can_be_cancelled(){
+        use replay_core::config::Target;
+        let private="private-example-93";
+        let mut c=Config::default();
+        c.video.target=Target::Screen(private.into());
+        c.video.encoder=private.into();
+        c.replay.folder=Some(private.into());
+        c.output.folder=private.into();
+        c.audio.tracks[0].app=private.into();
+        c.audio.tracks[0].device=private.into();
+        let text=settings(&c);
+        assert!(!text.contains(private));
+        assert!(text.contains("display") && text.contains("fps"));
+        let mut called=0;
+        assert!(checked_report(&c,|what|{called+=1;assert_eq!(what,"devices");false}).is_none());
+        assert_eq!(called,1);
+    }
 
     #[test]
     #[ignore = "requires explicit desktop capture permission and a local interactive session"]

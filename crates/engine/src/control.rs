@@ -10,7 +10,7 @@ use crate::sound::{self, Live};
 use crate::store::{self, Event, Msg, Record, Save, Store};
 use crate::{diag, picture, shot};
 use replay_core::config::{Action, Audio, Config, Method, Run, Size, Source, Target, Video};
-use replay_core::ipc::{Answer, Command, Devices, Status, Selection, ShotMode};
+use replay_core::ipc::{Answer, Command, Status, Selection, ShotMode};
 use replay_core::moment::Moment;
 use replay_core::ring::{Place, Settings};
 use replay_core::{SECOND, files, i18n, log, paths, tr};
@@ -47,6 +47,9 @@ impl Handle {
     }
 
     pub fn ask(&self, c: Command) -> Answer {
+        if c==Command::Devices {
+            return Answer::Devices(diag::devices(None,false));
+        }
         let (send, receive) = channel();
         self.tell(Act::Ask(c, send));
         receive.recv_timeout(Duration::from_secs(20)).unwrap_or(Answer::Failed { why: tr("Рекордер не отвечает", "The recorder does not answer").into() })
@@ -585,7 +588,9 @@ impl Control {
         let failed = |why: &str| Answer::Failed { why: why.into() };
         match c {
             Command::Status => return Answer::Status(Box::new(self.status())),
-            Command::Devices => return Answer::Devices(self.devices()),
+            // The pipe server calls Handle::ask, which resolves this query
+            // without entering the stream controller.
+            Command::Devices => return Answer::Devices(diag::devices(self.c.video.target.screen(),false)),
             Command::Save { seconds, title } => {
                 if self.ring.is_none() {
                     return failed(tr("Повтор выключен", "Replay is off"));
@@ -997,12 +1002,7 @@ impl Control {
         s
     }
 
-    fn devices(&self) -> Devices {
-        let screens = gpu::screens();
-        let main = screens.iter().find(|s| s.1.main).map_or_else(gpu::main_monitor, |s| s.0);
-        let (card, encoders) = diag::encoders(main);
-        Devices { screens: screens.into_iter().map(|s| s.1).collect(), microphones: sound::devices(true), outputs: sound::devices(false), encoders, card }
-    }
+
 }
 
 fn disconnected()->&'static str{

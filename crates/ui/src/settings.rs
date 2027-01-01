@@ -424,10 +424,11 @@ impl Settings {
             .unwrap_or_default();
         let note = match devices {
             None => String::new(),
+            Some(d) if !d.tested => format!("{}  ·  {}", d.card, tr("Проверка кодеков в разделе «Диагностика».","Check codecs in Diagnostics.")),
             Some(_) if works.is_empty() => {
-                tr("Видеокарта не кодирует видео, это будет делать процессор.", "The graphics card does not encode video, so the CPU will.").into()
+                tr("Аппаратные кодировщики сейчас недоступны. Повторите проверку в диагностике.", "Hardware encoders unavailable. Retry the check in Diagnostics.").into()
             }
-            Some(d) => format!("{}: {}", d.card, works.join(", ")),
+            Some(d) => format!("{}  ·  {}", d.card, works.join(", ")),
         };
         let codecs = named(&[
             (CodecWish::Auto, tr("Автоматически", "Automatic")),
@@ -604,6 +605,11 @@ impl Settings {
     fn sound(&mut self, f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
         let status = s.status.clone().unwrap_or_default();
         f.heading(tr("Источники звука", "Audio sources"));
+        let label=if s.scanning_devices {tr("Обновление…","Refreshing…")}else{tr("Обновить устройства","Refresh devices")};
+        let bw=f.ui.button_width(label,None);
+        if f.ui.button_on(id("sound list",0),rect(f.x+f.w-bw,f.y-45.,bw,32.),label,None,Kind::Ghost,!s.scanning_devices){
+            s.devices(false);
+        }
         let several = s.c.audio.tracks.iter().filter(|t| t.on).count() > 1;
         let mut gone = None;
         for (n, track) in s.c.audio.tracks.iter_mut().enumerate() {
@@ -1220,8 +1226,14 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     }
     if let Some(d) = devices {
         fact(f, tr("Видеокарта", "Graphics card"), &d.card);
+        let verify=if s.scanning_devices {tr("Проверяем…","Checking…")}else{tr("Проверить","Check")};
+        if f.button(id("verify codecs",0),tr("Доступные кодировщики","Available encoders"),
+            tr("Короткая проверка в 720p без записи экрана. Полный тест доступен ниже.","Short 720p check with no capture. A full test is available below."),verify)
+           && !s.scanning_devices {
+            s.devices(true);
+        }
         for e in &d.encoders {
-            let mut about = format!("{} {} px", tr("до", "up to"), e.max_width);
+            let mut about = format!("{} · 1280 × 720", if e.hardware {tr("Видеокарта","GPU")}else{"CPU"});
             if e.ten_bit {
                 about += tr(", 10 бит", ", 10 bit");
             }
@@ -1285,18 +1297,18 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     if f.button(
         id("report", 0),
         tr("Отчёт для разработчика", "Report for the developer"),
-        tr("Проверит захват и кодировщики. Отчёт сохранится на этом компьютере.", "Test capture and encoders and save the report on this computer."),
+        tr("Тест основного экрана и кодировщиков. На диске останется только текстовый отчёт.", "Tests primary display capture and encoders. Only a text report is saved locally."),
         tr("Составить", "Make"),
     ) {
         let c = s.c.clone();
         s.jobs.add(tr("Отчёт", "Report"), move |progress| {
             let mut step = 0.0;
-            let text = replay_engine::diag::report(&c, |_| {
+            let text = replay_engine::diag::checked_report(&c, |phase| {
                 step += 1.0;
-                progress(step / 14.0);
-            });
+                progress(if phase=="complete"{1.}else{step/14.0})
+            }).ok_or_else(String::new)?;
             let path = paths::cache().join("report.txt");
-            std::fs::write(&path, &text).map_err(|e| e.to_string())?;
+            replay_core::files::replace_document(&path,text.as_bytes()).map_err(|e| e.to_string())?;
             Ok(Outcome { text: tr("Отчёт сохранён", "Report saved").into(), path: Some(path) })
         });
     }
@@ -1311,13 +1323,15 @@ fn help(f: &mut Form, s: &mut Shared, devices: Option<&Devices>) {
     ) {
         s.dialog = Some(Dialog::Ask {
             title: tr("Сбросить все настройки?", "Reset all settings?").into(),
-            text: tr("Папка с клипами и сами клипы не изменятся.", "The folder with the clips and the clips stay as they are.").into(),
+            text: tr("Текущий источник видео, папка и сохранённые клипы останутся прежними.", "Your current capture source, folder and saved clips will stay the same.").into(),
             button: tr("Сбросить", "Reset").into(),
             danger: true,
             act: Some(Box::new(|s| {
                 let folder = s.c.output.folder.clone();
+                let source=s.c.video.target.clone();
                 s.c = Config { first_run_done: true, ..Default::default() };
                 s.c.output.folder = folder;
+                s.c.video.target=source;
             })),
         });
     }

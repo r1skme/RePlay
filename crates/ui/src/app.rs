@@ -63,6 +63,7 @@ pub struct Shared {
     pub c: Config,
     pub waker: Waker,
     pub link: Link,
+    pub(crate) scanning_devices: bool,
     pub jobs: Jobs,
     pub library: Library,
     pub thumbs: Thumbs,
@@ -110,6 +111,30 @@ impl Shared {
         Ok(())
     }
 
+    /// Discovery runs in the UI process, separately from the recorder,
+    /// hotkey loop, and the status/command connection.
+    pub(crate) fn devices(&mut self,test:bool){
+        if self.scanning_devices || self.waker.handle().is_invalid(){return;}
+        let monitor=self.c.video.target.screen().map(str::to_owned);
+        self.scanning_devices=true;
+        let chosen=monitor.clone();
+        let task=self.try_aside(move||replay_engine::diag::devices(chosen.as_deref(),test),move|s,devices|{
+            s.scanning_devices=false;
+            if s.c.video.target.screen()!=monitor.as_deref(){
+                s.devices(false);
+                return;
+            }
+            if test && devices.encoders.is_empty(){
+                s.complain(tr("Проверка не нашла доступных кодировщиков","The check found no available encoders"));
+            }
+            s.link.seen.lock().unwrap().devices=Some(devices);
+        });
+        if let Err(e)=task{
+            self.scanning_devices=false;
+            self.complain(e.to_string());
+        }
+    }
+
     pub fn key_of(&self, a: config::Action) -> String {
         self.c.keys.get(&a).copied().flatten().map(config::key_name).unwrap_or_default()
     }
@@ -140,6 +165,7 @@ impl Main {
         let s = Shared {
             waker,
             link,
+            scanning_devices:false,
             jobs: Jobs::start(waker),
             library,
             thumbs: Thumbs::start(waker),
@@ -226,6 +252,10 @@ impl Main {
             Ok(()) => {
                 if self.saved.output.folder != self.s.c.output.folder {
                     self.s.refresh();
+                }
+                if self.saved.video.target.screen()!=self.s.c.video.target.screen(){
+                    self.s.link.seen.lock().unwrap().devices=None;
+                    if self.page==Page::Settings {self.s.devices(false);}
                 }
                 self.saved = self.s.c.clone();
                 self.retry_at = None;
@@ -346,7 +376,7 @@ impl Main {
             }
         }
         if self.page == Page::Settings && self.s.link.seen.lock().unwrap().devices.is_none() {
-            self.s.link.ask_devices();
+            self.s.devices(false);
         }
     }
 

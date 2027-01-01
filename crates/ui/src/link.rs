@@ -17,14 +17,9 @@ pub struct Seen {
     pub told: Vec<String>,
 }
 
-enum Ask {
-    Do(Command),
-    Devices,
-}
-
 #[derive(Clone)]
 pub struct Link {
-    send: Option<Sender<Ask>>,
+    send: Option<Sender<Command>>,
     pub seen: Arc<Mutex<Seen>>,
 }
 
@@ -50,7 +45,7 @@ impl Link {
                 }
                 let hidden = unsafe { IsIconic(waker.handle()) }.as_bool();
                 match receive.recv_timeout(Duration::from_millis(if hidden { 3000 } else { 500 })) {
-                    Ok(Ask::Do(c)) => {
+                    Ok(c) => {
                         let why = match ipc::ask(&c) {
                             Ok(Answer::Failed { why }) => why,
                             Ok(_) => continue,
@@ -58,12 +53,6 @@ impl Link {
                         };
                         shared.lock().unwrap().told.push(why);
                         waker.wake();
-                    }
-                    Ok(Ask::Devices) => {
-                        if let Ok(Answer::Devices(d)) = ipc::ask(&Command::Devices) {
-                            shared.lock().unwrap().devices = Some(d);
-                            waker.wake();
-                        }
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -80,13 +69,7 @@ impl Link {
 
     pub fn tell(&self, c: Command) {
         if let Some(s) = &self.send {
-            let _ = s.send(Ask::Do(c));
-        }
-    }
-
-    pub fn ask_devices(&self) {
-        if let Some(s) = &self.send {
-            let _ = s.send(Ask::Devices);
+            let _ = s.send(c);
         }
     }
 
