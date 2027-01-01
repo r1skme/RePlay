@@ -4,6 +4,7 @@ mod select;
 pub mod separate;
 pub(crate) use select::capture_on;
 pub mod movie;
+pub mod scroll;
 pub mod stitch;
 pub use select::{again, capture, is_region};
 

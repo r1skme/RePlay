@@ -194,7 +194,7 @@ impl App for Panel{
     }
 }
 
-fn place(window:HWND,s:Selection)->bool{
+pub(crate) fn place(window:HWND,s:Selection)->bool{
     unsafe{
         let excluded=SetWindowDisplayAffinity(window,WDA_EXCLUDEFROMCAPTURE).is_ok();
         let mut rect=RECT::default();

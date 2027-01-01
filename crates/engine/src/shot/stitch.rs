@@ -143,12 +143,18 @@ impl Strip {
             self.height -= d;
         }
     }
-    pub fn push(&mut self, s: Shot) -> Result<Overlap, Problem> {
+    pub(super) fn room(&self)->bool{
+        self.frames.len()<80 && (self.frames.len()+1)*self.current().pixels.len()<=480_000_000
+            && picture::valid_size(self.current().width,self.height+2)
+    }
+    pub fn push(&mut self,s:Shot)->Result<Overlap,Problem>{self.join(s,false)}
+    pub(super) fn push_stable(&mut self,s:Shot)->Result<Overlap,Problem>{self.join(s,true)}
+    fn join(&mut self, s: Shot, automatic:bool) -> Result<Overlap, Problem> {
         let last = self.current();
-        if self.frames.len() >= 80 || (self.frames.len() + 1) * last.pixels.len() > 480_000_000 {
-            return Err(Problem::Full);
-        }
-        let offset = align(last, &s)?;
+        if !self.room(){return Err(Problem::Full);}
+        let offset=align(last,&s)?;
+        if automatic && offset.confidence<72{return Err(Problem::Unrelated);}
+        if automatic && offset.advance<4{return Err(Problem::Static);}
         if !picture::valid_size(last.width, self.height + offset.advance) {
             return Err(Problem::Full);
         }

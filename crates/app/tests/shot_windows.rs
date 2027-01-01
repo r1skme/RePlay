@@ -69,6 +69,7 @@ fn frame_pipe_and_window_handoff() {
         ("--region", "RePlayRegion", Some(VK_E), "RePlayAnnotate"),
         ("--region", "RePlayRegion", Some(VK_P), "RePlayPinned"),
         ("--region", "RePlayRegion", Some(VK_W), "RePlayScroll"),
+        ("--region", "RePlayRegion", Some(VK_W), "RePlayScrollEdit"),
         ("--region", "RePlayRegion", Some(VK_G), "RePlayGif"),
         ("--region", "RePlayRegion", Some(VK_T), "RePlayAnnotate"),
         ("--region", "RePlayRegion", None, ""),
@@ -110,7 +111,12 @@ fn frame_pipe_and_window_handoff() {
                     PostMessageW(Some(h), WM_KEYDOWN, WPARAM(VK_RETURN.0 as usize), LPARAM(0)).unwrap();
                 }
             }
-            h = window(&mut child, next);
+            let handoff=next=="RePlayScrollEdit";
+            h = window(&mut child,if handoff{"RePlayScroll"}else{next});
+            if handoff{
+                unsafe{PostMessageW(Some(h),WM_KEYDOWN,WPARAM(VK_RETURN.0 as usize),LPARAM(0)).unwrap();}
+                h=window(&mut child,"RePlayAnnotate");
+            }
         }
         unsafe {
             PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
