@@ -241,6 +241,8 @@ impl Default for Output {
 pub struct Shots {
     /// Let the user review the capture before saving or copying anything.
     pub annotate: bool,
+    /// Keep screenshots together directly under the library.
+    pub subfolder: bool,
     pub format: ShotFormat,
     pub clipboard: bool,
     pub save: bool,
@@ -249,7 +251,7 @@ pub struct Shots {
 
 impl Default for Shots {
     fn default() -> Self {
-        Shots { annotate:false, format: ShotFormat::Png, clipboard: false, save: true, cursor: false }
+        Shots { annotate:false,subfolder:false, format: ShotFormat::Png, clipboard: false, save: true, cursor: false }
     }
 }
 

@@ -151,7 +151,7 @@ fn settings_and_a_new_hotkey() {
         t.on = matches!(t.source, Source::System | Source::Mic | Source::Game);
     }
     m.page = Page::Settings;
-    for (n, section) in [Section::Video, Section::Replay, Section::Sound, Section::Keys, Section::Files, Section::Games, Section::General, Section::Help]
+    for (n, section) in [Section::Video, Section::Replay, Section::Sound, Section::Keys, Section::Files, Section::Games, Section::General, Section::Help, Section::Shots]
         .into_iter()
         .enumerate()
     {
@@ -162,7 +162,7 @@ fn settings_and_a_new_hotkey() {
     assert!(!m.s.c.integrations.api.token.is_empty());
     m.settings.section = Section::Keys;
     settle(&mut stage, &mut m);
-    stage.click(&mut m, 780.0, 51.0 + 22.0 + 36.0 + 24.0);
+    stage.click(&mut m, 865.,136.);
     assert!(m.wants_a_key());
     stage.key(&mut m, VK_F7, false);
     assert!(!m.wants_a_key());
@@ -232,4 +232,41 @@ fn tutorial_editor_can_reopen_and_export_the_same_decisions() {
     let info = save(&mut stage, &mut m);
     assert!((info.seconds - 12.).abs() < 0.08);
     assert!(!replay_core::guide::sidecar(&info.path).exists());
+}
+
+#[test]
+fn find_settings_choose_profile_and_restore_without_changing_privacy() {
+    let p=clips("profiles");
+    let (mut stage,mut m,_)=window(&p,Lang::Ru);
+    stage.key(&mut m,VK_4,true);
+    settle(&mut stage,&mut m);
+    assert_eq!(m.page,Page::Settings);
+    let before=m.s.c.clone();
+    stage.click(&mut m,650.,147.);
+    assert!(m.s.c.video.guide);
+    assert_eq!((&m.s.c.audio,&m.s.c.shots,&m.s.c.video.target),(&before.audio,&before.shots,&before.video.target));
+    settle(&mut stage,&mut m);
+    keep(&stage,"settings-guide");
+    stage.click(&mut m,988.,84.);
+    assert_eq!(m.s.c,before);
+    stage.click(&mut m,925.,145.);
+    assert_eq!((m.s.c.video.fps,m.s.c.video.size),(30,config::Size::Height(1080)));
+    stage.click(&mut m,90.,250.);
+    assert_eq!(m.settings.section,Section::Shots);
+    stage.key(&mut m,VK_F,true);
+    stage.input.text="NVENC".into();
+    stage.frame(&mut m);
+    settle(&mut stage,&mut m);
+    keep(&stage,"settings-find");
+    stage.key(&mut m,VK_RETURN,false);
+    settle(&mut stage,&mut m);
+    assert_eq!(m.settings.section,Section::Video);
+    keep(&stage,"settings-found");
+    stage.key(&mut m,VK_1,true);
+    assert_eq!(m.page,Page::Home);
+    let mut compact=Stage::new((900.,600.),1.5).unwrap();
+    stage.key(&mut m,VK_4,true);
+    m.s.c.theme=config::Theme::Light;
+    settle(&mut compact,&mut m);
+    keep(&compact,"settings-compact");
 }

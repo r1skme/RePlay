@@ -192,6 +192,7 @@ impl Editor {
                 };
                 c.output.folder = folder;
                 c.output.by_game = false;
+                c.shots.subfolder=false;
             }
             let mut out = doc.render(&source, percent).map_err(|e| e.message())?;
             let path = match action {

@@ -90,7 +90,7 @@ fn by_gdi(wanted: Wanted) -> Result<Shot> {
 pub fn keep(s: &mut Shot, c: &Config, title: &str) -> std::io::Result<Option<PathBuf>> {
     let mut path = None;
     if c.shots.save || !c.shots.clipboard {
-        let folder = if c.output.by_game { c.output.folder.join(files::clean(title)) } else { c.output.folder.clone() };
+        let folder = if c.shots.subfolder {c.output.folder.join("Screenshots")} else if c.output.by_game { c.output.folder.join(files::clean(title)) } else { c.output.folder.clone() };
         let extension = if c.shots.format == ShotFormat::Jpg { "jpg" } else { "png" };
         let p = files::new_path(&folder, title, extension)?;
         let pending = files::Pending::new(&p)?;

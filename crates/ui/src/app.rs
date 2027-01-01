@@ -205,7 +205,10 @@ impl Main {
             let w = ui.c.measure(name, Style::Strong) + 28.0;
             let r = rect(x, 0.0, w, BAR);
             ui.s.solid.push(r);
-            let touch = ui.touch(id("tab", n), r);
+            let touch = ui.control(id("tab", n), r);
+            if touch.focused {
+                ui.c.stroke(r.pad(3.,5.),5.,1.,t.accent);
+            }
             let on = page == self.page;
             let p = ui.ease(id("tab ink", n), if on { 1.0 } else if touch.hot { 0.6 } else { 0.0 });
             ui.c.text(r, name, Style::Strong, t.muted.mix(t.text, p), Align::Centre);
@@ -217,9 +220,11 @@ impl Main {
             if touch.hot {
                 ui.s.pointer = Pointer::Hand;
             }
-            if touch.pressed {
+            let shortcut=char::from(b'1'+n as u8);
+            if touch.clicked || (ui.enabled && !ui.is_editing() && !self.settings.is_waiting_for_key() && ui.i.ctrl_key(shortcut)) {
                 self.s.go = Some(Go::Page(page));
             }
+            ui.tip(id("tab key",n),touch,r,&format!("{name}  ·  Ctrl+{shortcut}"));
             x += w;
         }
         ui.c.hair(0.0, BAR, ui.c.area().w, 0.0, t.line);
@@ -250,7 +255,7 @@ impl Main {
         match go {
             Go::Page(p) => self.page = p,
             Go::Settings(s) => {
-                self.settings.section = s;
+                self.settings.select(s);
                 self.page = Page::Settings;
             }
             Go::Edit(files) => {
@@ -266,6 +271,9 @@ impl Main {
             self.s.thumbs.drop_waiting();
             if old == Page::Editor {
                 self.editor.pause();
+            }
+            if old == Page::Settings {
+                self.settings.stop_waiting(&self.s);
             }
         }
         if self.page == Page::Settings && self.s.link.seen.lock().unwrap().devices.is_none() {

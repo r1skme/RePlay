@@ -293,7 +293,7 @@ impl Home {
                 );
             }
             Some(6) => (s.launch)(&["--qr".into()]),
-            Some(7) => s.go = Some(Go::Settings(Section::Files)),
+            Some(7) => s.go = Some(Go::Settings(Section::Shots)),
             _ => {}
         }
     }
