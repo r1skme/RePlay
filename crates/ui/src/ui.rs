@@ -133,6 +133,8 @@ struct Popup {
     items: Vec<String>,
     current: usize,
     scroll: f32,
+    drag: Option<f32>,
+    wheel: f32,
     fresh: bool,
     width: f32,
 }
@@ -201,10 +203,13 @@ pub struct Touch {
     pub focused: bool,
 }
 
+const POPUP_ROW:f32=32.;
+
 fn popup_rect(area:Rect,from:Rect,width:f32,content:f32)->Rect{
     let below=area.bottom()-from.bottom()-16.;
     let above=from.y-area.y-16.;
     let height=(content+8.).min(below.max(above)).clamp(40.,420.).min((area.h-16.).max(1.));
+    let height=if height>=40.{((height-8.)/POPUP_ROW).floor()*POPUP_ROW+8.}else{height};
     let width=width.min((area.w-16.).max(1.));
     let y=if height<=below||below>=above{from.bottom()+4.}else{from.y-4.-height};
     let x=from.x.min(area.right()-width-8.).max(area.x+8.);
@@ -551,7 +556,7 @@ impl<'a> Ui<'a> {
     /// Opens a list below a box. `chosen` tells later what was taken.
     pub fn open_menu(&mut self, id: Id, from: Rect, items: Vec<String>, current: usize) {
         let width = items.iter().map(|i| self.c.measure(i, Style::Body) + 44.0).fold(from.w, f32::max).min(460.0);
-        self.s.popup = Some(Popup { id, from, items, current, scroll: f32::NAN, fresh: true, width });
+        self.s.popup = Some(Popup { id, from, items, current, scroll: f32::NAN, drag:None, wheel:0., fresh: true, width });
         self.s.again = true;
     }
 
@@ -567,15 +572,33 @@ impl<'a> Ui<'a> {
 
     fn draw_popup(&mut self) {
         let Some(mut p) = self.s.popup.take() else { return };
-        const ROW: f32 = 32.0;
+        const ROW: f32 = POPUP_ROW;
         let all = p.items.len() as f32 * ROW;
         let b=popup_rect(self.floating,p.from,p.width,all);
         let inner = b.pad(4.0, 4.0);
         let most = (all - inner.h).max(0.0);
         if p.scroll.is_nan() {
-            p.scroll = if p.current < p.items.len() { (p.current as f32 * ROW - inner.h / 2.0).clamp(0.0, most) } else { 0.0 };
+            p.scroll = if p.current < p.items.len() { ((p.current as f32-(inner.h/(2.*ROW)).floor())*ROW).clamp(0.0,most) } else { 0.0 };
         }
-        p.scroll = (p.scroll - self.i.wheel * ROW * 2.0).clamp(0.0, most);
+        // Keep a touchpad's sub-row increments, but always stop on a full item.
+        p.wheel+=self.i.wheel*2.;
+        p.scroll=(p.scroll-p.wheel.trunc()*ROW).clamp(0.,most);
+        p.wheel=p.wheel.fract();
+        let track=rect(b.right()-15.,inner.y,15.,inner.h);
+        let on_track=most>0. && track.has(self.i.mouse);
+        let bar=(inner.h*inner.h/all.max(1.)).max(20.).min(inner.h);
+        let travel=(inner.h-bar).max(1.);
+        if on_track && self.i.pressed && !p.fresh{
+            let dy=self.i.mouse.1-inner.y-travel*p.scroll/most;
+            p.drag=Some(if (0.0..=bar).contains(&dy){dy}else{bar/2.});
+        }
+        let dragging=p.drag.is_some();
+        if let Some(shift)=p.drag{
+            let at=(self.i.mouse.1-inner.y-shift)*most/travel;
+            p.scroll=((at/ROW).round()*ROW).clamp(0.,most);
+            if !self.i.down||self.i.released{p.drag=None;}
+        }
+        if on_track||dragging{self.s.pointer=Pointer::Hand;}
         self.c.shadow(b, 8.0, 1.6);
         self.c.fill(b, 8.0, self.t.panel);
         self.c.stroke(b, 8.0, 1.0, self.t.line);
@@ -587,7 +610,7 @@ impl<'a> Ui<'a> {
                 continue;
             }
             let line = text == "-";
-            let hot = row.has(self.i.mouse) && inner.has(self.i.mouse) && !line;
+            let hot = !on_track && !dragging && row.has(self.i.mouse) && inner.has(self.i.mouse) && !line;
             if line {
                 self.c.hair(row.x + 8.0, row.y + ROW / 2.0, row.w - 16.0, 0.0, self.t.line);
                 continue;
@@ -607,24 +630,26 @@ impl<'a> Ui<'a> {
         }
         self.c.unclip();
         if most > 0.0 {
-            let bar = inner.h * inner.h / all;
-            self.c.fill(rect(b.right() - 6.0, inner.y + (inner.h - bar) * p.scroll / most, 3.0, bar), 1.5, self.t.muted.fade(0.6));
+            let w=if on_track||dragging{6.}else{3.};
+            self.c.fill(rect(b.right()-w-3.,inner.y+travel*p.scroll/most,w,bar),w/2.,self.t.muted.fade(if on_track||dragging{1.}else{0.6}));
         }
-        for (k, by) in [(VK_DOWN, 1i32), (VK_UP, -1)] {
-            if self.i.key(k) {
-                let mut n = p.current as i32;
-                loop {
-                    n += by;
-                    if n < 0 || n >= p.items.len() as i32 {
+        let page=(inner.h/ROW).floor().max(1.) as i32;
+        for (k, by) in [(VK_DOWN,1),(VK_UP,-1),(VK_HOME,1),(VK_END,-1),(VK_NEXT,page),(VK_PRIOR,-page)]{
+            if self.i.key(k) && !p.items.is_empty(){
+                let last=p.items.len() as i32-1;
+                let mut n=if k==VK_HOME{0}else if k==VK_END{last}else if p.current>=p.items.len(){
+                    if by>0{0}else{last}
+                }else{(p.current as i32+by).clamp(0,last)};
+                while (0..=last).contains(&n) {
+                    if p.items[n as usize] != "-"{
+                        p.current=n as usize;
+                        let top=p.current as f32*ROW;
+                        p.scroll=p.scroll.clamp((top+ROW-inner.h).clamp(0.,most),top.min(most));
                         break;
                     }
-                    if p.items[n as usize] != "-" {
-                        p.current = n as usize;
-                        p.scroll = (p.scroll).clamp(((p.current + 1) as f32 * ROW - inner.h).clamp(0.0, most), (p.current as f32 * ROW).min(most).max(0.0));
-                        break;
-                    }
+                    n+=by.signum();
                 }
-                self.s.again = true;
+                self.s.again=true;
             }
         }
         if self.i.key(VK_RETURN) && !p.fresh && p.current < p.items.len() {
@@ -806,6 +831,7 @@ mod float_tests{
                     let choice=popup_rect(screen,rect(x,y,38.,35.),196.,content);
                     assert_eq!(choice.common(screen),choice);
                     assert!(choice.h>=40.);
+                    assert_eq!((choice.h-8.)%POPUP_ROW,0.);
                 }
             }
         }
