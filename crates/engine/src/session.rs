@@ -9,13 +9,14 @@ use replay_core::config::{Config, Fit, Hdr, Size};
 use replay_core::pacer::{Pacer, Take};
 use replay_core::ring::Format;
 use replay_core::{SECOND, files, log};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 #[derive(Default, Debug)]
 pub struct Stats {
+    force_keyframe: AtomicBool,
     pub fresh: AtomicU64,
     pub repeated: AtomicU64,
     pub lost: AtomicU64,
@@ -194,7 +195,7 @@ impl Session {
             }
         };
         let guide = v.guide.then(|| crate::cursor::Guide::new(wanted,size,v.fit == Fit::Stretch));
-        let film = Film { guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
+        let film = Film { live:live.clone(),guide, source, wanted, options, converter, pacer: Pacer::new(v.fps, 1, start), gpu, constant: v.constant || v.guide, last: None, pending: false, send, stats: stats.clone(), pictures: encoder.pictures() };
         let (s, done) = (stop.clone(), finish(&end, &stop));
         threads.push(spawn("film", move || {
             let _coordinates=crate::gpu::physical_pixels();
@@ -224,6 +225,12 @@ impl Session {
         Ok(Session { stop, threads, about, stats, wanted, end })
     }
 
+    /// Give the next recording a decodable start without waiting for the
+    /// regular GOP boundary. Also used immediately after unpausing.
+    pub fn keyframe(&self) {
+        self.stats.force_keyframe.store(true, Ordering::Release);
+    }
+
     pub fn ended(&self) -> Option<End> {
         self.end.lock().unwrap().clone()
     }
@@ -247,6 +254,7 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> Result<JoinHandle<
 }
 
 struct Film {
+    live: Arc<Live>,
     guide: Option<crate::cursor::Guide>,
     source: Source,
     wanted: Wanted,
@@ -390,7 +398,13 @@ impl Film {
     fn send(&self, picture: Frame, slot: i64) {
         self.stats.total.fetch_add(1, Ordering::Relaxed);
         // Waiting here would only make the next pictures late too.
-        let pointer = self.guide.as_ref().map(|g| g.sample(&self.source.look()));
+        let pointer = self.guide.as_ref().map(|g| {
+            if self.live.guide_off.load(Ordering::Relaxed) {
+                replay_core::guide::Point::HIDDEN
+            } else {
+                g.sample(&self.source.look())
+            }
+        });
         if let Err(TrySendError::Full(_)) = self.send.try_send(Job { picture, pointer, slot }) {
             self.stats.lost.fetch_add(1, Ordering::Relaxed);
         }
@@ -420,11 +434,12 @@ fn encode(mut encoder: VideoEncoder, receive: Receiver<Job>, format: Format, sta
         Ok::<(), replay_av::Error>(())
     };
     for job in receive {
-        match encoder.send(&job.picture, job.slot, first) {
+        let key = stats.force_keyframe.swap(false, Ordering::AcqRel) || first;
+        match encoder.send(&job.picture, job.slot, key) {
             Ok(()) => {}
             Err(e) if e.is_again() => {
                 collect(&mut encoder, &mut format, &mut pointers)?;
-                encoder.send(&job.picture, job.slot, first)?;
+                encoder.send(&job.picture, job.slot, key)?;
             }
             Err(e) => return Err(e),
         }

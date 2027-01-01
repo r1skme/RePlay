@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
-use windows::Win32::Foundation::{ERROR_TIMEOUT, HANDLE, PROPERTYKEY};
+use windows::Win32::Foundation::{ERROR_TIMEOUT, PROPERTYKEY};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::*;
@@ -32,6 +32,31 @@ pub struct Live {
     pub reactions: AtomicU32,
     /// The process whose sound is "the game", 0 for none.
     pub game: AtomicU32,
+    /// The encoder's stream layout is fixed, but input levels are live.
+    requested: std::sync::RwLock<Option<Audio>>,
+    pub guide_off: AtomicBool,
+}
+
+impl Live {
+    pub fn adjust(&self, audio: &Audio) {
+        *self.requested.write().unwrap_or_else(|e| e.into_inner()) = Some(audio.clone());
+    }
+}
+
+/// Output track identity is independent of input gain, filtering, and
+/// optional copies to separate files. Ignore changes to unused sources.
+pub fn same_layout(a: &Audio,b: &Audio) -> bool {
+    let key = |t: &Track| (t.source, t.device.clone(), t.app.clone());
+    a.separate == b.separate && a.kbps == b.kbps && a.codec == b.codec
+        && a.tracks.iter().filter(|t|t.on).map(key).eq(b.tracks.iter().filter(|t|t.on).map(key))
+}
+
+// A source removed or replaced during a take is silenced immediately.
+// Its old stream remains in the container to avoid splitting the video.
+fn input_level(t: &Track, selected: &Audio, muted: bool) -> Option<u32> {
+    if t.source == Source::Mic && muted { return None; }
+    selected.tracks.iter().find(|s|s.on && s.source == t.source && s.device == t.device && s.app == t.app)
+        .map(|s| s.volume.min(400))
 }
 
 /// Places pieces of sound on one clock without holes. Devices run a little too fast or too slow and send nothing at
@@ -64,7 +89,11 @@ impl Timeline {
 
     fn silence(&mut self, samples: i64, out: &mut Vec<f32>) {
         if samples > 0 {
-            out.resize(out.len() + samples as usize * 2, 0.0);
+            // A sleep/resume discontinuity ends the video session. Never
+            // try to allocate hours of samples while waiting for it to stop.
+            if samples <= RATE * 5 {
+                out.resize(out.len() + samples as usize * 2, 0.0);
+            }
             self.written += samples;
         }
     }
@@ -215,8 +244,8 @@ pub fn titles(audio: &Audio) -> Vec<String> {
 }
 
 /// Whether a source belongs into the mix. Everything the PC plays already contains the game and the chat.
-fn in_mix(t: &Track, all: &[Track]) -> bool {
-    matches!(t.source, Source::Mic | Source::System) || !all.iter().any(|o| o.on && o.source == Source::System)
+fn in_mix(t: &Track, system: bool) -> bool {
+    matches!(t.source, Source::Mic | Source::System) || !system
 }
 
 /// Presses peaks together above 0.8 instead of cutting them off.
@@ -230,7 +259,8 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
     let _com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     let _class = crate::task_class("Capture");
     let tracks: Vec<Track> = audio.tracks.iter().filter(|t| t.on).cloned().collect();
-    let mixed: Vec<bool> = tracks.iter().map(|t| in_mix(t, &tracks)).collect();
+    let mut levels = vec![None;tracks.len()];
+    let mut mixed = vec![false;tracks.len()];
     let mut inputs: Vec<Input> = tracks
         .into_iter()
         .map(|track| Input { track, timeline: Timeline::new(start), ready: Vec::new(), device: None, next_look: 0, last_error: String::new(), gate: Gate::default() })
@@ -238,14 +268,38 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
     let mut mix: Vec<f32> = Vec::new();
     let mut failed = false;
     let mut ear = Ear::default();
+    let mut wait = Vec::with_capacity(inputs.len()+1);
+    wait.push(stop.0);
     loop {
-        let mut wait: Vec<HANDLE> = vec![stop.0];
+        wait.truncate(1);
         wait.extend(inputs.iter().filter_map(|i| i.device.as_ref()?.event.as_ref().map(|e| e.0)));
         // Ordinary devices keep a second of sound, so ten looks a second are plenty.
         let stopped = unsafe { WaitForMultipleObjects(&wait, false, 100) }.0 == 0;
         let t = now();
-        for i in &mut inputs {
-            i.listen(t, live);
+        let gate = {
+            // Never hold a lock while talking to a device or a codec.
+            let current=live.requested.read().unwrap_or_else(|e| e.into_inner());
+            let selected = current.as_ref().unwrap_or(audio);
+            for (n,i) in inputs.iter().enumerate(){
+                levels[n] = input_level(&i.track,selected, live.mic_muted.load(Ordering::Relaxed));
+            }
+            let system = inputs.iter().enumerate().any(|(n,i)| i.track.source == Source::System && levels[n].is_some());
+            for (n,i) in inputs.iter().enumerate(){
+                mixed[n] = in_mix(&i.track,system);
+            }
+            selected.mic_gate
+        };
+        for (n,i) in inputs.iter_mut().enumerate() {
+            if levels[n].is_some() {
+                i.listen(t, live);
+            } else {
+                // Release muted endpoints too. No queued speech may reappear
+                // after unmuting or be written into the isolated track.
+                i.device=None;
+                i.next_look=0;
+                i.ready.fill(0.);
+                i.timeline.idle(t,&mut i.ready);
+            }
         }
         let common = inputs.iter().map(|i| i.ready.len()).min().unwrap_or(0);
         if common >= RATE as usize / 100 * 2 || stopped {
@@ -255,10 +309,13 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
             let (mut loudest, mut loudest_mic) = (0f32, 0f32);
             for (n, i) in inputs.iter_mut().enumerate() {
                 let mic = i.track.source == Source::Mic;
-                let muted = mic && live.mic_muted.load(Ordering::Relaxed);
-                let volume = if muted { 0.0 } else { i.track.volume as f32 / 100.0 };
+                let muted = levels[n].is_none() || (mic && live.mic_muted.load(Ordering::Relaxed));
+                let volume = if muted { 0.0 } else { levels[n].unwrap_or(0) as f32 / 100.0 };
                 let sound = &mut i.ready[..common];
-                if mic && audio.mic_gate {
+                for s in sound.iter_mut(){
+                    if !s.is_finite() { *s = 0.; } else { *s = s.clamp(-4.,4.); }
+                }
+                if mic && gate {
                     i.gate.run(sound);
                 }
                 for s in sound.iter_mut() {
@@ -273,6 +330,9 @@ pub fn run(audio: &Audio, mut encoders: Vec<SoundEncoder>, start: i64, stop: &Si
                     for (m, s) in mix.iter_mut().zip(sound.iter()) {
                         *m += s;
                     }
+                }
+                if separate {
+                    for s in sound.iter_mut(){ *s = soften(*s); }
                 }
                 if separate
                     && let Err(e) = encoders[n + 1].push(sound, |p| out(n + 1, p))
@@ -503,6 +563,36 @@ mod tests {
     const MS: i64 = SECOND / 1000;
 
     #[test]
+    fn removed_sources_cannot_leak_into_a_running_recording() {
+        let mut original = Audio::default();
+        original.tracks[1].on = true;
+        let mic = &original.tracks[1];
+        let mut new = original.clone();
+        new.tracks[1].volume=115;
+        new.mic_gate=true;
+        new.files=true;
+        assert!(same_layout(&original,&new));
+        assert_eq!(input_level(mic,&new,false),Some(115));
+        assert_eq!(input_level(mic,&new,true),None);
+        new.tracks[1].device="usb".into();
+        assert!(!same_layout(&original,&new));
+        assert_eq!(input_level(mic,&new,false),None);
+        new.tracks[1].device.clear();
+        new.tracks[1].on=false;
+        assert!(!same_layout(&original,&new));
+        assert_eq!(input_level(mic,&new,false),None);
+        assert_eq!(input_level(&original.tracks[0],&new,false),Some(100));
+    }
+    #[test]
+    fn a_sleep_discontinuity_does_not_allocate_hours_of_silence() {
+        let mut t=Timeline::new(0);
+        let mut out=Vec::new();
+        t.idle(SECOND * 86400,&mut out);
+        assert!(out.is_empty());
+        assert!(t.written() > RATE*86399);
+    }
+
+    #[test]
     fn no_holes_and_no_overlaps() {
         let mut t = Timeline::new(0);
         let mut out = Vec::new();
@@ -559,10 +649,10 @@ mod tests {
         for t in &mut a.tracks {
             t.on = true;
         }
-        let mixed: Vec<Source> = a.tracks.iter().filter(|t| in_mix(t, &a.tracks)).map(|t| t.source).collect();
+        let mixed: Vec<Source> = a.tracks.iter().filter(|t| in_mix(t, a.tracks.iter().any(|o| o.on && o.source == Source::System))).map(|t| t.source).collect();
         assert_eq!(mixed, [Source::System, Source::Mic]);
         a.tracks[0].on = false;
-        assert!(a.tracks.iter().filter(|t| t.on).all(|t| in_mix(t, &a.tracks)));
+        assert!(a.tracks.iter().filter(|t| t.on).all(|t| in_mix(t, a.tracks.iter().any(|o| o.on && o.source == Source::System))));
         assert_eq!(titles(&a).len(), 4);
         for t in &mut a.tracks[1..] {
             t.on = false;

@@ -77,6 +77,8 @@ pub struct Status {
     /// Replay is on but waits for a game.
     pub waiting: bool,
     pub recording: bool,
+    /// Changes to the stream layout wait until the current file is closed.
+    pub pending_settings: bool,
     pub paused: bool,
     pub recorded_secs: f64,
     pub recorded_bytes: u64,

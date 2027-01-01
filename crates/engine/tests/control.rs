@@ -1,5 +1,7 @@
 //! Runs the whole recorder the way the program does, and talks to it through its pipe. Needs `REPLAY_AV`.
 
+mod cleanup;
+
 use replay_core::config::*;
 use replay_core::ipc::{Answer, Command, Status, ShotMode, Selection,ask};
 use replay_core::moment::Moment;
@@ -40,9 +42,15 @@ fn clips(folder: &PathBuf) -> Vec<String> {
 #[test]
 #[ignore = "requires explicit desktop capture permission and a local interactive session"]
 fn a_whole_evening() {
-    let home = std::env::temp_dir().join(format!("replay-control-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("replay-control-{}-{}", std::process::id(),replay_core::files::unix_ms()));
+    std::fs::create_dir(&home).unwrap();
+    let _cleanup = cleanup::Owned(home.clone());
     // Before any other thread exists.
-    unsafe { std::env::set_var("REPLAY_HOME", &home) };
+    unsafe {
+        std::env::set_var("REPLAY_HOME", &home);
+        std::env::set_var("REPLAY_TEST_SILENT", "1");
+        std::env::set_var("REPLAY_NO_CLIPBOARD", "1");
+    }
     let mut c = Config::default();
     c.output.folder = home.join("clips");
     c.video.size = Size::Height(360);
@@ -93,13 +101,29 @@ fn a_whole_evening() {
     // A recording with a pause, while the settings of the video change.
     assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
     assert!(status().recording);
+    let before=status().total;
+    c.audio.tracks[0].volume=83;
+    c.audio.mic_gate=true;
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    let adjusted=status();
+    assert!(adjusted.total>=before && !adjusted.pending_settings);
+    c.video.fps=24;
+    c.audio.tracks[2].on=true;
+    c.save().unwrap();
+    assert_eq!(ask(&Command::Reload).unwrap(),Answer::Done);
+    let staged=status();
+    assert!(staged.pending_settings && staged.recording && staged.total>=before);
+    assert_eq!(staged.fps,30);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(ask(&Command::Pause).unwrap(), Answer::Done);
     assert!(status().paused);
     assert_eq!(ask(&Command::Pause).unwrap(), Answer::Done);
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(ask(&Command::Record).unwrap(), Answer::Done);
-    until("the recording", 5, |s| s.clips == 3);
+    let done=until("the recording", 5, |s| s.clips == 3);
+    assert_eq!(done.fps,24);
+    assert!(!done.pending_settings);
 
     // Recording goes on when the replay is switched off, and the chip rests when both are.
     assert_eq!(ask(&Command::Replay).unwrap(), Answer::Done);
@@ -161,11 +185,14 @@ fn a_whole_evening() {
         let (w,h,_)=replay_engine::picture::load(&c.output.folder.join(n)).unwrap();
         (w,h)==(85,62)
     }));
+    let mut durations=Vec::new();
     for n in list.iter().filter(|n| n.ends_with(".mp4")) {
         let i = replay_av::Reader::open(&c.output.folder.join(n)).unwrap().info().clone();
         println!("  > {n}: {:.2} s, {:?}", i.seconds, i.chapters);
         assert!((1.0..6.0).contains(&i.seconds), "{n}: {}", i.seconds);
+        if i.sound.len()==1 && i.chapters.is_empty() && !n.contains("Four kills") {durations.push(i.seconds);}
     }
+    assert!(durations.iter().any(|&s| (2.65..3.5).contains(&s)), "one unbroken recording despite the format change and pause: {durations:?}");
     println!("  > {:?}", LIGHTS.lock().unwrap());
-    std::fs::remove_dir_all(home).unwrap();
+    drop(_cleanup);
 }

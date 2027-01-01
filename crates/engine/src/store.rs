@@ -624,7 +624,8 @@ impl<E: Fn(Event)> Tape<E> {
         if video {
             self.guide.push(path, t - self.cut - m.base, p.pointer);
             self.last = self.last.max(t + 1_000_000 * stream.fps.1 as i64 / stream.fps.0.max(1) as i64);
-            if p.key {
+            // Sampling once per GOP leaves the timer at zero for short clips.
+            if p.key || p.pts % (stream.fps.0.max(1) as i64 / stream.fps.1.max(1) as i64 / 5).max(1)==0 {
                 self.stats.recorded_ms.store((m.seconds() * 1000.0) as u64, Ordering::Relaxed);
                 self.stats.recorded_bytes.store(m.bytes(), Ordering::Relaxed);
             }

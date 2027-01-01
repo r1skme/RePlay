@@ -1,5 +1,7 @@
 //! Records the real screen of this PC and looks at the files that come out. Needs `REPLAY_AV`.
 
+mod cleanup;
+
 use replay_av::{Reader, VideoDecoder};
 use replay_core::config::*;
 use replay_core::ring::Place;
@@ -25,8 +27,9 @@ fn config(folder: &Path) -> Config {
 }
 
 fn home(name: &str) -> PathBuf {
-    let f = std::env::temp_dir().join(format!("replay-record-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&f).unwrap();
+    let f = std::env::temp_dir().join(format!("replay-record-{name}-{}-{}", std::process::id(),replay_core::files::unix_ms()));
+    assert!(std::env::var_os("REPLAY_TEST_SILENT").is_some(),"Set REPLAY_TEST_SILENT=1 to test without opening audio inputs.");
+    std::fs::create_dir(&f).unwrap();
     f
 }
 
@@ -79,6 +82,7 @@ fn guide_record_and_replay() {
 fn both(method: Method, guide: bool) {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let home = home("both");
+    let _cleanup = cleanup::Owned(home.clone());
     let mut c = config(&home);
     c.video.method = method;
     c.video.guide = guide;
@@ -126,7 +130,7 @@ fn both(method: Method, guide: bool) {
     assert_eq!(s.ended(), None);
     s.stop();
     store.stop();
-    std::fs::remove_dir_all(home).unwrap();
+    drop(_cleanup);
 }
 
 #[test]
@@ -134,6 +138,7 @@ fn both(method: Method, guide: bool) {
 fn a_crash_leaves_the_replay_on_the_drive() {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let home = home("crash");
+    let _cleanup = cleanup::Owned(home.clone());
     let mut c = config(&home);
     c.replay.keep = Keep::Disk;
     c.replay.folder = Some(home.join("buffer"));
@@ -162,5 +167,5 @@ fn a_crash_leaves_the_replay_on_the_drive() {
     assert!(seconds > 1.9);
     even(&pictures(&path), 30.0);
     drop((store, events));
-    std::fs::remove_dir_all(home).unwrap();
+    drop(_cleanup);
 }

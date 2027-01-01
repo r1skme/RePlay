@@ -8,7 +8,7 @@ use crate::session::{End, Note, Session};
 use crate::sound::{self, Live};
 use crate::store::{self, Event, Msg, Record, Save, Store};
 use crate::{diag, picture, shot};
-use replay_core::config::{Action, Config, Method, Run, Size, Source, Target};
+use replay_core::config::{Action, Audio, Config, Method, Run, Size, Source, Target, Video};
 use replay_core::ipc::{Answer, Command, Devices, Status, Selection, ShotMode};
 use replay_core::moment::Moment;
 use replay_core::ring::{Place, Settings};
@@ -90,6 +90,7 @@ struct Highlight {
 
 pub struct Control {
     c: Config,
+    pending: Option<(Video, Audio)>,
     outside: Outside,
     handle: Handle,
     store: Store,
@@ -142,6 +143,7 @@ impl Control {
         });
         Control {
             c,
+            pending: None,
             outside,
             handle,
             store,
@@ -519,11 +521,12 @@ impl Control {
                 if self.recording {
                     self.recording = false;
                     self.paused = false;
-                    if !self.replay {
+                    if !self.replay || self.pending.is_some() {
                         // Lets the encoder finish its last pictures.
                         self.end_session();
                     }
                     self.store(Msg::StopRecord);
+                    self.apply_pending();
                     self.tone(Tone::Stop);
                 } else {
                     if self.c.video.target == Target::Game && self.game.is_none() {
@@ -533,6 +536,7 @@ impl Control {
                     self.next_try = 0;
                     let lead_in = if self.replay { self.c.replay.lead_in as f64 } else { 0.0 };
                     self.store(Msg::Record(Record { title: self.title(), output: self.c.output.clone(), audio: self.c.audio.clone(), lead_in }));
+                    if lead_in<=0. && let Some(session)=&self.session { session.keyframe(); }
                     self.update();
                     if self.session.is_none() {
                         self.recording = false;
@@ -549,6 +553,7 @@ impl Control {
                 }
                 self.paused = !self.paused;
                 self.store(Msg::Pause(self.paused));
+                if !self.paused && let Some(session)=&self.session {session.keyframe();}
                 self.tone(if self.paused { Tone::Stop } else { Tone::Start });
                 let (mark, text) = if self.paused { (Mark::Stopped, tr("Запись на паузе", "Recording paused")) } else { (Mark::Recording, tr("Запись продолжается", "Recording goes on")) };
                 self.notice(mark, text, "", None);
@@ -589,7 +594,7 @@ impl Control {
                 self.last_region=Some(selection);
             }
             Command::Mic => {
-                let mic = self.c.audio.tracks.iter().any(|t| t.source == Source::Mic && t.on);
+                let mic = self.mic_available();
                 if !mic {
                     return failed(tr("Микрофон не записывается. Его можно включить в настройках звука", "The microphone is not recorded. The sound settings can turn it on"));
                 }
@@ -631,21 +636,48 @@ impl Control {
         Answer::Done
     }
 
+    fn mic_available(&self)->bool {
+        self.c.audio.tracks.iter().any(|t|t.on && t.source==Source::Mic && self.pending.as_ref().is_none_or(|(_,a)|a.tracks.iter().any(|n|n.on && n.source==Source::Mic && n.device==t.device)))
+    }
+
+    fn reset_encoder(&mut self) {
+        self.easier=0;
+        self.slow_told=false;
+        self.shy.clear();
+        self.failures=0;
+        self.next_try=0;
+        self.end_session();
+    }
+
+    fn apply_pending(&mut self) {
+        if let Some((v,a))=self.pending.take() {
+            self.reset_encoder();
+            self.c.video=v;
+            self.c.audio=a;
+            (self.outside.settings)(&self.c);
+            self.update();
+        }
+    }
+
     fn reload(&mut self) {
-        let new = Config::load();
+        let mut new = Config::load();
+        self.live.adjust(&new.audio);
+        self.live.guide_off.store(!new.video.guide,Relaxed);
+        let restart = new.video != self.c.video || !sound::same_layout(&new.audio, &self.c.audio);
+        self.pending = if restart && self.recording {
+            // Keep the current file intact. Muting, disabling a device and
+            // turning off cursor metadata still take effect immediately.
+            let video=std::mem::replace(&mut new.video,self.c.video.clone());
+            let audio=std::mem::replace(&mut new.audio,self.c.audio.clone());
+            Some((video,audio))
+        } else {None};
         let old = std::mem::replace(&mut self.c, new);
         i18n::set(self.c.lang);
         if old.replay.run != self.c.replay.run {
             self.replay = self.c.replay.run != Run::Manual;
         }
-        if old.video != self.c.video || old.audio != self.c.audio {
-            self.easier = 0;
-            self.slow_told = false;
-            self.shy.clear();
-            self.failures = 0;
-            self.next_try = 0;
-            // A volume alone is no reason to cut the replay in two, but a new session takes only a moment.
-            self.end_session();
+        if restart && self.pending.is_none() {
+            self.reset_encoder();
         }
         if old.keys != self.c.keys {
             (self.outside.keys)(Some(&self.c));
@@ -733,6 +765,7 @@ impl Control {
                 if self.recording && what == tr("Запись остановлена", "Recording stopped") {
                     self.recording = false;
                     self.paused = false;
+                    self.apply_pending();
                 }
                 self.trouble(what, &why);
             }
@@ -818,6 +851,7 @@ impl Control {
             replay: self.replay,
             waiting: self.replay && self.session.is_none(),
             recording: self.recording,
+            pending_settings: self.pending.is_some(),
             paused: self.paused,
             recorded_secs: st.recorded_ms.load(Relaxed) as f64 / 1000.0,
             recorded_bytes: st.recorded_bytes.load(Relaxed),
@@ -825,7 +859,7 @@ impl Control {
             held_bytes: st.held_bytes.load(Relaxed),
             on_disk: st.on_disk.load(Relaxed),
             game: self.game.as_ref().map(|g| g.name.clone()).unwrap_or_default(),
-            mic_on: self.c.audio.tracks.iter().any(|t| t.source == Source::Mic && t.on) && !self.live.mic_muted.load(Relaxed),
+            mic_on: self.mic_available() && !self.live.mic_muted.load(Relaxed),
             mic_level: self.live.mic_level.load(Relaxed) as f32 / 1000.0,
             sound_level: self.live.level.load(Relaxed) as f32 / 1000.0,
             markers: st.markers.load(Relaxed) as u32,
