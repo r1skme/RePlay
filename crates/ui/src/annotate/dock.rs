@@ -99,6 +99,8 @@ impl Editor{
 
 pub(crate) struct Inline{
     editor:Editor,
+    // Fixed until WM_DISPLAYCHANGE dismisses the frozen copy.
+    screens:Vec<Rect>,
     monitor:Option<Rect>,
     layout:Option<Layout>,
 }
@@ -116,22 +118,44 @@ impl Inline{
     pub fn new(source:Arc<Shot>,config:Config,waker:Waker)->Self{
         let mut editor=Editor::shared(source,String::new(),config,waker,false);
         editor.tool=Tool::Crop;
-        Self{editor,monitor:None,layout:None}
+        Self{editor,screens:Vec::new(),monitor:None,layout:None}
+    }
+    pub fn under(&self,at:Point)->Option<Rect>{
+        self.screens.iter().find(|s|s.has(at)).copied().or(self.monitor)
     }
     fn monitor(&mut self,ui:&Ui,origin:(i32,i32))->Rect{
-        if let Some(m)=self.monitor{return m}
         let all=ui.c.area();
-        if self.editor.waker.handle().is_invalid(){return all}
-        use windows::Win32::{Foundation::POINT,Graphics::Gdi::*};
         let k=ui.c.scale;
-        let mut p=POINT::default();
-        if unsafe{windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p)}.is_err(){return all;}
-        let h=unsafe{MonitorFromPoint(p,MONITOR_DEFAULTTONEAREST)};
-        if let Some((r,_,_))=replay_engine::gpu::info(h){
-            let m=rect((r.left-origin.0) as f32/k,(r.top-origin.1)as f32/k,(r.right-r.left)as f32/k,(r.bottom-r.top)as f32/k).common(all);
-            if m.w>450. && m.h>190.{self.monitor=Some(m);return m;}
+        let mut at=ui.i.mouse;
+        if self.screens.is_empty(){
+            if !self.editor.waker.handle().is_invalid(){
+                use replay_engine::gpu;
+                use windows::Win32::{Foundation::POINT,UI::WindowsAndMessaging::GetCursorPos};
+                let _pixels=gpu::physical_pixels();
+                for h in gpu::monitors(){
+                    if let Some((r,_,_))=gpu::info(h){
+                        let m=rect((r.left-origin.0) as f32/k,(r.top-origin.1)as f32/k,(r.right-r.left)as f32/k,(r.bottom-r.top)as f32/k).common(all);
+                        if m.w>=445.&&m.h>=185.{self.screens.push(m);}
+                    }
+                }
+                if !ui.i.inside{
+                    let mut p=POINT::default();
+                    if unsafe{GetCursorPos(&mut p)}.is_ok(){
+                        at=((p.x-origin.0)as f32/k,(p.y-origin.1)as f32/k);
+                    }
+                }
+            }
+            if self.screens.is_empty(){self.screens.push(all);}
         }
-        all
+        // Follow the pointer by default. A manual drag anchors the strip
+        // until Shift+Tab. Never move a menu or text field under a click.
+        let dock=&self.editor.dock;
+        let follows=(dock.moved.is_none()||dock.drag.is_some())&&!ui.s.has_popup()&&!ui.is_editing()
+            &&self.editor.drag.is_none()&&(ui.i.inside||self.monitor.is_none());
+        if follows||self.monitor.is_none(){
+            self.monitor=self.under(at).or_else(||self.screens.first().copied());
+        }
+        self.monitor.unwrap_or(all)
     }
     pub fn unmarked(&self)->bool{self.editor.sheet.marks.is_empty()}
     pub fn output(&self,(x,y,w,h):(u32,u32,u32,u32))->Result<Shot,String>{
@@ -163,6 +187,7 @@ impl Inline{
     /// Draw first, then the caller handles the selection if we return false.
     pub fn paint(&mut self,ui:&mut Ui,origin:(i32,i32),selecting:bool,mode:&mut ShotMode)->bool{
         let screen=self.monitor(ui,origin);
+        ui.floating=screen;
         let e=&mut self.editor;
         let k=ui.c.scale;
         e.extra.target=Some(rect(screen.x*k,screen.y*k,screen.w*k,screen.h*k));
@@ -178,6 +203,7 @@ impl Inline{
             }else if ui.i.key(VK_TAB)&&ui.i.shift{
                 e.dock.top = !e.dock.top;
                 e.dock.moved=None;
+                ui.s.again=true;
             }else if ui.i.key(VK_TAB)||editing&&(ui.i.key(VK_ESCAPE)||ui.i.right||ui.i.key(VK_RETURN)) {
                 if e.drag.is_some(){e.cancel_drag();}else{
                     e.choose(Tool::Crop);
@@ -272,7 +298,7 @@ impl Inline{
         if let Some(msg)=msg{
             let w=(ui.c.measure(&msg,Style::SmallStrong)+22.).min(l.body.w);
             let anchor=if l.options.w>0.{l.options}else{l.body};
-            let y=if anchor.y>90.{anchor.y-36.}else{anchor.bottom()+6.};
+            let y=if anchor.y>ui.floating.y+90.{anchor.y-36.}else{anchor.bottom()+6.};
             let button=rect(anchor.middle().0-w/2.,y,w,30.);
             ui.c.fill(button,7.,ui.t.panel);
             ui.c.text(button,&msg,Style::SmallStrong,ui.t.text,Align::Centre);
@@ -300,6 +326,55 @@ mod tests{
                 }
             }
         }
+    }
+
+    #[test]
+    fn toolbar_and_actions_stay_on_the_shorter_monitor_above_the_desktop_gap(){
+        struct Workspace(Inline,ShotMode);
+        impl crate::window::App for Workspace{
+            fn theme(&self)->Theme{DARK}
+            fn frame(&mut self,ui:&mut Ui){
+                if !self.0.paint(ui,(-600,-100),false,&mut self.1){self.0.strip(ui,self.1);}
+            }
+        }
+        let left=rect(0.,0.,600.,1024.);
+        let right=rect(600.,100.,1040.,610.);
+        let snap=Shot{width:1640,height:1024,pixels:vec![50u8;1640*1024*4]};
+        let mut panel=Inline::new(Arc::new(snap),Config::default(),Waker::NONE);
+        panel.screens=vec![left,right];
+        let mut app=Workspace(panel,ShotMode::Area);
+        let mut stage=Stage::new((1640.,1024.),1.).unwrap();
+        stage.bare=true;
+        stage.point(&mut app,130.,750.);
+        let b=app.0.layout.unwrap().body;
+        assert_eq!(b.common(left),b);
+        stage.point(&mut app,1200.,230.);
+        let l=app.0.layout.unwrap();
+        assert_eq!(l.body.common(right),l.body);
+        let (x,y)=l.menu.middle();
+        stage.click(&mut app,x,y);
+        assert!(stage.state.has_popup());
+        // Crossing the monitor boundary while a menu is up cannot move it.
+        stage.point(&mut app,300.,330.);
+        assert_eq!(app.0.monitor,Some(right));
+        // The last item opens scrolling. It must be above the strip on
+        // the landscape monitor, not below it in the virtual gap.
+        stage.click(&mut app,x-35.,l.menu.y-24.);
+        stage.frame(&mut app);
+        assert_eq!(app.1,ShotMode::Scroll);
+        stage.point(&mut app,300.,330.);
+        assert_eq!(app.0.monitor,Some(left));
+        let (x,y)=app.0.layout.unwrap().grip.middle();
+        stage.press(&mut app,x,y);
+        stage.point(&mut app,900.,410.);
+        stage.release(&mut app);
+        stage.point(&mut app,100.,330.);
+        assert_eq!(app.0.monitor,Some(right),"manual placement is an anchor");
+        stage.input.shift=true;
+        stage.key(&mut app,VK_TAB,false);
+        stage.frame(&mut app);
+        assert_eq!(app.0.monitor,Some(left));
+        assert!(app.0.layout.unwrap().body.y<80.);
     }
 
     #[test]

@@ -54,9 +54,10 @@ impl Palette {
     fn area(&self,screen:Rect)->Rect{
         let w=302.;
         let h=324.;
-        let x=(self.from.middle().0-w/2.).clamp(8.,(screen.w-8.-w).max(8.));
-        let y=if self.from.bottom()+h+16.<=screen.h { self.from.bottom()+7. }
-            else{ (self.from.y-h-7.).clamp(44.,(screen.h-8.-h).max(44.)) };
+        let x=(self.from.middle().0-w/2.).clamp(screen.x+8.,(screen.right()-8.-w).max(screen.x+8.));
+        let edge=screen.y+if screen.h>=h+60.{44.}else{8.};
+        let y=if self.from.bottom()+h+16.<=screen.bottom() { self.from.bottom()+7. }
+            else{ (self.from.y-h-7.).clamp(edge,(screen.bottom()-8.-h).max(edge)) };
         rect(x,y,w,h)
     }
     fn ramp(&mut self,c:&Canvas,field:Rect,bar:Rect){
@@ -116,7 +117,7 @@ impl Ui<'_> {
 
     pub(super) fn draw_palette(&mut self){
         let Some(mut p)=self.s.palette.take() else{return};
-        let b=p.area(self.c.area());
+        let b=p.area(self.floating);
         self.enabled=true;
         self.s.pointer=Pointer::Arrow;
         let value_id=id("custom hex",0);

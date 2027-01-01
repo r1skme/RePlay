@@ -201,19 +201,21 @@ impl App for Region {
         ui.c.stroke(rect(r.x - 0.75, r.y - 0.75, r.w + 1.5, r.h + 1.5), 0.0, 1.5, ui.t.accent);
 
         let text = if let Some(video) = &self.video { video.tag(drawn, index) } else { format!("{} × {}", a.2, a.3) };
+        let active=self.art.under(ui.i.mouse).unwrap_or(all);
         let tag_width = ui.c.measure(&text, Style::SmallStrong) + 16.0;
-        let y = if r.y > 30.0 { r.y - 28.0 } else { r.y + 6.0 };
-        let tag = rect(r.x.clamp(4.0, (all.w - tag_width - 4.0).max(4.0)) + if r.y > 30.0 { 0.0 } else { 6.0 }, y, tag_width, 22.0);
+        let y = if r.y>active.y+30. { r.y-28. } else { r.y.max(active.y)+6. };
+        let x=if r.y>active.y+30.{r.x}else{r.x.max(active.x)+6.};
+        let tag=rect(x.clamp(active.x+4.,(active.right()-tag_width-4.).max(active.x+4.)), y.min(active.bottom()-24.),tag_width,22.);
         ui.c.fill(tag, 4.0, hex(0x0B0C0D).fade(0.85));
         ui.c.text(tag, &text, Style::SmallStrong, hex(0xFFFFFF), Align::Centre);
-        if all.w > 520.0 && all.h > 310.0 {
+        if active.w > 520.0 && active.h > 310.0 {
             let px = (mouse.0 as u32).min(self.shot.width - 1);
             let py = (mouse.1 as u32).min(self.shot.height - 1);
             let i = ((py * self.shot.width + px) * 4) as usize;
             let [b, g, r, _] = self.art.pixel(i);
             let at = ui.i.mouse;
-            let x = if at.0 + 152.0 > all.w { at.0 - 150.0 } else { at.0 + 24.0 };
-            let y = if at.1 + 176.0 > all.h { at.1 - 174.0 } else { at.1 + 24.0 };
+            let x = if at.0 + 152.0 > active.right() { at.0 - 150.0 } else { at.0 + 24.0 };
+            let y = if at.1 + 176.0 > active.bottom() { at.1 - 174.0 } else { at.1 + 24.0 };
             let zoom = rect(x, y, 121.0, 121.0);
             ui.c.fill(rect(x - 3., y - 3., 127., 151.), 6., DARK.back);
             ui.c.clip(zoom);

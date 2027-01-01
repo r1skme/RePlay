@@ -201,12 +201,25 @@ pub struct Touch {
     pub focused: bool,
 }
 
+fn popup_rect(area:Rect,from:Rect,width:f32,content:f32)->Rect{
+    let below=area.bottom()-from.bottom()-16.;
+    let above=from.y-area.y-16.;
+    let height=(content+8.).min(below.max(above)).clamp(40.,420.).min((area.h-16.).max(1.));
+    let width=width.min((area.w-16.).max(1.));
+    let y=if height<=below||below>=above{from.bottom()+4.}else{from.y-4.-height};
+    let x=from.x.min(area.right()-width-8.).max(area.x+8.);
+    rect(x,y.clamp(area.y+8.,(area.bottom()-height-8.).max(area.y+8.)),width,height)
+}
+
 pub struct Ui<'a> {
     pub c: &'a Canvas,
     pub i: &'a Input,
     pub s: &'a mut State,
     pub t: Theme,
     clips: Vec<Rect>,
+    /// Popup coordinates live on one monitor even when the canvas is the
+    /// entire virtual desktop. Empty space between monitors is not visible.
+    pub(crate) floating: Rect,
     /// False while something lies above: then widgets are only drawn.
     pub enabled: bool,
 }
@@ -230,7 +243,7 @@ impl<'a> Ui<'a> {
             s.active = 0;
         }
         let free = !s.has_popup();
-        Ui { c, i, s, t, clips: Vec::new(), enabled: free }
+        Ui { c, i, s, t, clips: Vec::new(), floating:c.area(), enabled: free }
     }
 
     /// Draws what lies above everything and handles the keyboard. Has to come last.
@@ -359,10 +372,10 @@ impl<'a> Ui<'a> {
 
     fn draw_tip(&mut self) {
         let Some((text, r)) = TIP.take() else { return };
-        let w = self.c.measure(&text, Style::Small) + 18.0;
-        let area = self.c.area();
-        let x = (r.x + r.w / 2.0 - w / 2.0).clamp(6.0, (area.w - w - 6.0).max(6.0));
-        let y = if r.bottom() + 34.0 < area.h { r.bottom() + 6.0 } else { r.y - 32.0 };
+        let area = self.floating;
+        let w = (self.c.measure(&text, Style::Small) + 18.0).min((area.w-12.).max(1.));
+        let x = (r.x + r.w / 2.0 - w / 2.0).clamp(area.x+6.0, (area.right() - w - 6.0).max(area.x+6.0));
+        let y = if r.bottom() + 34.0 < area.bottom() { r.bottom() + 6.0 } else { r.y - 32.0 };
         let b = rect(x, y, w, 26.0);
         self.c.shadow(b, 5.0, 1.0);
         self.c.fill(b, 5.0, self.t.raised);
@@ -555,14 +568,8 @@ impl<'a> Ui<'a> {
     fn draw_popup(&mut self) {
         let Some(mut p) = self.s.popup.take() else { return };
         const ROW: f32 = 32.0;
-        let area = self.c.area();
         let all = p.items.len() as f32 * ROW;
-        let below = area.h - p.from.bottom() - 16.0;
-        let above = p.from.y - 16.0;
-        let height = (all + 8.0).min(below.max(above)).min(420.0);
-        let y = if height <= below || below >= above { p.from.bottom() + 4.0 } else { p.from.y - 4.0 - height };
-        let x = p.from.x.min(area.w - p.width - 8.0).max(8.0);
-        let b = rect(x, y, p.width, height);
+        let b=popup_rect(self.floating,p.from,p.width,all);
         let inner = b.pad(4.0, 4.0);
         let most = (all - inner.h).max(0.0);
         if p.scroll.is_nan() {
@@ -784,5 +791,23 @@ thread_local! {
 impl State {
     fn tips(&self, text: &str, r: Rect) {
         TIP.set(Some((text.into(), r)));
+    }
+}
+
+#[cfg(test)]
+mod float_tests{
+    use super::*;
+    #[test]
+    fn popup_near_short_screen_edges_has_no_invisible_items(){
+        let screen=rect(922.,155.,620.,540.);
+        for x in [925.,1050.,1380.,1502.]{
+            for y in [158.,257.,403.,651.]{
+                for content in [32.,192.,660.]{
+                    let choice=popup_rect(screen,rect(x,y,38.,35.),196.,content);
+                    assert_eq!(choice.common(screen),choice);
+                    assert!(choice.h>=40.);
+                }
+            }
+        }
     }
 }
