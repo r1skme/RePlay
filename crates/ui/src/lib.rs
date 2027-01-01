@@ -1,5 +1,6 @@
 //! The windows of RePlay.
 
+pub mod annotate;
 pub mod app;
 pub mod canvas;
 pub mod clips;

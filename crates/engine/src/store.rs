@@ -68,7 +68,7 @@ pub struct Record {
 pub enum Event {
     Saved { path: PathBuf, seconds: f64, bytes: u64 },
     Recorded { path: PathBuf, seconds: f64, bytes: u64 },
-    Shot { path: Option<PathBuf> },
+    Shot { path: Option<PathBuf>, copied: bool },
     Failed { what: &'static str, why: String },
     /// The drive of the replay does not work, and the last minutes are kept in memory instead.
     Memory(String),

@@ -342,6 +342,28 @@ impl Canvas {
         unsafe { self.target.DrawEllipse(&D2D1_ELLIPSE { point: at(c.0, c.1), radiusX: radius, radiusY: radius }, self.paint(colour), width, None) };
     }
 
+    pub fn oval(&self, r: Rect, width: f32, colour: Colour) {
+        let (x,y) = r.middle();
+        unsafe { self.target.DrawEllipse(&D2D1_ELLIPSE { point: at(x,y), radiusX:r.w/2.0, radiusY:r.h/2.0 },self.paint(colour),width,None) };
+    }
+
+    /// Work in source pixels so the same drawing code can be used on screen and on export.
+    pub fn placed<T>(&self, x:f32,y:f32,scale:f32, draw:impl FnOnce()->T) -> T {
+        let mut before=Matrix3x2::identity();
+        unsafe {
+            self.target.GetTransform(&mut before);
+            self.target.SetTransform(&(Matrix3x2{M11:scale,M12:0.0,M21:0.0,M22:scale,M31:x,M32:y} * before));
+        }
+        let v=draw();
+        unsafe {self.target.SetTransform(&before);}
+        v
+    }
+
+    /// Pixel-perfect magnified view for selection and colour sampling.
+    pub fn nearest(&self,image:&Image,part:Rect,dest:Rect) {
+        unsafe {self.target.DrawBitmap(&image.bitmap,Some(&dest.d2d()),1.0,D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,Some(&part.d2d()),None);}
+    }
+
     /// A part of a circle. Degrees go clockwise from the top.
     pub fn arc(&self, c: (f32, f32), radius: f32, from: f32, to: f32, width: f32, colour: Colour, round: bool) {
         let sweep = (to - from).min(359.99);

@@ -273,7 +273,7 @@ impl<'a> Ui<'a> {
     }
 
     /// The same for things that the keyboard can reach as well.
-    fn control(&mut self, id: Id, r: Rect) -> Touch {
+    pub(crate) fn control(&mut self, id: Id, r: Rect) -> Touch {
         let mut t = self.touch(id, r);
         if self.enabled {
             self.s.order.push(id);
@@ -772,6 +772,13 @@ impl<'a> Ui<'a> {
         }
         self.c.unclip();
         changed
+    }
+
+    pub fn focus_text(&mut self, id: Id, text: &str) {
+        self.s.focus = id;
+        self.s.by_keyboard=false;
+        self.s.edit = Edit {id, caret:text.encode_utf16().count(), anchor:0, shift:0.0};
+        self.s.again=true;
     }
 
     pub fn is_editing(&self) -> bool {

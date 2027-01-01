@@ -340,7 +340,7 @@ pub fn card(ui: &mut Ui, s: &mut Shared, c: &Clip, r: Rect, select: Option<(&mut
 fn open(s: &mut Shared, c: &Clip) {
     match c.kind {
         File::Video => s.go = Some(Go::Edit(vec![c.path.clone()])),
-        File::Picture => launch(&c.path),
+        File::Picture => crate::annotate::launch(&c.path),
     }
 }
 
@@ -362,6 +362,8 @@ fn items(s: &Shared, c: &Clip) -> Vec<(Item, &'static str)> {
     let mut list = Vec::new();
     if video {
         list.push((Item::Edit, tr("Смонтировать", "Edit")));
+    } else {
+        list.push((Item::Edit, tr("Разметить снимок", "Annotate screenshot")));
     }
     list.push((Item::Play, tr("Открыть в другой программе", "Open in another program")));
     list.push((Item::Copy, tr("Скопировать", "Copy")));
@@ -381,7 +383,7 @@ pub fn menu(ui: &mut Ui, s: &mut Shared) {
     let Some(c) = s.menu.take() else { return };
     let Some((item, _)) = items(s, &c).get(n).copied() else { return };
     match item {
-        Item::Edit => s.go = Some(Go::Edit(vec![c.path])),
+        Item::Edit => open(s, &c),
         Item::Play => launch(&c.path),
         Item::Copy => copy_file(s, &c.path),
         Item::Small => small_copy(s, c.path, c.title),

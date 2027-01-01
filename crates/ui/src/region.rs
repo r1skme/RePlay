@@ -8,7 +8,9 @@ use replay_core::config::Config;
 use replay_core::ipc::{self, Command};
 use replay_core::{i18n, log, tr};
 use replay_engine::shot::{self, Shot};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::cell::RefCell;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -28,12 +30,14 @@ pub struct Region {
     windows: Vec<Area>,
     from: Option<(f32, f32)>,
     done: bool,
+    mode: usize,
+    selected: Rc<RefCell<Option<(usize, Shot)>>>,
     pub result: Option<std::io::Result<Option<PathBuf>>>,
 }
 
 impl Region {
     pub fn new(shot: Shot, windows: Vec<Area>, c: Config, title: String, waker: Waker) -> Self {
-        Region { shot, c, title, waker, picture: None, windows, from: None, done: false, result: None }
+        Region { shot, mode: usize::from(c.shots.annotate), selected: Rc::default(), c, title, waker, picture: None, windows, from: None, done: false, result: None }
     }
 
     /// The window under the mouse, or the whole screen.
@@ -49,10 +53,15 @@ impl Region {
             let _ = ShowWindow(self.waker.handle(), SW_HIDE);
         }
         let mut part = crop(&self.shot, a);
+        if self.mode!=0 {
+            *self.selected.borrow_mut()=Some((self.mode,part));
+            self.waker.close();
+            return;
+        }
         let kept = shot::keep(&mut part, &self.c, &self.title);
         if self.waker.handle().0 as isize != 0 {
             let c = match &kept {
-                Ok(path) => Command::Taken { path: path.clone() },
+                Ok(path) => Command::Taken { path: path.clone(), copied: self.c.shots.clipboard },
                 Err(e) => Command::Tell { title: tr("Скриншот не получился", "No screenshot").into(), text: e.to_string(), bad: true },
             };
             if let Err(e) = ipc::ask(&c) {
@@ -95,6 +104,9 @@ impl App for Region {
         // Whole pixels, as they will be in the file.
         let most = (self.shot.width as f32, self.shot.height as f32);
         let mouse = ((ui.i.mouse.0 * scale).round().clamp(0.0, most.0), (ui.i.mouse.1 * scale).round().clamp(0.0, most.1));
+        if ui.i.key(VK_E) { self.mode=if self.mode==1 {0} else {1}; }
+        if ui.i.key(VK_P) { self.mode=if self.mode==2 {0} else {2}; }
+        if ui.i.key(VK_S) { self.mode=0; }
         if ui.i.pressed {
             self.from = Some(mouse);
         }
@@ -113,18 +125,44 @@ impl App for Region {
         ui.c.fill(rect(r.right(), r.y, all.w - r.right(), r.h), 0.0, shade);
         ui.c.stroke(rect(r.x - 0.75, r.y - 0.75, r.w + 1.5, r.h + 1.5), 0.0, 1.5, ui.t.accent);
 
-        let text = format!("{}×{}", a.2, a.3);
+        let text = format!("{} × {}", a.2, a.3);
         let w = ui.c.measure(&text, Style::SmallStrong) + 16.0;
         let y = if r.y > 30.0 { r.y - 28.0 } else { r.y + 6.0 };
         let tag = rect(r.x.clamp(4.0, (all.w - w - 4.0).max(4.0)) + if r.y > 30.0 { 0.0 } else { 6.0 }, y, w, 22.0);
         ui.c.fill(tag, 4.0, hex(0x0B0C0D).fade(0.85));
         ui.c.text(tag, &text, Style::SmallStrong, hex(0xFFFFFF), Align::Centre);
-        if self.from.is_none() {
-            let text = tr("Выделите область. Щелчок возьмёт окно целиком, Esc отменит.", "Draw a box. A click takes the whole window, Esc cancels.");
-            let w = ui.c.measure(text, Style::Body) + 32.0;
-            let b = rect((all.w - w) / 2.0, all.h - 76.0, w, 36.0);
-            ui.c.fill(b, 8.0, hex(0x0B0C0D).fade(0.88));
-            ui.c.text(b, text, Style::Body, hex(0xFFFFFF), Align::Centre);
+        if all.w>520.0 && all.h>310.0 {
+            let px=(mouse.0 as u32).min(self.shot.width-1);
+            let py=(mouse.1 as u32).min(self.shot.height-1);
+            let i=((py*self.shot.width+px)*4) as usize;
+            let [b,g,r,_]=self.shot.pixels[i..i+4] else {unreachable!()};
+            let at=ui.i.mouse;
+            let x=if at.0+152.0>all.w {at.0-150.0}else{at.0+24.0};
+            let y=if at.1+176.0>all.h {at.1-174.0}else{at.1+24.0};
+            let zoom=rect(x,y,121.0,121.0);
+            ui.c.fill(rect(x-3.,y-3.,127.,151.),6.,DARK.back);
+            ui.c.clip(zoom);
+            if let Some((image,_))=&self.picture {
+                ui.c.nearest(image,rect(px as f32-5.,py as f32-5.,11.,11.),zoom);
+            }
+            ui.c.unclip();
+            ui.c.stroke(zoom.inset(55.),0.,3.,hex(0));
+            ui.c.stroke(zoom.inset(55.),0.,1.,hex(0xffffff));
+            ui.c.text(rect(x,y+121.,121.,26.),&format!("#{r:02X}{g:02X}{b:02X}"),Style::SmallStrong,DARK.text,Align::Centre);
+        }
+        if self.from.is_none() && all.h>150.0 {
+            let text = tr("Выделите область  ·  Щелчок — окно  ·  Esc — отмена", "Drag to select  ·  Click a window  ·  Esc to cancel");
+            let w = 474.0f32.min(all.w-12.0);
+            let b = rect((all.w-w)/2., if ui.i.mouse.1>all.h-118. {20.}else{all.h-100.}, w, 78.);
+            ui.c.fill(b, 10.0, hex(0x0B0C0D).fade(0.94));
+            ui.c.text(rect(b.x,b.y,w,34.), text, Style::Body, hex(0xFFFFFF), Align::Centre);
+            let actions=[tr("S  Снимок","S  Capture"),tr("E  Редактор","E  Edit"),tr("P  Закрепить","P  Pin")];
+            for (n,t) in actions.iter().enumerate() {
+                let f=(w-16.)/3.;
+                let tag=rect(b.x+8.+n as f32*f,b.y+36.,f-2.,33.);
+                if self.mode==n {ui.c.fill(tag,6.,ui.t.accent);}
+                ui.c.text(tag,t,Style::Strong,if self.mode==n {ui.t.on_accent}else{ui.t.text},Align::Centre);
+            }
         }
     }
 
@@ -163,17 +201,26 @@ fn windows_on(origin: (i32, i32), size: (u32, u32)) -> Vec<Area> {
         .collect()
 }
 
-/// Lets the user choose, and keeps what was chosen. The raw picture is deleted in any case.
-pub fn run(raw: &Path, title: String) -> Result<(), String> {
-    let read = shot::read_raw(raw);
-    let _ = std::fs::remove_file(raw);
-    let (s, origin) = read.map_err(|e| e.to_string())?;
+/// Choose a part of a frozen frame. The full image is dropped before the editor starts.
+pub fn run(s:Shot,origin:(i32,i32), title:String)->Result<(),String> {
     let c = Config::load();
     i18n::set(c.lang);
     let (w, h) = (s.width, s.height);
     let list = windows_on(origin, (w, h));
     let look = Look { class: "RePlayRegion", title: "RePlay".into(), size: (0.0, 0.0), smallest: (0.0, 0.0), resizable: false, cover: Some((origin.0, origin.1, w as i32, h as i32)) };
-    window::run(look, move |waker| Box::new(Region::new(s, list, c, title, waker))).map_err(|e| e.message())
+    let result=Rc::new(RefCell::new(None));
+    let selected=result.clone();
+    let label=title.clone();
+    window::run(look,move |waker| {
+        let mut region=Region::new(s,list,c,label,waker);
+        region.selected=selected;
+        Box::new(region)
+    }).map_err(|e| e.message())?;
+    match result.take() {
+        None=>Ok(()),
+        Some((2,shot))=>crate::annotate::pin(shot),
+        Some((_,shot))=>crate::annotate::run(shot,title),
+    }
 }
 
 #[cfg(test)]

@@ -3,7 +3,8 @@
 //!
 //! - nothing, `--clip <files>`, `--clips`, `--settings`: the window
 //! - `--engine`: the recorder in the tray
-//! - `--region <raw picture> <title>`: chooses a part of a screenshot
+//! - --region, --markup and --pin receive a capture through stdin
+//! - --annotate <path> opens an existing screenshot in the editor.
 //! - `--share <clip>`: a copy for chats, without a window
 //! - `--folder`: opens the folder with the clips
 //! - `--report <file>`: writes the diagnostics report
@@ -40,7 +41,14 @@ fn main() {
     let word = |n: usize| words.get(n).cloned().unwrap_or_default();
     let done = match word(0).as_str() {
         "--engine" => is_complete().and_then(|_| engine(word(1) == "--again")),
-        "--region" => region::run(Path::new(&word(1)), word(2)),
+        "--region" | "--markup" | "--pin" => {
+            replay_engine::shot::receive(std::io::stdin().lock()).map_err(|e|e.to_string()).and_then(|(s,origin)| match word(0).as_str() {
+                "--region"=>region::run(s,origin,word(1)),
+                "--pin"=>replay_ui::annotate::pin(s),
+                _=>replay_ui::annotate::run(s,word(1)),
+            })
+        }
+        "--annotate" => replay_ui::annotate::from_path(Path::new(&word(1))),
         "--share" => share(Path::new(&word(1))),
         "--folder" => {
             let folder = Config::load().output.folder;
@@ -149,6 +157,7 @@ fn engine(again: bool) -> Result<(), String> {
     let answering = handle.clone();
     let _ = std::thread::Builder::new().name("pipe".into()).stack_size(1 << 19).spawn(move || server.run(move |c| answering.ask(c)));
     let outside = Outside {
+        frame: replay_engine::shot::forward,
         open,
         light: Box::new(move |l, text| shell.light(l, text)),
         keys: Box::new(move |c| shell.keys(c)),

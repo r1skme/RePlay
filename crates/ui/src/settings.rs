@@ -635,6 +635,7 @@ fn files(f: &mut Form, s: &mut Shared) {
 
     f.heading(tr("Скриншоты", "Screenshots"));
     let p = &mut s.c.shots;
+    f.toggle(id("shot edit", 0), tr("Открывать редактор", "Open the editor"), tr("Проверить снимок перед сохранением. В режиме области нажмите E, чтобы изменить выбор.", "Review each shot before saving. Press E during selection to switch."), &mut p.annotate);
     f.toggle(id("shot copy", 0), tr("Копировать в буфер обмена", "Copy to the clipboard"), "", &mut p.clipboard);
     f.toggle(id("shot save", 0), tr("Сохранять в папку", "Save in the folder"), "", &mut p.save);
     let kinds = named(&[(ShotFormat::Png, tr("PNG, без потерь", "PNG, lossless")), (ShotFormat::Jpg, tr("JPG, меньше", "JPG, smaller"))]);

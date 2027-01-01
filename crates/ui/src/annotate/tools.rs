@@ -1,0 +1,398 @@
+use super::*;
+use Tool::*;
+
+fn palette() -> [(Tool, char, &'static str); 15] {
+    [
+        (Select, 'V', tr("Выбрать", "Select")),
+        (Crop, 'C', tr("Обрезать", "Crop")),
+        (Arrow, 'A', tr("Стрелка", "Arrow")),
+        (Frame, 'R', tr("Рамка", "Box")),
+        (Oval, 'O', tr("Овал", "Ellipse")),
+        (Line, 'L', tr("Линия", "Line")),
+        (Pen, 'D', tr("Карандаш", "Pencil")),
+        (Highlight, 'H', tr("Маркер", "Highlighter")),
+        (Text, 'T', tr("Подпись", "Text")),
+        (Step, 'N', tr("Номер", "Step")),
+        (Lens, 'Z', tr("Лупа", "Magnify")),
+        (Cover, 'X', tr("Скрыть", "Redact")),
+        (Pixel, 'M', tr("Мозаика", "Pixelate")),
+        (Blur, 'B', tr("Размыть", "Blur")),
+        (Dropper, 'I', tr("Пипетка", "Pick colour")),
+    ]
+}
+
+fn icon(c: &Canvas, tool: Tool, r: Rect, t: Colour) {
+    let (x, y) = r.middle();
+    let line = |a: f32, b: f32, u: f32, v: f32| c.line((x + a, y + b), (x + u, y + v), 1.65, t);
+    let glyph = |g| c.icon(r, g, Style::Icon, t);
+    match tool {
+        Select => {
+            c.shape(&[(x - 5., y - 8.), (x - 4., y + 6.), (x - 0.5, y + 2.), (x + 6., y + 1.)], t);
+            line(-1., 0., 3., 7.);
+        }
+        Arrow => {
+            line(-6., 6., 6., -6.);
+            line(-2., -6., 6., -6.);
+            line(6., -6., 6., 2.);
+        }
+        Frame => c.stroke(r.centred(16., 12.), 2., 1.5, t),
+        Oval => c.oval(r.centred(16., 13.), 1.5, t),
+        Line => line(-6., 6., 6., -6.),
+        Pen => glyph('\u{e70f}'),
+        Highlight => {
+            line(-7., 7., 6., 7.);
+            c.line((x - 3., y + 3.), (x + 5., y - 5.), 5., t);
+        }
+        Step => {
+            c.ring((x, y), 8., 1.4, t);
+            c.text(r, "1", Style::SmallStrong, t, Align::Centre);
+        }
+        Text => {
+            line(-6., -6., 6., -6.);
+            line(0., -6., 0., 6.);
+            line(-3., 6., 3., 6.);
+        }
+        Cover => {
+            c.fill(r.centred(17., 11.), 2., t);
+            c.line((x - 4., y), (x + 4., y), 1.5, contrast(t));
+        }
+        Pixel => {
+            for j in 0..3 {
+                for i in 0..3 {
+                    c.fill(rect(x - 7. + i as f32 * 5., y - 7. + j as f32 * 5., 4., 4.), 0.6, t.fade(if (i + j) % 2 == 0 { 1. } else { 0.48 }));
+                }
+            }
+        }
+        Blur => {
+            for n in (1..=6).rev() {
+                c.disc((x, y), 1.5 * n as f32, t.fade(0.26));
+            }
+        }
+        Lens => glyph('\u{e8a3}'),
+        Crop => glyph('\u{e7a8}'),
+        Dropper => glyph('\u{ef3c}'),
+    }
+}
+
+impl Editor {
+    pub(super) fn keys(&mut self, ui: &mut Ui) {
+        let i = ui.i;
+        if i.key(VK_ESCAPE) && self.drag.is_some() {
+            self.cancel_drag();
+            return;
+        }
+        if self.drag.is_some() {
+            return;
+        }
+        if i.ctrl_key('S') {
+            self.finish(if i.shift { Action::Folder } else { Action::Save });
+            return;
+        }
+        if ui.is_editing() {
+            return;
+        }
+        if i.ctrl_key('C') {
+            self.finish(Action::Copy);
+        } else if i.ctrl_key('P') {
+            self.finish(Action::Pin);
+        } else if i.ctrl_key('Z') || i.ctrl_key('Y') {
+            self.history(i.shift || i.ctrl_key('Y'));
+        } else if i.ctrl_key('D') {
+            self.duplicate();
+        } else if i.key(VK_ESCAPE) {
+            if self.selected.take().is_none() {
+                self.waker.close();
+            }
+        } else if i.key(VK_DELETE) || i.key(VK_BACK) {
+            self.remove();
+        } else if i.key(VK_0) {
+            self.reset_view();
+        } else if i.key(VK_RETURN) && !ui.has_key_focus() {
+            self.finish(Action::Save);
+        } else if !i.ctrl
+            && let Some((tool, _, _)) = palette().into_iter().find(|(_, key, _)| i.key(VIRTUAL_KEY(*key as u16)))
+        {
+            self.choose(tool);
+        } else if let Some(n) = self.selected {
+            let d = if i.shift { 10. } else { 1. };
+            let dx = d * (i.key(VK_RIGHT) as i32 - i.key(VK_LEFT) as i32) as f32;
+            let dy = d * (i.key(VK_DOWN) as i32 - i.key(VK_UP) as i32) as f32;
+            if dx != 0. || dy != 0. {
+                self.remember();
+                let m = &mut self.sheet.marks[n];
+                if m.tool.filter() {
+                    self.texture = None;
+                }
+                m.move_by((dx, dy));
+            }
+        }
+    }
+    pub(super) fn header(&mut self, ui: &mut Ui, r: Rect) {
+        let line = rect(0., 0., r.w, 44.);
+        ui.c.fill(line, 0., ui.t.panel);
+        ui.c.logo((26., 22.), 11., ui.t.accent, ui.t.text);
+        let label = tr("Разметка", "Annotate");
+        ui.text(rect(48., 0., 106., 44.), label, Style::Heading, ui.t.text);
+        ui.text(rect(162., 0., (r.w - 590.).max(20.), 44.), &self.title, Style::Body, ui.t.muted);
+        let mut controls = rect(r.w - 414., 6., 256., 32.);
+        ui.s.solid.push(controls);
+        let undo = controls.take_left(34.);
+        let redo = controls.take_left(34.);
+        if ui.icon_button(id("image undo", 0), undo, '\u{e7a7}', tr("Отменить  Ctrl+Z", "Undo  Ctrl+Z")) {
+            self.history(false);
+        }
+        if ui.icon_button(id("image redo", 0), redo, '\u{e7a6}', tr("Повторить  Ctrl+Y", "Redo  Ctrl+Y")) {
+            self.history(true);
+        }
+        controls.take_left(10.);
+        ui.c.hair(controls.x, 12., 0., 20., ui.t.line);
+        controls.take_left(8.);
+        if ui.icon_button(id("image pin", 0), controls.take_left(34.), '\u{e718}', tr("Поверх окон  Ctrl+P", "Pin on top  Ctrl+P")) {
+            self.finish(Action::Pin);
+        }
+        if ui.icon_button(id("image copy", 0), controls.take_left(34.), '\u{e8c8}', tr("Скопировать снимок  Ctrl+C", "Copy image  Ctrl+C")) {
+            self.finish(Action::Copy);
+        }
+        if ui.icon_button(id("image folder", 0), controls.take_left(34.), '\u{e838}', tr("В другую папку  Ctrl+Shift+S", "Choose folder  Ctrl+Shift+S"))
+        {
+            self.finish(Action::Folder);
+        }
+        if ui.icon_button(id("image del", 0), controls.take_left(34.), '\u{e74d}', tr("Удалить объект  Del", "Delete object  Del")) {
+            self.remove();
+        }
+        if ui.icon_button(id("image duplicate", 0), controls.take_left(34.), '\u{e8e6}', tr("Дублировать  Ctrl+D", "Duplicate  Ctrl+D")) {
+            self.duplicate();
+        }
+    }
+    fn duplicate(&mut self) {
+        if let Some(n) = self.selected {
+            self.remember();
+            let mut m = self.sheet.marks[n].clone();
+            if m.tool.filter() {
+                self.texture = None;
+            }
+            m.move_by((14., 14.));
+            self.sheet.marks.push(m);
+            self.select(self.sheet.marks.len() - 1);
+        }
+    }
+    pub(super) fn sidebar(&mut self, ui: &mut Ui, r: Rect) -> f32 {
+        let full = r.w >= 855.;
+        let width = if full { 164. } else { 56. };
+        let area = rect(0., 100., width, r.h - 100.);
+        ui.c.fill(area, 0., ui.t.panel);
+        let row = ((area.h - 62.) / 15.).clamp(32., 39.);
+        let dy = ui.begin_scroll(id("tools scroll", 0), area, row * 15. + 62.);
+        let mut y = area.y + 10. - dy;
+        for (k, (tool, key, title)) in palette().into_iter().enumerate() {
+            if matches!(k, 2 | 11 | 14) {
+                ui.c.hair(14., y + 6., width - 28., 0., ui.t.line);
+                y += 14.;
+            }
+            let b = rect(8., y, width - 18., row - 2.);
+            let t = ui.control(id("image tool", k), b);
+            let active = self.tool == tool;
+            if active || t.hot {
+                ui.c.fill(b, 6., if active { ui.t.accent.fade(if ui.t.dark { 0.14 } else { 0.22 }) } else { ui.t.raised });
+            }
+            let ink = if active { ui.t.accent_text } else { ui.t.text };
+            icon(ui.c, tool, rect(b.x, b.y, 38., b.h), ink);
+            if full {
+                ui.text(rect(b.x + 38., b.y, b.w - 64., b.h), title, if active { Style::Strong } else { Style::Body }, ink);
+                ui.c.text(rect(b.right() - 28., b.y, 26., b.h), &key.to_string(), Style::Small, if active { ink } else { ui.t.muted }, Align::Centre);
+            } else {
+                ui.tip(id("image tool", k), t, b, &format!("{title}  {key}"));
+            }
+            if t.focused {
+                ui.c.stroke(b, 6., 1., ui.t.accent);
+            }
+            if t.clicked {
+                self.choose(tool);
+                ui.s.again = true;
+            }
+            y += row;
+        }
+        ui.end_scroll();
+        ui.c.hair(width - 1., 100., 0., area.h, ui.t.line);
+        width
+    }
+
+    pub(super) fn toolbar(&mut self, ui: &mut Ui, r: Rect) {
+        let row = rect(0., 44., r.w, 56.);
+        ui.c.fill(row, 0., ui.t.panel);
+        ui.c.hair(0., 44., r.w, 0., ui.t.line);
+        ui.c.hair(0., 99., r.w, 0., ui.t.line);
+        let mut tools = rect(15., 54., r.w - 30., 36.);
+        let save = tools.take_right(165.);
+        let label = if self.busy.is_none() { tr("Сохранить копию", "Save a copy") } else { tr("Обработка…", "Working…") };
+        if ui.button_on(id("save image", 0), save, label, Some('\u{e74e}'), Kind::Primary, self.busy.is_none()) {
+            self.finish(Action::Save);
+        }
+        tools.take_right(8.);
+        let jpg = self.config.shots.format == ShotFormat::Jpg;
+        if let Some(n) = ui.dropdown(id("save type", 0), tools.take_right(83.), &["PNG".into(), "JPG".into()], jpg as usize) {
+            self.config.shots.format = if n == 0 { ShotFormat::Png } else { ShotFormat::Jpg };
+        }
+        tools.take_right(8.);
+        let sizes = [100, 75, 50, 25];
+        let strings = sizes.map(|p| format!("{p} %"));
+        if let Some(n) = ui.dropdown(id("export scale", 0), tools.take_right(89.), &strings, sizes.iter().position(|p| *p == self.percent).unwrap_or(0)) {
+            self.percent = sizes[n];
+        }
+        tools.take_right(18.);
+        let tool = self.current();
+        if tool == Text {
+            let field = tools.take_left((tools.w * 0.4).min(336.));
+            if ui.field(id("caption", 0), field, &mut self.text, tr("Подпись", "Label")) {
+                self.text = self.text.chars().take(256).collect();
+                if let Some(n) = self.selected {
+                    if !self.editing {
+                        self.remember();
+                    }
+                    self.editing = true;
+                    self.sheet.marks[n].label.clone_from(&self.text);
+                }
+            }
+            if !ui.is_editing() {
+                self.editing = false;
+            }
+            tools.take_left(8.);
+        }
+        if tool.tinted() {
+            let swatches = [0xff5d50, 0xff9a1e, 0xffd038, 0x44d48a, 0x40c9ff, 0x4580ff, 0xab80ff, 0xffffff, 0x1a1b1d];
+            let cell = if tools.w < 320. {
+                20.
+            } else if tools.w < 424. {
+                25.
+            } else {
+                30.
+            };
+            for (n, colour) in swatches.iter().enumerate() {
+                let box_ = tools.take_left(cell);
+                let t = ui.control(id("image colour", n), box_);
+                let rad = if cell == 20. { 6. } else { 8.5 };
+                ui.c.disc(box_.middle(), rad, hex(*colour));
+                ui.c.ring(box_.middle(), rad, 1., ui.t.text.fade(0.16));
+                if *colour == self.colour || t.hot || t.focused {
+                    ui.c.ring(box_.middle(), rad + 2.7, 1.5, if t.hot { ui.t.muted } else { ui.t.text });
+                }
+                if t.clicked {
+                    self.colour = *colour;
+                    if let Some(k) = self.selected {
+                        self.remember();
+                        self.sheet.marks[k].colour = *colour;
+                    }
+                }
+            }
+            tools.take_left(12.);
+        }
+        if matches!(tool, Select | Cover | Crop | Dropper) {
+            let hint = match tool {
+                Dropper => tr("Щёлкните по снимку, чтобы выбрать цвет", "Click the image to sample a colour"),
+                Cover => tr("Закрашивает данные в готовой копии", "Permanently covers data in the saved copy"),
+                Crop => tr("Выделите нужную часть. Ctrl+Z отменяет обрезку.", "Drag a box. Ctrl+Z undoes the crop."),
+                _ => tr("Перетащите объект или выделите его для изменения", "Drag an object or select it to edit"),
+            };
+            ui.text(tools, hint, Style::Body, ui.t.muted);
+        } else if tools.w > 84. && tool != Highlight {
+            let mut weight = self.weight;
+            let slider = tools.take_left((tools.w - 43.).min(152.));
+            if ui.slider(id("image line", 0), slider, &mut weight, 1., 12.) {
+                self.weight = weight.round();
+                if let Some(n) = self.selected {
+                    if !self.adjusting {
+                        self.remember();
+                    }
+                    self.adjusting = true;
+                    self.sheet.marks[n].weight = self.weight;
+                    if tool.filter() {
+                        self.texture = None;
+                    }
+                }
+            }
+            if !ui.i.down {
+                self.adjusting = false;
+            }
+            ui.c.text(tools.take_left(43.), &format!("{:.0} px", self.weight), Style::Small, ui.t.muted, Align::Centre);
+        }
+    }
+
+    pub(super) fn footer(&mut self, ui: &mut Ui, r: Rect) {
+        let mut row = rect(r.x, r.bottom(), r.w, 46.);
+        ui.c.fill(row, 0., ui.t.panel);
+        ui.c.hair(row.x, row.y, row.w, 0., ui.t.line);
+        row = row.pad(14., 6.);
+        let fit = row.take_right(89.);
+        if ui.button(id("fit", 0), fit, tr("Вписать", "Fit"), None, Kind::Ghost) {
+            self.reset_view();
+            ui.s.again = true;
+        }
+        let plus = row.take_right(34.);
+        let scale = row.take_right(62.);
+        let minus = row.take_right(34.);
+        let dpi = ui.c.scale;
+        let shown = self.display_scale(r, dpi);
+        if ui.icon_button(id("zoom more", 0), plus, '\u{e710}', tr("Увеличить", "Zoom in")) {
+            self.magnify(r, dpi, r.middle(), 1.25);
+            ui.s.again = true;
+        }
+        if ui.icon_button(id("zoom less", 0), minus, '\u{e738}', tr("Уменьшить", "Zoom out")) {
+            self.magnify(r, dpi, r.middle(), 0.8);
+            ui.s.again = true;
+        }
+        if ui.button(id("to actual", 0), scale, &format!("{:.0}%", shown * 100.), None, Kind::Ghost) {
+            self.magnify(r, dpi, r.middle(), 1. / shown);
+            ui.s.again = true;
+        }
+        let p = self.percent as f32 / 100.;
+        let (w, h) = ((self.sheet.crop.w * p).round().max(1.), (self.sheet.crop.h * p).round().max(1.));
+        let dim = format!("{w:.0} × {h:.0}");
+        ui.text(row.take_left(ui.c.measure(&dim, Style::Strong) + 18.), &dim, Style::Strong, ui.t.text);
+        let hint = match self.current() {
+            Pixel | Blur => tr("Для секретных данных используйте «Скрыть»", "Use Redact for private information"),
+            Dropper => "",
+            Select => tr("Колесо — масштаб  ·  Перетаскивание — сдвиг", "Wheel to zoom  ·  Drag to pan"),
+            Step => tr("Щелчок добавит следующий номер", "Click to add the next number"),
+            Text => tr("Щёлкните по снимку и введите текст", "Click the image, then type"),
+            _ => tr("Колесо — масштаб  ·  Ctrl и перетаскивание — сдвиг", "Scroll to zoom  ·  Ctrl + drag to pan"),
+        };
+        if let Some(path) = &self.last
+            && let Some(folder) = path.parent()
+        {
+            if ui.link(id("see copy", 0), row.x, row.y + 7., tr("Открыть папку", "Show folder")) {
+                crate::clips::launch(folder);
+            }
+        } else if self.current() == Dropper {
+            ui.c.disc((row.x + 9., row.middle().1), 8., hex(self.colour));
+            row.take_left(26.);
+            ui.text(row, &format!("#{:06X}", self.colour), Style::Strong, ui.t.muted);
+        } else {
+            ui.text(row, hint, Style::Small, ui.t.muted);
+        }
+    }
+    pub(super) fn confirm(&mut self, ui: &mut Ui, r: Rect) {
+        ui.c.fill(r, 0., hex(0).fade(0.54));
+        let b = r.centred(458., 164.);
+        ui.c.shadow(b, 12., 0.4);
+        ui.c.fill(b, 12., ui.t.panel);
+        ui.c.stroke(b, 12., 1., ui.t.line);
+        let mut inner = b.inset(22.);
+        ui.text(inner.take_top(32.), tr("Сохранить изменения?", "Save changes?"), Style::Heading, ui.t.text);
+        ui.text(inner.take_top(32.), tr("Исходный снимок останется прежним.", "The original image will stay untouched."), Style::Body, ui.t.muted);
+        let mut row = inner.take_bottom(36.);
+        if ui.button(id("confirm save", 0), row.take_right(124.), tr("Сохранить", "Save"), None, Kind::Primary) {
+            self.ask_close = false;
+            self.after_save = true;
+            self.finish(Action::Save);
+        }
+        row.take_right(8.);
+        if ui.button(id("confirm cancel", 0), row.take_right(106.), tr("Отмена", "Cancel"), None, Kind::Plain) || ui.i.key(VK_ESCAPE) {
+            self.ask_close = false;
+            ui.s.again = true;
+        }
+        if ui.button(id("confirm discard", 0), row.take_left(149.), tr("Не сохранять", "Discard"), None, Kind::Ghost) {
+            self.discard = true;
+            self.waker.close();
+        }
+    }
+}

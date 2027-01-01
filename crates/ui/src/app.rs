@@ -490,8 +490,8 @@ impl App for Main {
                 let videos: Vec<PathBuf> = files.iter().filter(|f| crate::library::kind_of(f) == Some(crate::library::Kind::Video)).cloned().collect();
                 if !videos.is_empty() {
                     self.s.go = Some(Go::Edit(videos));
-                } else if let Some(f) = files.first() {
-                    clips::launch(f);
+                } else if let Some(f) = files.iter().find(|f| crate::library::kind_of(f) == Some(crate::library::Kind::Picture)) {
+                    crate::annotate::launch(f);
                 }
             }
             Some("--clips") => self.s.go = Some(Go::Page(Page::Clips)),

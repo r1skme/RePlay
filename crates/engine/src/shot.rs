@@ -91,25 +91,35 @@ pub fn keep(s: &mut Shot, c: &Config, title: &str) -> std::io::Result<Option<Pat
     Ok(path)
 }
 
-/// A raw picture for the window that chooses a part of it. Writing a PNG of a 4K screen would take too long.
-pub fn write_raw(s: &Shot, origin: (i32, i32), path: &std::path::Path) -> std::io::Result<()> {
-    use std::io::Write;
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    let mut f = std::fs::File::create(path)?;
-    for n in [s.width as i32, s.height as i32, origin.0, origin.1] {
-        f.write_all(&n.to_le_bytes())?;
-    }
-    f.write_all(&s.pixels)
+/// Pass the frozen frame to our own UI process on a private, inherited pipe.
+/// Nothing is written to the screenshot folder or to disk on cancellation.
+pub fn forward(mode: &str, title: &str, s: &Shot, origin: (i32, i32)) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(std::env::current_exe()?)
+        .args([mode,title]).stdin(Stdio::piped()).spawn()?;
+    let stream = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+    send(stream, s, origin)
 }
 
-pub fn read_raw(path: &std::path::Path) -> std::io::Result<(Shot, (i32, i32))> {
-    let data = std::fs::read(path)?;
-    let number = |n: usize| data.get(n * 4..n * 4 + 4).map(|b| i32::from_le_bytes(b.try_into().unwrap())).ok_or(std::io::ErrorKind::InvalidData);
-    let (width, height) = (number(0)? as u32, number(1)? as u32);
-    if data.len() != 16 + width as usize * height as usize * 4 {
+pub fn send(mut dst: impl std::io::Write, s: &Shot, origin: (i32,i32)) -> std::io::Result<()> {
+    dst.write_all(b"RPS1")?;
+    for n in [s.width as i32, s.height as i32, origin.0, origin.1] {
+        dst.write_all(&n.to_le_bytes())?;
+    }
+    dst.write_all(&s.pixels)
+}
+
+pub fn receive(mut src: impl std::io::Read) -> std::io::Result<(Shot, (i32,i32))> {
+    let mut b = [0; 20];
+    src.read_exact(&mut b)?;
+    let n = |i: usize| i32::from_le_bytes(b[i..i+4].try_into().unwrap());
+    let (width, height) = (n(4) as u32, n(8) as u32);
+    if &b[..4]!=b"RPS1" || !picture::valid_size(width,height) {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
-    Ok((Shot { width, height, pixels: data[16..].to_vec() }, (number(2)?, number(3)?)))
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    src.read_exact(&mut pixels)?;
+    Ok((Shot {width, height, pixels}, (n(12),n(16))))
 }
 
 #[cfg(test)]
@@ -124,10 +134,21 @@ mod tests {
         println!("  > {}x{} in {:?}", a.width, a.height, begin.elapsed());
         let b = by_gdi(Wanted::Screen(main_monitor())).unwrap();
         assert_eq!(a.pixels.len(), b.pixels.len());
-        let path = std::env::temp_dir().join(format!("replay-shot-{}.raw", std::process::id()));
-        write_raw(&a, (-5, 7), &path).unwrap();
-        let (back, origin) = read_raw(&path).unwrap();
+        let mut pipe = Vec::new();
+        send(&mut pipe, &a, (-5, 7)).unwrap();
+        let (back, origin) = receive(&pipe[..]).unwrap();
         assert_eq!((back.width, origin, back.pixels == a.pixels), (a.width, (-5, 7), true));
-        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_short_or_impossible_frames_before_allocating() {
+        let s=Shot{width:4,height:4,pixels:vec![0;63]};
+        let mut wire=Vec::new();
+        send(&mut wire,&s,(0,0)).unwrap();
+        assert!(receive(&wire[..]).is_err());
+        for size in [0u32,16385,u32::MAX] {
+            wire[4..8].copy_from_slice(&size.to_le_bytes());
+            assert_eq!(receive(&wire[..]).err().unwrap().kind(),std::io::ErrorKind::InvalidData);
+        }
     }
 }

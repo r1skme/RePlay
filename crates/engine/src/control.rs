@@ -61,10 +61,13 @@ pub enum Light {
     Trouble,
 }
 
+pub type ShotWindow = fn(&str, &str, &shot::Shot, (i32,i32)) -> std::io::Result<()>;
+
 /// What the program around the engine does for it.
 pub struct Outside {
     /// Opens the window, or another part of the program.
     pub open: fn(&[String]),
+    pub frame: ShotWindow,
     pub light: Box<dyn Fn(Light, &str) + Send>,
     /// Hotkeys should be registered again, or let go.
     pub keys: Box<dyn Fn(Option<&Config>) + Send>,
@@ -564,9 +567,9 @@ impl Control {
                     replay_core::ring::discard_leftovers(&folder);
                 }
             }
-            Command::Taken { path } => {
+            Command::Taken { path, copied } => {
                 self.tone(Tone::Shot);
-                self.event(Event::Shot { path });
+                self.event(Event::Shot { path, copied });
             }
             Command::Tell { title, text, bad: true } => self.trouble(&title, &text),
             Command::Tell { title, text, bad: false } => {
@@ -621,7 +624,7 @@ impl Control {
             (Target::Game, Some(g)) if !region => Wanted::Window(g.window),
             _ => Wanted::Screen(monitor),
         };
-        let (c, title, open, handle) = (self.c.clone(), self.title(), self.outside.open, self.handle.clone());
+        let (c, title, frame, handle) = (self.c.clone(), self.title(), self.outside.frame, self.handle.clone());
         let wanted = SendWanted(wanted);
         let _ = std::thread::Builder::new().name("shot".into()).spawn(move || {
             let wanted = wanted;
@@ -631,18 +634,16 @@ impl Control {
                 Ok(s) => s,
                 Err(e) => return fail(e.message()),
             };
-            if region {
-                let origin = gpu::info(wanted.0.monitor()).map_or((0, 0), |i| (i.0.left, i.0.top));
-                let path = paths::cache().join(format!("region-{}.raw", files::unix_ms()));
-                match shot::write_raw(&s, origin, &path) {
-                    Ok(()) => open(&["--region".into(), path.to_string_lossy().into_owned(), title]),
-                    Err(e) => fail(e.to_string()),
+            if region || c.shots.annotate {
+                let origin = gpu::info(wanted.0.monitor()).map_or((0,0),|i| (i.0.left,i.0.top));
+                if let Err(e) = frame(if region { "--region" } else { "--markup" }, &title, &s, origin) {
+                    fail(e.to_string());
                 }
                 return;
             }
             notice::play(Tone::Shot, c.notices.sound);
             match shot::keep(&mut s, &c, &title) {
-                Ok(path) => handle.tell(Act::Store(Event::Shot { path })),
+                Ok(path) => handle.tell(Act::Store(Event::Shot { path, copied: c.shots.clipboard })),
                 Err(e) => fail(e.to_string()),
             }
         });
@@ -662,9 +663,9 @@ impl Control {
                 let text = format!("{} · {}", i18n::duration(seconds.round() as u64), i18n::bytes(bytes));
                 self.notice(Mark::Stopped, tr("Запись сохранена", "Recording saved"), &text, Some(path));
             }
-            Event::Shot { path } => {
+            Event::Shot { path, copied } => {
                 self.clips += 1;
-                let text = match (self.c.shots.clipboard, &path) {
+                let text = match (copied, &path) {
                     (true, Some(_)) => tr("В буфере обмена и в папке", "In the clipboard and in the folder"),
                     (true, None) => tr("В буфере обмена", "In the clipboard"),
                     _ => tr("В папке с клипами", "In the folder with the clips"),

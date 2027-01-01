@@ -20,6 +20,8 @@ use windows::core::{BOOL, HSTRING, Result, w};
 pub const BAR: f32 = 44.0;
 const WAKE: u32 = WM_APP + 20;
 const OPEN: u32 = WM_APP + 21;
+const DRAG_PIN: u32 = WM_APP + 22;
+const SIZE_PIN: u32 = WM_APP + 23;
 
 pub trait App {
     fn frame(&mut self, ui: &mut Ui);
@@ -80,6 +82,14 @@ impl Waker {
         if self.0 != 0 {
             let _ = unsafe { PostMessageW(Some(HWND(self.0 as _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         }
+    }
+
+    pub(crate) fn drag_pin(self) {
+        if self.0!=0 {let _=unsafe {PostMessageW(Some(self.handle()),DRAG_PIN,WPARAM(0),LPARAM(0))};}
+    }
+
+    pub(crate) fn size_pin(self, width:u32, height:u32) {
+        if self.0!=0 {let _=unsafe {PostMessageW(Some(self.handle()),SIZE_PIN,WPARAM(width as usize),LPARAM(height as isize))};}
     }
 
     pub fn handle(&self) -> HWND {
@@ -192,8 +202,11 @@ pub fn run(look: Look, make: impl FnOnce(Waker) -> Box<dyn App>) -> Result<()> {
         let _ = SetWindowPos(handle, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
         DragAcceptFiles(handle, true);
         paint(handle);
-        let _ = ShowWindow(handle, SW_SHOW);
-        let _ = SetForegroundWindow(handle);
+        // Integration tests exercise the real window and message pump off-screen.
+        if std::env::var_os("REPLAY_HOME").is_none() || std::env::var_os("REPLAY_TEST_HIDDEN").is_none() {
+            let _ = ShowWindow(handle, SW_SHOW);
+            let _ = SetForegroundWindow(handle);
+        }
 
         let mut m = MSG::default();
         loop {
@@ -539,6 +552,23 @@ unsafe extern "system" fn procedure(h: HWND, message: u32, w: WPARAM, l: LPARAM)
             WM_TIMER => {
                 let _ = KillTimer(Some(h), w.0);
                 with(|win| win.dirty = true);
+            }
+            DRAG_PIN if with(|v|v.cover)==Some(true) => {
+                let _=ReleaseCapture();
+                with(|v| { v.input.down=false; v.input.released=true; v.dirty=true; });
+                let mut p=POINT::default();
+                let _=GetCursorPos(&mut p);
+                SendMessageW(h,WM_NCLBUTTONDOWN,Some(WPARAM(HTCAPTION as usize)),Some(LPARAM(((p.x as u16 as u32)|((p.y as u16 as u32)<<16)) as isize)));
+            }
+            SIZE_PIN if with(|v|v.cover)==Some(true) => {
+                let mut r=RECT::default();
+                let _=GetWindowRect(h,&mut r);
+                let (width,height)=((w.0 as i32).clamp(1,16384),(l.0 as i32).clamp(1,16384));
+                let mut p=POINT::default();
+                let _=GetCursorPos(&mut p);
+                let x=p.x-((p.x-r.left) as f32*width as f32/(r.right-r.left).max(1) as f32) as i32;
+                let y=p.y-((p.y-r.top) as f32*height as f32/(r.bottom-r.top).max(1) as f32) as i32;
+                let _=SetWindowPos(h,None,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
             }
             WAKE | WM_SETTINGCHANGE | WM_ACTIVATE => {
                 with(|win| {

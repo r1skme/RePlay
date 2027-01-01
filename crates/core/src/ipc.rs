@@ -32,7 +32,7 @@ pub enum Command {
     Recover { keep: bool },
     Devices,
     /// A screenshot was taken by the window that chooses a part of the screen.
-    Taken { path: Option<PathBuf> },
+    Taken { path: Option<PathBuf>, #[serde(default)] copied: bool },
     /// Shows a message, for parts of the program that are gone before anybody could read it.
     Tell { title: String, text: String, bad: bool },
     Quit,

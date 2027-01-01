@@ -1,0 +1,188 @@
+use super::*;
+use crate::window::Stage;
+
+fn drag(stage: &mut Stage, e: &mut Editor, a: Point, b: Point) {
+    stage.press(e, a.0, a.1);
+    stage.point(e, b.0, b.1);
+    stage.release(e);
+}
+
+fn snap(stage: &Stage, name: &str) {
+    if let Some(dir) = std::env::var_os("REPLAY_LOOKS") {
+        let (w, h, mut pixels) = stage.read().unwrap();
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        picture::save(&dir.join(format!("{name}.png")), w, h, &mut pixels).unwrap();
+    }
+}
+
+// Deliberately artificial application for an editing exercise and for documentation.
+// No desktop data, names, profile or other local information are used.
+fn fixture() -> Shot {
+    let (width, height) = (848, 512);
+    let c = Canvas::new(None, (width, height), 1.).unwrap();
+    c.begin(hex(0xf6f5f2));
+    let dark = hex(0x202128);
+    let muted = hex(0x6a6d74);
+    let blue = hex(0x294ab1);
+    let title = |x: f32, y: f32, s: &str, style, ink| c.text(rect(x, y, 350., 32.), s, style, ink, Align::Left);
+    c.disc((38., 37.), 13., blue);
+    c.disc((43., 33.), 5., hex(0xffffff));
+    title(63., 20., "Orbit", Style::Title, dark);
+    title(174., 22., "Обзор", Style::Strong, blue);
+    title(253., 22., "Статистика", Style::Body, muted);
+    title(354., 22., "Команда", Style::Body, muted);
+    c.fill(rect(679., 18., 138., 38.), 7., blue);
+    c.text(rect(679., 18., 138., 38.), "Новый проект", Style::Strong, hex(0xffffff), Align::Centre);
+    c.hair(0., 74., 848., 0., hex(0xe1e0dd));
+    title(32., 97., "Обзор проекта", Style::Title, dark);
+    title(615., 99., "Доступ", Style::Small, muted);
+    title(672., 99., "demo@example.org", Style::Strong, dark);
+    let box_ = rect(32., 156., 784., 320.);
+    c.fill(box_, 14., hex(0xffffff));
+    c.stroke(box_, 14., 1., hex(0xe2e1de));
+    title(60., 171., "Просмотры", Style::Strong, muted);
+    c.text(rect(57., 207., 220., 54.), "28 460", Style::Huge, dark, Align::Left);
+    title(225., 224., "+18,4 %", Style::Strong, hex(0x268261));
+    c.fill(rect(643., 183., 145., 36.), 7., hex(0xf1f1f6));
+    c.text(rect(643., 183., 145., 36.), "Последние 30 дней", Style::Strong, dark, Align::Centre);
+    for y in [280., 325., 370., 415.] {
+        c.hair(60., y, 728., 0., hex(0xebebef));
+    }
+    for i in 0..28 {
+        let n = i as f32;
+        let height = (25. + n * 3.5 + 13. * (n * 1.57).sin() + 16. * (n * 0.53).cos()).max(20.);
+        c.fill(rect(62. + n * 26., 415. - height, 15., height), 3., if i >= 22 { blue } else { hex(0x9badf0) });
+    }
+    for (i, d) in ["01 дек", "08 дек", "15 дек", "22 дек", "29 дек"].into_iter().enumerate() {
+        title(60. + 170. * i as f32, 422., d, Style::Small, muted);
+    }
+    c.end().unwrap();
+    Shot { width, height, pixels: c.read().unwrap() }
+}
+
+#[test]
+fn draw_navigate_crop_redo_and_save_new_copy() {
+    // Render documentation in a dedicated, single-test invocation only.
+    if std::env::var_os("REPLAY_RENDER_RU").is_some() { i18n::set(config::Lang::Ru); }
+    let home = std::env::temp_dir().join(format!("replay-edit-image-{}", std::process::id()));
+    let mut cfg = Config::default();
+    cfg.theme = config::Theme::Dark;
+    cfg.output.folder = home.clone();
+    cfg.output.by_game = false;
+    cfg.shots.clipboard = false;
+    let mut s = Stage::new((1200., 780.), 1.).unwrap();
+    let mut app = Editor::new(fixture(), "Orbit".into(), cfg, Waker::NONE);
+    let source = app.source.pixels.clone();
+    s.frame(&mut app);
+    // Workspace 164..1200 × 100..734. The source starts at 258,161.
+    let p = |x: f32, y: f32| (x + 258., y + 161.);
+    let click = |s: &mut Stage, e: &mut Editor, x, y| {
+        let (x, y) = p(x, y);
+        s.click(e, x, y);
+    };
+    s.key(&mut app, VK_R, false);
+    drag(&mut s, &mut app, p(669., 10.), p(826., 65.));
+    assert_eq!(app.sheet.marks[0].area(), rect(669., 10., 157., 55.));
+    s.key(&mut app, VK_A, false);
+    drag(&mut s, &mut app, p(562., 116.), p(659., 42.));
+    s.key(&mut app, VK_N, false);
+    click(&mut s, &mut app, 627., 31.);
+    click(&mut s, &mut app, 614., 198.);
+    s.key(&mut app, VK_X, false);
+    drag(&mut s, &mut app, p(668., 103.), p(807., 126.));
+    s.key(&mut app, VK_T, false);
+    click(&mut s, &mut app, 380., 98.);
+    s.input.text = "Создайте проект".into();
+    s.frame(&mut app);
+    s.key(&mut app, VK_RETURN, false);
+    assert_eq!(app.sheet.marks[5].label, "Создайте проект");
+    s.key(&mut app, VK_V, false);
+    s.point(&mut app, 0., 0.);
+    snap(&s, "annotate");
+    s.key(&mut app, VK_B, false);
+    drag(&mut s, &mut app, p(68., 302.), p(270., 417.));
+    s.key(&mut app, VK_DELETE, false);
+    assert_eq!(app.sheet.marks.len(), 6);
+    s.key(&mut app, VK_Z, true);
+    assert_eq!(app.sheet.marks.len(), 7);
+    s.key(&mut app, VK_Y, true);
+    assert_eq!(app.sheet.marks.len(), 6);
+    s.key(&mut app, VK_C, false);
+    drag(&mut s, &mut app, p(11., 6.), p(840., 500.));
+    assert_eq!(app.sheet.crop, rect(11., 6., 829., 494.));
+    assert!(!app.closing());
+    s.key(&mut app, VK_ESCAPE, false);
+    assert!(!app.ask_close);
+    s.key(&mut app, VK_S, true);
+    let start = Instant::now();
+    while app.busy.is_some() {
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        s.frame(&mut app);
+    }
+    let path = app.last.take().unwrap();
+    let (width, height, pixels) = picture::load(&path).unwrap();
+    assert_eq!((width, height), (829, 494));
+    let offset = ((110 - 6) * width as usize + 685 - 11) * 4;
+    assert_eq!(&pixels[offset..offset + 4], &[14, 14, 14, 255]);
+    assert_eq!(pixels, app.sheet.render(&app.source, 100).unwrap().pixels);
+    assert_eq!(source, app.source.pixels);
+    assert!(app.closing());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(home).unwrap();
+}
+
+#[test]
+fn redaction_is_irreversible_in_flattened_copies_even_under_overlapping_effects() {
+    let mut a = Shot { width: 128, height: 90, pixels: vec![255; 128 * 90 * 4] };
+    let b = Shot { width: a.width, height: a.height, pixels: a.pixels.clone() };
+    for y in 22..46 {
+        for x in 33..80 {
+            let idx = (128 * y + x) * 4;
+            a.pixels[idx..idx + 3].fill(0);
+        }
+    }
+    let mut sheet = Sheet::new(&a);
+    for (tool, start, end) in [
+        (Tool::Blur, (0., 0.), (92., 65.)),
+        (Tool::Pixel, (7., 10.), (109., 80.)),
+        (Tool::Cover, (33., 22.), (80., 46.)),
+        (Tool::Lens, (16., 13.), (104., 65.)),
+        (Tool::Arrow, (1., 2.), (112., 89.)),
+    ] {
+        let mut m = Mark::new(tool, start, 0x797300, 4.);
+        m.stretch(end, false);
+        sheet.marks.push(m);
+    }
+    for scale in [100, 75, 25] {
+        let first = sheet.render(&a, scale).unwrap();
+        let second = sheet.render(&b, scale).unwrap();
+        assert_eq!(first.pixels, second.pixels);
+    }
+}
+
+#[test]
+fn resize_move_and_undo_at_150_percent() {
+    let mut app = Editor::new(fixture(), "Scale".into(), Config::default(), Waker::NONE);
+    let mut stage = Stage::new((760., 520.), 1.5).unwrap();
+    stage.frame(&mut app);
+    s_move(&mut app, &mut stage);
+    snap(&stage, "annotate-small");
+    fn s_move(app: &mut Editor, stage: &mut Stage) {
+        stage.key(app, VK_L, false);
+        drag(stage, app, (250., 240.), (520., 320.));
+        let line = app.sheet.marks[0].clone();
+        stage.key(app, VK_V, false);
+        drag(stage, app, (385., 280.), (411., 306.));
+        assert_ne!(line, app.sheet.marks[0]);
+        stage.key(app, VK_Z, true);
+        assert_eq!(line, app.sheet.marks[0]);
+        stage.key(app, VK_R, false);
+        drag(stage, app, (191., 227.), (417., 356.));
+        let a = app.sheet.marks[1].clone();
+        drag(stage, app, (417., 356.), (483., 400.));
+        assert_eq!(a.a, app.sheet.marks[1].a);
+        assert_ne!(a.b, app.sheet.marks[1].b);
+    }
+}

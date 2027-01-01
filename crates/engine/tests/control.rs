@@ -56,6 +56,14 @@ fn a_whole_evening() {
 
     let (handle, acts) = control::handle();
     let outside = Outside {
+        frame: |mode, _, shot, origin| {
+            let mut pipe=Vec::new();
+            replay_engine::shot::send(&mut pipe,shot,origin)?;
+            let (s, o)=replay_engine::shot::receive(&pipe[..])?;
+            assert_eq!((s.pixels,o), (shot.pixels.clone(),origin));
+            OPENED.lock().unwrap().push(vec![mode.to_string()]);
+            Ok(())
+        },
         open: |args| OPENED.lock().unwrap().push(args.to_vec()),
         light: Box::new(|l, _| LIGHTS.lock().unwrap().push(l)),
         keys: Box::new(|_| {}),
@@ -124,7 +132,6 @@ fn a_whole_evening() {
     }
     let opened = OPENED.lock().unwrap()[0].clone();
     assert_eq!(opened[0], "--region");
-    assert!(replay_engine::shot::read_raw(std::path::Path::new(&opened[1])).is_ok());
 
     ask(&Command::Quit).unwrap();
     engine.join().unwrap();

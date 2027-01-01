@@ -58,11 +58,18 @@ type HRESULT = windows::core::HRESULT;
 /// A PNG or a JPEG, whatever the name says.
 pub fn save(path: &Path, width: u32, height: u32, pixels: &mut [u8]) -> Result<()> {
     unsafe {
-        let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg"));
+        if !valid_size(width,height) || pixels.len() != width as usize * height as usize * 4 {return Err(Error(E_INVALIDARG));}
+        let jpeg = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
         let to = factory()?.CreateStream()?;
         to.InitializeFromFilename(&HSTRING::from(path), GENERIC_WRITE.0)?;
         encode(&to.into(), if jpeg { &GUID_ContainerFormatJpeg } else { &GUID_ContainerFormatPng }, width, height, pixels)
     }
+}
+
+/// Keep a corrupt or very large import within Direct2D and WIC row/texture limits.
+/// 16K UHD fits. The allocation must be checked before multiplying in u32.
+pub fn valid_size(width: u32,height:u32) -> bool {
+    (1..=16384).contains(&width) && (1..=16384).contains(&height) && width * height <= 135_000_000
 }
 
 /// Any picture file as BGRA with premultiplied transparency.
@@ -74,6 +81,7 @@ pub fn load(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
         c.Initialize(&d.GetFrame(0)?, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let (mut w, mut h) = (0, 0);
         c.GetSize(&mut w, &mut h)?;
+        if !valid_size(w,h) {return Err(Error(E_INVALIDARG));}
         let mut pixels = vec![0; (w * h * 4) as usize];
         c.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
         Ok((w, h, pixels))

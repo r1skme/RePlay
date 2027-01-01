@@ -239,6 +239,8 @@ impl Default for Output {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Shots {
+    /// Let the user review the capture before saving or copying anything.
+    pub annotate: bool,
     pub format: ShotFormat,
     pub clipboard: bool,
     pub save: bool,
@@ -247,7 +249,7 @@ pub struct Shots {
 
 impl Default for Shots {
     fn default() -> Self {
-        Shots { format: ShotFormat::Png, clipboard: false, save: true, cursor: false }
+        Shots { annotate:false, format: ShotFormat::Png, clipboard: false, save: true, cursor: false }
     }
 }
 
